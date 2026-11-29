@@ -4,7 +4,7 @@ sidebar: false
 
 # 更新日志
 
-`[Unreleased]` 记录 longshang-openflare 尚未发布的变更。下方的重大变更和截至 v4.2.0 的版本记录来自上游 [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare)。
+`[Unreleased]` 记录 longshang-openflare 尚未发布的变更。v4.2.1 是本发行版的首个版本，重大变更和截至 v4.2.0 的版本记录来自上游 [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare)。
 
 格式基于 [Keep a Changelog](http://keepachangelog.com/)，版本号遵循 [语义化版本](http://semver.org/)。
 
@@ -19,6 +19,8 @@ sidebar: false
 >[4.1.0] 旧版内网穿透已移除，升级时会自动清理旧版穿透节点及相关历史数据。升级后请在新的「内网穿透」页面重新创建中继与隧道，并部署新版客户端。
 
 ## [Unreleased]
+
+## [v4.2.1] - 2026-11-29
 
 - 默认更新仓库切换为 `XiaoLong-Taiwan/longshang-openflare`，部署示例改用 `ghcr.io/xiaolong-taiwan`。已有 SmartDNS systemd 节点可按[升级指南](../deployment/upgrade.md)切换已注册的更新仓库。
 

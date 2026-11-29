@@ -29,6 +29,7 @@ RUN apk add --no-cache ca-certificates \
     && install -d -m 0750 -o openflared -g openflared /var/lib/openflared
 
 COPY --from=builder /out/openflared /usr/local/bin/openflared
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 
 ARG VERSION=dev
 ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare

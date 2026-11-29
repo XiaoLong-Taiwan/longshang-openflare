@@ -177,7 +177,7 @@ jobs:
           mkdir -p "${staging}/scripts"
           install -m 0755 "$relay_bin" "${staging}/openflare-relay"
           install -m 0755 "$flared_bin" "${staging}/openflared"
-          cp LICENSE "${staging}/"
+          cp LICENSE NOTICE "${staging}/"
           cp scripts/{install,update,uninstall}-{openflare-relay,openflared}.sh "${staging}/scripts/"
           printf '%s\n' "$VERSION" > "${staging}/VERSION"
           (cd "$staging" && sha256sum openflare-relay openflared > SHA256SUMS)

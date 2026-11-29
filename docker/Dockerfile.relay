@@ -29,6 +29,7 @@ RUN apk add --no-cache ca-certificates \
     && install -d -m 0750 -o openflare-relay -g openflare-relay /var/lib/openflare-relay
 
 COPY --from=builder /out/openflare-relay /usr/local/bin/openflare-relay
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 
 ARG VERSION=dev
 ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare

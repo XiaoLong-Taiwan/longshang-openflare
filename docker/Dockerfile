@@ -78,6 +78,7 @@ WORKDIR /app
 
 COPY --from=backend-builder /out/openflare-server ./openflare-server
 COPY --from=netintel-fetcher /out/netintel ./data/netintel
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 
 ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
 LABEL org.opencontainers.image.source="$SOURCE_URL" \

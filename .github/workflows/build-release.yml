@@ -23,6 +23,7 @@ env:
   EMBED_DIST_DIR: internal/router/root/dist
   EXTRA_FILES: |
     LICENSE
+    NOTICE
     README.md
     README.zh-CN.md
     config.example.yaml
@@ -321,6 +322,7 @@ jobs:
 
           cli_package="openflare_cli_${VERSION}_${GOOS}_${GOARCH}"
           mkdir -p "dist/$cli_package"
+          cp LICENSE NOTICE "dist/$cli_package/"
           if [[ "$ARCHIVE_FORMAT" == "zip" ]]; then
             cp dist/openflare.exe "dist/$cli_package/"
             (cd dist && zip -r "${cli_package}.zip" "$cli_package")

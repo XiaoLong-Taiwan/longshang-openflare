@@ -30,6 +30,8 @@ RUN test -s /etc/ssl/certs/ca-certificates.crt \
 
 COPY --chmod=0755 docker/entrypoints/edge-entrypoint.sh /usr/local/bin/edge-entrypoint
 COPY --from=builder /out/openflare-edge /usr/local/bin/openflare-edge
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
+COPY edge/vendor/owasp-crs/LICENSE /usr/share/licenses/openflare/LICENSE-OWASP-CRS
 RUN apk add --no-cache --virtual .cap-deps libcap-setcap \
     && setcap cap_net_raw+p /usr/local/bin/openflare-edge \
     && apk del .cap-deps

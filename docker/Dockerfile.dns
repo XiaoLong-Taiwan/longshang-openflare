@@ -27,6 +27,7 @@ RUN apk add --no-cache ca-certificates \
 
 COPY --chmod=0755 docker/entrypoints/dns-entrypoint.sh /usr/local/bin/dns-entrypoint
 COPY --from=builder /out/openflare-dns /usr/local/bin/openflare-dns
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 RUN apk add --no-cache --virtual .cap-deps libcap-setcap \
     && setcap cap_net_bind_service+ep /usr/local/bin/openflare-dns \
     && apk del .cap-deps
