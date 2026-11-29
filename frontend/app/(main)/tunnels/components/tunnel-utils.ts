@@ -59,14 +59,15 @@ export function buildRelayDockerCommand(
   serverUrl: string,
   bootstrapToken: string,
 ) {
+  const image = 'ghcr.io/xiaolong-taiwan/longshang-openflare-relay:latest';
   return [
-    'docker pull ghcr.io/xiaolong-taiwan/openflare-relay:latest',
+    `docker pull ${image}`,
     'docker rm -f openflare-relay 2>/dev/null || true',
     'docker run -d --name openflare-relay --net host --restart unless-stopped \\',
     '  -v openflare-relay-data:/var/lib/openflare-relay \\',
     `  -e OPENFLARE_SERVER_URL=${quoteShellArg(normalizeServerUrl(serverUrl))} \\`,
     `  -e OPENFLARE_RELAY_TOKEN=${quoteShellArg(bootstrapToken)} \\`,
-    '  ghcr.io/xiaolong-taiwan/openflare-relay:latest',
+    `  ${image}`,
   ].join('\n');
 }
 
@@ -87,14 +88,15 @@ export function buildConnectorDockerCommand(
   serverUrl: string,
   bootstrapToken: string,
 ) {
+  const image = 'ghcr.io/xiaolong-taiwan/longshang-openflared:latest';
   return [
-    'docker pull ghcr.io/xiaolong-taiwan/openflared:latest',
+    `docker pull ${image}`,
     'docker rm -f openflared 2>/dev/null || true',
     'docker run -d --name openflared --restart unless-stopped \\',
     '  -v openflared-data:/var/lib/openflared \\',
     `  -e OPENFLARE_SERVER_URL=${quoteShellArg(normalizeServerUrl(serverUrl))} \\`,
     `  -e OPENFLARE_TUNNEL_TOKEN=${quoteShellArg(bootstrapToken)} \\`,
-    '  ghcr.io/xiaolong-taiwan/openflared:latest',
+    `  ${image}`,
   ].join('\n');
 }
 

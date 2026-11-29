@@ -17,7 +17,7 @@ permissions:
   id-token: write
 
 env:
-  IMAGE_NAME: openflare-relay
+  IMAGE_NAME: longshang-openflare-relay
   DOCKERFILE: docker/Dockerfile.relay
 
 jobs:
@@ -65,7 +65,7 @@ jobs:
             exit 1
           fi
 
-          echo "IMAGE=ghcr.io/${OWNER}/openflare-relay" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${OWNER}/${IMAGE_NAME}" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
@@ -151,7 +151,7 @@ jobs:
             exit 1
           fi
 
-          echo "IMAGE=ghcr.io/${OWNER}/openflare-relay" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${OWNER}/${IMAGE_NAME}" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Download digests

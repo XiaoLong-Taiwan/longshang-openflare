@@ -25,13 +25,13 @@ Run the same command on separate hosts for redundancy, or pass distinct `--state
 
 ## Docker container deployment
 
-Use `ghcr.io/xiaolong-taiwan/openflared` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
+Use `ghcr.io/xiaolong-taiwan/longshang-openflared` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --name openflared --restart unless-stopped \
   -e OPENFLARE_TUNNEL_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflared-data:/var/lib/openflared \
-  ghcr.io/xiaolong-taiwan/openflared:latest
+  ghcr.io/xiaolong-taiwan/longshang-openflared:latest
 ```
 
 On Linux hosts, pass `--network host` to reach services bound to `127.0.0.1`; in bridge mode, target services by container name or permitted LAN IP.

@@ -25,13 +25,13 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 
 ## Docker 容器部署
 
-所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/openflared`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
+所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/longshang-openflared`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --name openflared --restart unless-stopped \
   -e OPENFLARE_TUNNEL_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflared-data:/var/lib/openflared \
-  ghcr.io/xiaolong-taiwan/openflared:latest
+  ghcr.io/xiaolong-taiwan/longshang-openflared:latest
 ```
 
 在 Linux 上转发宿主机 `127.0.0.1` 监听的服务时需添加 `--network host`；桥接模式下可直接指向同网络容器名或允许的局域网 IP。
