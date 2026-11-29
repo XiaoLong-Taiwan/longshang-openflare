@@ -4,6 +4,12 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+## [v4.2.2.2] - 2026-11-29
+
+- Integrated the last upstream updates before the Elastic License 2.0 switch and retained Apache-2.0.
+- Pages release synchronization no longer blocks other Edge configuration updates, and deployment downloads support conditional range requests.
+- Improved error reporting for nodes, Tunnel, and network tools, and fixed release checks that incorrectly reported annotated tags as changed.
+
 ## [v4.2.2.1] - 2026-11-29
 
 - Native archives are available in one GitHub Release, and all five container images can be deployed with the same version tag. `latest` advances only after a newer stable release succeeds in full.
