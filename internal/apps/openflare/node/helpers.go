@@ -58,7 +58,8 @@ type githubReleaseResponse struct {
 	Prerelease  bool   `json:"prerelease"`
 	Draft       bool   `json:"draft"`
 	Assets      []struct {
-		Name string `json:"name"`
+		Name  string `json:"name"`
+		State string `json:"state"`
 	} `json:"assets"`
 }
 

@@ -1,9 +1,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use flate2::read::GzDecoder;
 use reqwest::Client;
-use semver::Version;
+use semver::{Prerelease, Version};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::fs;
 use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::os::unix::process::CommandExt;
@@ -28,6 +29,14 @@ pub struct TunnelUpdatePlan {
     pub repo: String,
     pub tag: Option<String>,
     pub binary_name: String,
+}
+
+impl TunnelUpdatePlan {
+    pub fn applied_tag(&self, current: &str) -> Option<&str> {
+        // 執行檔只帶裸版本，符合控制面指定的版本時才回報其原始標籤。
+        let tag = self.tag.as_deref()?;
+        (parse_tunnel_tag(tag)?.bare == current).then_some(tag)
+    }
 }
 
 #[derive(Deserialize)]
@@ -211,37 +220,31 @@ async fn download_and_stage(
 ) -> Result<bool> {
     let repo = validate_repo(&plan.repo)?;
     let mut url = Url::parse(&format!("https://api.github.com/repos/{repo}/releases"))?;
+    let arch = std::env::consts::ARCH;
     let selection = if let Some(tag) = &plan.tag {
-        let ver = parse_tunnel_tag(tag).context("invalid tunnel release tag")?;
-        if !is_newer(&ver, TUNNEL_VERSION) {
+        let version = parse_tunnel_tag(tag).context("invalid tunnel release tag")?;
+        if !is_newer(&version, TUNNEL_VERSION) {
             return Ok(false);
         }
         url.path_segments_mut().unwrap().extend(["tags", tag]);
         let release: Release = fetch_json(client, url).await?;
-        ensure!(!release.draft && release.tag_name == *tag, "unexpected tunnel release");
-        let asset = select_asset(&release, &plan.binary_name)
+        ensure!(
+            !release.draft && release.tag_name == *tag,
+            "unexpected tunnel release"
+        );
+        let asset = select_asset(&release, &plan.binary_name, arch)
             .cloned()
             .context("tunnel release asset missing for host architecture")?;
-        Some((ver, release.tag_name, asset))
+        Some((release.tag_name, version.bare.to_owned(), asset))
     } else {
         url.query_pairs_mut().append_pair("per_page", "30");
         let releases: Vec<Release> = fetch_json(client, url).await?;
-        releases
-            .iter()
-            .filter(|r| !r.draft && !r.prerelease)
-            .filter_map(|r| {
-                let ver = parse_tunnel_tag(&r.tag_name)?;
-                if !ver.pre.is_empty() {
-                    return None;
-                }
-                let asset = select_asset(r, &plan.binary_name)?;
-                Some((ver, r.tag_name.clone(), asset.clone()))
-            })
-            .max_by(|a, b| a.0.cmp(&b.0))
-            .filter(|(ver, _, _)| is_newer(ver, TUNNEL_VERSION))
+        latest_stable(&releases, &plan.binary_name, arch)
+            .filter(|(_, version, _)| is_newer(version, TUNNEL_VERSION))
+            .map(|(tag, version, asset)| (tag.to_owned(), version.bare.to_owned(), asset.clone()))
     };
 
-    let Some((ver, tag, asset)) = selection else {
+    let Some((tag, bare_version, asset)) = selection else {
         return Ok(false);
     };
     let expected_sha = asset
@@ -276,7 +279,7 @@ async fn download_and_stage(
     })
     .await??;
 
-    validate_executable(candidate.path(), &plan.binary_name, &ver.to_string()).await?;
+    validate_executable(candidate.path(), &plan.binary_name, &bare_version).await?;
     let (next_path, _, _) = slot_paths(state_dir, &plan.binary_name);
     candidate
         .persist(&next_path)
@@ -306,33 +309,106 @@ async fn fetch_json<T: serde::de::DeserializeOwned>(client: &Client, url: Url) -
     Ok(serde_json::from_slice(&body)?)
 }
 
-pub fn parse_tunnel_tag(tag: &str) -> Option<Version> {
+#[derive(Debug)]
+pub struct ReleaseVersion<'a> {
+    bare: &'a str,
+    core: [u64; 4],
+    pre: Prerelease,
+}
+
+impl<'a> ReleaseVersion<'a> {
+    fn parse(bare: &'a str) -> Option<Self> {
+        let (version, revision) = if let Ok(version) = Version::parse(bare) {
+            (version, 0)
+        } else {
+            // 第四段獨立比較，其餘部分沿用 SemVer 的驗證與預發版排序。
+            let (core, suffix) = bare.split_at(bare.find(['-', '+']).unwrap_or(bare.len()));
+            let (core, revision) = core.rsplit_once('.')?;
+            if (revision.len() > 1 && revision.starts_with('0'))
+                || !revision.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (
+                Version::parse(&format!("{core}{suffix}")).ok()?,
+                revision.parse().ok()?,
+            )
+        };
+        Some(Self {
+            bare,
+            core: [version.major, version.minor, version.patch, revision],
+            pre: version.pre,
+        })
+    }
+
+    fn cmp_precedence(&self, other: &ReleaseVersion<'_>) -> Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| self.pre.cmp(&other.pre))
+    }
+}
+
+pub fn parse_tunnel_tag(tag: &str) -> Option<ReleaseVersion<'_>> {
     if tag.len() > 64 || tag.contains('+') {
         return None;
     }
-    Version::parse(tag.strip_prefix("tunnel-v")?).ok()
+    ReleaseVersion::parse(
+        tag.strip_prefix("tunnel-v")
+            .or_else(|| tag.strip_prefix('v'))?,
+    )
 }
 
-pub fn is_newer(target: &Version, current: &str) -> bool {
-    let stripped = current
+pub fn is_newer(target: &ReleaseVersion<'_>, current: &str) -> bool {
+    let current = current
         .strip_prefix("tunnel-v")
         .or_else(|| current.strip_prefix('v'))
         .unwrap_or(current);
-    stripped == "dev" || Version::parse(stripped).is_ok_and(|cur| target.cmp_precedence(&cur).is_gt())
+    current == "dev"
+        || ReleaseVersion::parse(current)
+            .is_some_and(|current| target.cmp_precedence(&current).is_gt())
 }
 
-fn select_asset<'a>(release: &'a Release, binary_name: &str) -> Option<&'a Asset> {
-    let arch = match std::env::consts::ARCH {
+fn select_asset<'a>(release: &'a Release, binary_name: &str, arch: &str) -> Option<&'a Asset> {
+    let arch = match arch {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
         _ => return None,
     };
-    let specific = format!("{binary_name}_{}_linux_{arch}.tar.gz", release.tag_name);
-    let combined = format!("openflare-tunnel_{}_linux_{arch}.tar.gz", release.tag_name);
-    release
-        .assets
+    if !matches!(binary_name, "openflared" | "openflare-relay") {
+        return None;
+    }
+    // 優先選共用套件，找不到時才選同角色的舊式獨立套件。
+    ["openflare-tunnel", binary_name]
+        .into_iter()
+        .find_map(|component| {
+            let expected = format!("{component}_{}_linux_{arch}.tar.gz", release.tag_name);
+            release.assets.iter().find(|asset| asset.name == expected)
+        })
+}
+
+fn latest_stable<'a>(
+    releases: &'a [Release],
+    binary_name: &str,
+    arch: &str,
+) -> Option<(&'a str, ReleaseVersion<'a>, &'a Asset)> {
+    releases
         .iter()
-        .find(|a| a.name == specific || a.name == combined)
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| {
+            let version = parse_tunnel_tag(&release.tag_name)?;
+            if !version.pre.is_empty() {
+                return None;
+            }
+            Some((
+                release.tag_name.as_str(),
+                version,
+                select_asset(release, binary_name, arch)?,
+            ))
+        })
+        .max_by(|(left_tag, left, _), (right_tag, right, _)| {
+            left.cmp_precedence(right)
+                .then_with(|| left_tag.starts_with('v').cmp(&right_tag.starts_with('v')))
+        })
 }
 
 fn is_sha256(value: &str) -> bool {
@@ -400,7 +476,7 @@ async fn validate_executable(path: &Path, binary_name: &str, expected_ver: &str)
     .context("staged binary version check timed out")??;
     let stdout = String::from_utf8_lossy(&out.stdout);
     ensure!(
-        out.status.success() && stdout.contains(binary_name) && stdout.contains(expected_ver),
+        out.status.success() && stdout.trim() == format!("{binary_name} {expected_ver}"),
         "staged binary failed --version validation"
     );
     Ok(())
@@ -409,13 +485,164 @@ async fn validate_executable(path: &Path, binary_name: &str, expected_ver: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{write::GzEncoder, Compression};
+
+    fn release(tag: &str, assets: &[&str]) -> Release {
+        Release {
+            tag_name: tag.to_owned(),
+            draft: false,
+            prerelease: false,
+            assets: assets
+                .iter()
+                .map(|&name| Asset {
+                    name: name.to_owned(),
+                    digest: None,
+                })
+                .collect(),
+        }
+    }
 
     #[test]
     fn parses_tunnel_tags_and_compares_versions() {
-        let v = parse_tunnel_tag("tunnel-v1.2.0").expect("parse");
-        assert!(is_newer(&v, "1.1.9"));
-        assert!(is_newer(&v, "dev"));
-        assert!(!is_newer(&v, "1.2.0"));
-        assert!(parse_tunnel_tag("edge-v1.2.0").is_none());
+        let legacy = parse_tunnel_tag("tunnel-v4.2.2").unwrap();
+        assert!(is_newer(&legacy, "4.2.1"));
+        assert!(is_newer(&legacy, "dev"));
+        assert!(!is_newer(&legacy, "4.2.2.0"));
+        assert!(!is_newer(&legacy, "4.2.2.1"));
+        let stable = parse_tunnel_tag("v4.2.2").unwrap();
+        assert_eq!(stable.bare, "4.2.2");
+        assert!(!is_newer(&stable, "tunnel-v4.2.2"));
+        let revision = parse_tunnel_tag("v4.2.2.10").unwrap();
+        assert!(is_newer(&revision, "4.2.2.2"));
+        assert!(is_newer(&revision, "v4.2.2.10-canary"));
+        assert!(!is_newer(&revision, "4.2.2.10"));
+        assert!(!is_newer(&revision, "4.2.3"));
+        let preview = parse_tunnel_tag("v4.2.2.1-canary.10").unwrap();
+        assert!(is_newer(&preview, "4.2.2.1-canary.2"));
+        assert!(is_newer(&preview, "4.2.2"));
+        assert!(!is_newer(&preview, "4.2.2.1"));
+        for tag in [
+            "edge-v4.2.2",
+            "4.2.2.1",
+            "v4.2.2.1.2",
+            "v4.2.2.1+build",
+            "v4.2.2.1-canary.01",
+            "v4.2.2.1/rc",
+        ] {
+            assert!(parse_tunnel_tag(tag).is_none(), "accepted {tag}");
+        }
+    }
+
+    #[test]
+    fn reports_the_original_requested_tag_only_for_the_exact_running_version() {
+        for (tag, version) in [
+            ("v4.2.2.1", "4.2.2.1"),
+            ("v4.2.2.1-canary", "4.2.2.1-canary"),
+            ("tunnel-v4.2.2", "4.2.2"),
+        ] {
+            let plan = TunnelUpdatePlan {
+                repo: "owner/repo".to_owned(),
+                tag: Some(tag.to_owned()),
+                binary_name: "openflared".to_owned(),
+            };
+            assert_eq!(plan.applied_tag(version), Some(tag));
+            assert_eq!(plan.applied_tag("4.2.2.0"), None);
+        }
+    }
+
+    #[test]
+    fn selects_only_matching_bundle_or_legacy_role_and_architecture() {
+        let unified = release(
+            "v4.2.2.1",
+            &[
+                "openflare-relay_v4.2.2.1_linux_amd64.tar.gz",
+                "openflare-tunnel_v4.2.2.1_linux_amd64.tar.gz",
+                "openflare-tunnel_v4.2.2.1_linux_arm64.tar.gz",
+            ],
+        );
+        assert_eq!(
+            select_asset(&unified, "openflare-relay", "x86_64").unwrap().name,
+            "openflare-tunnel_v4.2.2.1_linux_amd64.tar.gz"
+        );
+        assert_eq!(
+            select_asset(&unified, "openflared", "aarch64").unwrap().name,
+            "openflare-tunnel_v4.2.2.1_linux_arm64.tar.gz"
+        );
+        assert!(select_asset(&unified, "openflared", "riscv64").is_none());
+        let legacy = release(
+            "tunnel-v4.2.2",
+            &[
+                "openflare-edge_tunnel-v4.2.2_linux_arm64.tar.gz",
+                "openflare-tunnel_v4.2.2_linux_arm64.tar.gz",
+                "openflare-tunnel_tunnel-v4.2.2_linux_arm64.tar.gz.sig",
+                "openflared_tunnel-v4.2.2_linux_amd64.tar.gz",
+                "openflare-relay_tunnel-v4.2.2_linux_arm64.tar.gz",
+            ],
+        );
+        assert!(select_asset(&legacy, "openflared", "aarch64").is_none());
+        assert!(select_asset(&legacy, "openflare-relay", "x86_64").is_none());
+        assert_eq!(
+            select_asset(&legacy, "openflare-relay", "aarch64").unwrap().name,
+            "openflare-relay_tunnel-v4.2.2_linux_arm64.tar.gz"
+        );
+        assert_eq!(
+            select_asset(&legacy, "openflared", "x86_64").unwrap().name,
+            "openflared_tunnel-v4.2.2_linux_amd64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn selects_latest_stable_tunnel_release_by_numeric_revision() {
+        let releases = [
+            release("v4.2.2.10", &["openflare-tunnel_v4.2.2.10_linux_amd64.tar.gz"]),
+            release("v4.2.2.2", &["openflare-tunnel_v4.2.2.2_linux_amd64.tar.gz"]),
+            release("v4.2.3-canary", &["openflare-tunnel_v4.2.3-canary_linux_amd64.tar.gz"]),
+            release("v99.0.0", &["openflare-edge_v99.0.0_linux_amd64.tar.gz"]),
+        ];
+        let (tag, version, asset) = latest_stable(&releases, "openflared", "x86_64").unwrap();
+        assert_eq!(tag, "v4.2.2.10");
+        assert_eq!(version.bare, "4.2.2.10");
+        assert_eq!(asset.name, "openflare-tunnel_v4.2.2.10_linux_amd64.tar.gz");
+    }
+
+    #[tokio::test]
+    async fn checks_the_bundled_role_checksum_and_exact_binary_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = "openflare-tunnel_v4.2.2.10_linux_amd64";
+        let asset_name = format!("{prefix}.tar.gz");
+        let connector = b"#!/bin/sh\nprintf '%s\\n' 'openflared 4.2.2.10'\n";
+        let relay = b"#!/bin/sh\nprintf '%s\\n' 'openflare-relay 4.2.2.10'\n";
+        let manifest = format!(
+            "{:x}  openflared\n{}  openflare-relay\n",
+            Sha256::digest(connector),
+            "0".repeat(64)
+        );
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut archive = tar::Builder::new(encoder);
+        for (name, bytes) in [
+            ("openflare-relay", relay.as_slice()),
+            ("openflared", connector.as_slice()),
+            ("SHA256SUMS", manifest.as_bytes()),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o600);
+            archive
+                .append_data(&mut header, format!("{prefix}/{name}"), bytes)
+                .unwrap();
+        }
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let candidate = extract_binary(archive.as_slice(), dir.path(), &asset_name, "openflared")
+            .unwrap();
+        validate_executable(candidate.path(), "openflared", "4.2.2.10")
+            .await
+            .unwrap();
+        assert!(validate_executable(candidate.path(), "openflared", "4.2.2.1")
+            .await
+            .is_err());
+        assert!(extract_binary(archive.as_slice(), dir.path(), &asset_name, "openflare-relay")
+            .unwrap_err()
+            .to_string()
+            .contains("checksum mismatch"));
     }
 }

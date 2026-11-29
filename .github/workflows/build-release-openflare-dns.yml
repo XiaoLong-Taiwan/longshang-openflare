@@ -104,8 +104,6 @@ jobs:
           }
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$input_version" ]]; then
             source_sha="$(git rev-parse --verify "refs/tags/${version}^{commit}")"
-          elif [[ "$version" =~ $stable_pattern ]]; then
-            channel=latest
           fi
           docker=false
           if git cat-file -e "${source_sha}:docker/Dockerfile.dns" 2>/dev/null; then

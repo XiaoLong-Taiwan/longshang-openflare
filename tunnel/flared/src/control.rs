@@ -122,6 +122,11 @@ pub async fn run_control_loop(
             _ = tokio::time::sleep(hb_interval) => {
                 let ip = ip_resolver.resolve_now().await;
                 let connected_relays = rathole_pool.connected_reports(&last_probe_rtts).await;
+                let applied_update_tag = update_tx
+                    .borrow()
+                    .as_ref()
+                    .and_then(|plan| plan.applied_tag(TUNNEL_VERSION))
+                    .map(str::to_owned);
                 match send_heartbeat(
                     &client,
                     &identity,
@@ -129,6 +134,7 @@ pub async fn run_control_loop(
                     applied_revision,
                     &last_error,
                     connected_relays,
+                    applied_update_tag,
                 ).await {
                     Ok(hb) => {
                         if hb.revoked {
@@ -367,6 +373,7 @@ async fn send_heartbeat(
     applied_revision: i64,
     last_error: &str,
     connected_relays: Vec<openflare_tunnel_common::protocol::TunnelConnectedRelayReport>,
+    applied_update_tag: Option<String>,
 ) -> Result<TunnelConnectorHeartbeatResponse> {
     let url = format!(
         "{}{PATH_TUNNEL_HEARTBEAT}",
@@ -385,7 +392,7 @@ async fn send_heartbeat(
         applied_revision,
         draining: false,
         last_error: (!last_error.is_empty()).then(|| last_error.to_owned()),
-        applied_update_tag: Some(TUNNEL_VERSION.to_owned()),
+        applied_update_tag,
         connected_relays,
     };
     let resp = client

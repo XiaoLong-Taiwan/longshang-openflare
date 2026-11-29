@@ -4,6 +4,11 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+## [v4.2.2.1] - 2026-11-29
+
+- Native archives are available in one GitHub Release, and all five container images can be deployed with the same version tag. `latest` advances only after a newer stable release succeeds in full.
+- Edge, SmartDNS, Relay, and OpenFlared install and update scripts use `jq` to select the release tag and exact archive. They still accept legacy component tags. Follow [Upgrades & maintenance](../deployment/upgrade.md) to migrate existing nodes; SmartDNS hosts with remote updates already enabled must re-register the updater.
+
 ## [v4.2.2] - 2026-11-29
 
 - Renamed the Relay and OpenFlared container images to `longshang-openflare-relay` and `longshang-openflared` to avoid existing package names in the account. Deployment commands in the console now use those images.

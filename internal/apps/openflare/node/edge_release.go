@@ -13,13 +13,14 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
 	"github.com/Rain-kl/Wavelet/internal/model"
 	"github.com/Rain-kl/Wavelet/pkg/logger"
-	"golang.org/x/mod/semver"
 )
 
 const (
-	edgeReleasePrefix      = "edge-"
+	// EdgeReleasePrefix 是 Edge 舊版 Release 的 tag 前綴。
+	EdgeReleasePrefix      = "edge-"
 	edgeReleasePageSize    = 100
 	maxReleaseMetadataSize = 16 << 20
 )
@@ -30,39 +31,29 @@ func isPingoraNode(node *model.OpenFlareNode) bool {
 	return node.Engine == enginePingora
 }
 
-func edgeReleaseVersion(tag string) string {
-	if len(tag) > 64 || !strings.HasPrefix(tag, "edge-v") || strings.Contains(tag, "+") {
-		return ""
-	}
-	version := strings.TrimPrefix(tag, edgeReleasePrefix)
-	if !semver.IsValid(version) || semver.Canonical(version) != version {
-		return ""
-	}
-	return version
-}
-
 func isNewerEdgeRelease(current, tag string) bool {
-	version := edgeReleaseVersion(tag)
-	if version == "" {
+	version, ok := githubrelease.ParseComponentTag(tag, EdgeReleasePrefix)
+	if !ok {
 		return false
 	}
-	current = strings.TrimPrefix(current, edgeReleasePrefix)
-	if !strings.HasPrefix(current, "v") {
-		current = "v" + current
-	}
-	return semver.Compare(version, current) > 0
+	installed, valid := githubrelease.ParseVersion(strings.TrimPrefix(current, EdgeReleasePrefix))
+	return !valid || version.Compare(installed) > 0
 }
 
 func matchesEdgeRelease(release *githubReleaseResponse, channel releaseChannel) bool {
-	version := edgeReleaseVersion(release.TagName)
-	if version == "" || release.Draft || release.Prerelease != (channel == releaseChannelPreview) {
+	version, ok := githubrelease.ParseComponentTag(release.TagName, EdgeReleasePrefix)
+	if !ok || release.Draft || release.Prerelease != (channel == releaseChannelPreview) {
 		return false
 	}
-	if channel == releaseChannelStable && semver.Prerelease(version) != "" {
+	if channel == releaseChannelStable && version.IsPrerelease() {
 		return false
 	}
+	legacy := strings.HasPrefix(release.TagName, EdgeReleasePrefix)
 	pkg := "openflare-edge_" + release.TagName + "_linux_"
 	for _, asset := range release.Assets {
+		if !legacy && asset.State != "" && asset.State != "uploaded" {
+			continue
+		}
 		if asset.Name == pkg+"amd64.tar.gz" || asset.Name == pkg+"arm64.tar.gz" {
 			return true
 		}
@@ -82,7 +73,7 @@ func fetchEdgeRelease(ctx context.Context, repo string, channel releaseChannel, 
 		}
 		return release, nil
 	}
-	if edgeReleaseVersion(tag) == "" {
+	if _, ok := githubrelease.ParseComponentTag(tag, EdgeReleasePrefix); !ok {
 		return nil, errors.New(errEdgeUpdateUnavailable)
 	}
 	release, err := fetchGitHubReleaseByTag(ctx, repo, tag)

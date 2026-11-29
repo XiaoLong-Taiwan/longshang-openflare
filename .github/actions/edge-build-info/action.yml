@@ -66,11 +66,11 @@ runs:
           [[ "$source_sha" == "$BUILD_SHA" && "$channel" == canary && "$version" == *"-canary.${BUILD_NUMBER}" ]]
         else
           [[ "$source_sha" == "$BUILD_SHA" && "$version" == "$BUILD_REF" ]]
-          if [[ "$prerelease" == true ]]; then
-            [[ -z "$channel" ]]
-          else
-            [[ "$channel" == latest ]]
+          # 舊標籤上的建置流程可能仍輸出 latest，正式版只發布精確標籤。
+          if [[ "$prerelease" == false && "$channel" == latest ]]; then
+            channel=
           fi
+          [[ -z "$channel" ]]
         fi
         {
           printf 'version=%s\nsource_sha=%s\nprerelease=%s\n' "$version" "$source_sha" "$prerelease"

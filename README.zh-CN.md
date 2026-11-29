@@ -163,6 +163,8 @@ flowchart TD
 
 部署前请确认所需的镜像标签或发布产物已发布。下列下载命令和安装脚本要求对应源码文件与 GitHub Release 产物可公开访问。如果仓库不公开，请通过有权限的 GitHub 账号获取文件。如果 GHCR 镜像不公开，请先使用有拉取权限的账号登录 `ghcr.io`。
 
+新版的原生安裝包與五個容器映像共用同一版本標籤。標籤格式與發版方式見[版本與發版](./docs/deployment/index.md#版本與發版)，既有部署的遷移方式見[升級與維護](./docs/deployment/upgrade.md)。在 Linux 主機上執行 Edge、DNS、Relay 或 OpenFlared 的安裝或更新腳本前，請先安裝 `jq`；腳本用它選取發佈標籤與精確對應的附件。
+
 在新的部署目录中下载环境变量模板，并将下方 Compose 示例保存为 `docker-compose.yaml`。
 
 ```bash

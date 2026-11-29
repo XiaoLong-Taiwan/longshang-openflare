@@ -162,6 +162,8 @@ flowchart TD
 
 Before deploying, check that the image tag or release assets you need have been published. The download commands and installers require public access to the source files and Release assets they fetch. If the repository is private, obtain those files with an authorized GitHub account. If the GHCR image is private, authenticate Docker to `ghcr.io` with pull access.
 
+New releases use one version tag for the native archives and all five container images. See [Versions and releases](./docs/en/deployment/index.md#versions-and-releases) for tag naming and publishing, and [Upgrades & maintenance](./docs/en/deployment/upgrade.md) for migrating existing deployments. Install `jq` on Linux hosts before running the Edge, DNS, Relay, or OpenFlared install or update scripts; they use it to select the release tag and exact archive.
+
 In a new deployment directory, download the environment template and save the Compose example below as `docker-compose.yaml`.
 
 ```bash

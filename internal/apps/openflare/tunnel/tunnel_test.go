@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,6 +243,32 @@ func TestRelayRegistrationNegotiationHeartbeatAndDeterministicEdgeRouting(t *tes
 	assert.Equal(t, "relay-fast", routingEdge2.Tunnels[0].Relays[0].RelayPublicID)
 	assert.False(t, routingEdge2.Tunnels[0].Relays[0].IsColocated)
 
+	const updateTag = "v1.2.3.10"
+	pending := map[string]any{colTunnelUpdateRequested: true, "update_tag": updateTag}
+	require.NoError(t, repository.UpdateTunnelRelayColumns(ctx, relay1Model, pending))
+	require.NoError(t, repository.UpdateTunnelColumns(ctx, tunModel, pending))
+	relay1Model.UpdateRequested, relay1Model.UpdateTag = true, updateTag
+	tunModel.UpdateRequested, tunModel.UpdateTag = true, updateTag
+	for _, ack := range []struct {
+		applied string
+		pending bool
+	}{{"1.2.3.9", true}, {"1.2.3.10", false}} {
+		_, err = HeartbeatRelay(ctx, relay1Model, protocol.RelayHeartbeatPayload{
+			AppliedUpdateTag: ack.applied,
+		}, "198.51.100.10")
+		require.NoError(t, err)
+		_, err = HeartbeatConnector(ctx, tunModel, protocol.TunnelConnectorHeartbeatPayload{
+			ConnectorID: "conn-alpha", AppliedUpdateTag: ack.applied,
+		}, "203.0.113.5")
+		require.NoError(t, err)
+		storedRelay, err := repository.GetTunnelRelayByID(ctx, relay1Model.ID)
+		require.NoError(t, err)
+		assert.Equal(t, ack.pending, storedRelay.UpdateRequested)
+		storedTunnel, err := repository.GetTunnelByID(ctx, tunModel.ID)
+		require.NoError(t, err)
+		assert.Equal(t, ack.pending, storedTunnel.UpdateRequested)
+	}
+
 	// 6. Quarantine relay1 -> token invalid & removed from Edge routing.
 	_, err = QuarantineRelay(ctx, reg1.ID, "compromised key")
 	require.NoError(t, err)
@@ -270,7 +298,12 @@ func TestGetLatestTunnelReleaseFiltering(t *testing.T) {
 			{"tag_name":"edge-v9.9.9","name":"Edge Release","prerelease":false,"draft":false},
 			{"tag_name":"tunnel-v0.3.0-rc.1","name":"Tunnel RC","prerelease":true,"draft":false},
 			{"tag_name":"tunnel-v0.2.1","name":"Tunnel 0.2.1","prerelease":false,"draft":false},
-			{"tag_name":"tunnel-v0.1.0","name":"Tunnel 0.1.0","prerelease":false,"draft":false}
+			{"tag_name":"tunnel-v0.1.0","name":"Tunnel 0.1.0","prerelease":false,"draft":false},
+			{"tag_name":"v9.0.0","assets":[{"name":"openflare-server_v9.0.0_linux_amd64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v8.0.0","assets":[{"name":"openflare-tunnel_v8.0.0_linux_amd64.tar.gz","state":"starter"}]},
+			{"tag_name":"v0.3.0.9","assets":[{"name":"openflare-tunnel_v0.3.0.9_linux_amd64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v0.3.0.10","assets":[{"name":"openflare-relay_v0.3.0.10_linux_arm64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v0.3.0.11-rc.2","prerelease":true,"assets":[{"name":"openflared_v0.3.0.11-rc.2_linux_amd64.tar.gz","state":"uploaded"}]}
 		]`)
 	}))
 	defer srv.Close()
@@ -293,11 +326,46 @@ func TestGetLatestTunnelReleaseFiltering(t *testing.T) {
 
 	stable, err := GetLatestTunnelRelease(ctx, "stable")
 	require.NoError(t, err)
-	assert.Equal(t, "tunnel-v0.2.1", stable.TagName)
+	assert.Equal(t, "v0.3.0.10", stable.TagName)
 
 	preview, err := GetLatestTunnelRelease(ctx, "preview")
 	require.NoError(t, err)
-	assert.Equal(t, "tunnel-v0.3.0-rc.1", preview.TagName)
+	assert.Equal(t, "v0.3.0.11-rc.2", preview.TagName)
+	assert.True(t, preview.Prerelease)
+
+	tag, err := resolveTunnelUpdateTag(ctx, channelStable, "", connectorReleaseRole)
+	require.NoError(t, err)
+	assert.Equal(t, "v0.3.0.9", tag)
+}
+
+func TestResolveTunnelUpdateExactTag(t *testing.T) {
+	ctx, _ := setupTunnelTestDB(t)
+	oldFn := releaseHTTPClientFn
+	t.Cleanup(func() { releaseHTTPClientFn = oldFn })
+	const tag = "v1.2.3.10"
+	requests := 0
+	body := `{"tag_name":"v1.2.3.10","assets":[{"name":"openflare-relay_v1.2.3.10_linux_amd64.tar.gz","state":"uploaded"}]}`
+	releaseHTTPClientFn = func() *http.Client {
+		return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			assert.Equal(t, "/repos/"+defaultTunnelUpdateRepo+"/releases/tags/"+tag, req.URL.Path)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+	}
+
+	got, err := resolveTunnelUpdateTag(ctx, channelStable, "tunnel-v1.2.3", connectorReleaseRole)
+	require.NoError(t, err)
+	assert.Equal(t, "tunnel-v1.2.3", got)
+	assert.Zero(t, requests)
+
+	got, err = resolveTunnelUpdateTag(ctx, channelStable, tag, relayReleaseRole)
+	require.NoError(t, err)
+	assert.Equal(t, tag, got)
+	_, err = resolveTunnelUpdateTag(ctx, channelStable, tag, connectorReleaseRole)
+	require.ErrorContains(t, err, errRelayReleaseNotFound)
+	body = `{"tag_name":"v1.2.3.10","assets":[{"name":"openflare-server_v1.2.3.10_linux_amd64.tar.gz","state":"uploaded"}]}`
+	_, err = resolveTunnelUpdateTag(ctx, channelStable, tag, relayReleaseRole)
+	require.ErrorContains(t, err, errRelayReleaseNotFound)
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

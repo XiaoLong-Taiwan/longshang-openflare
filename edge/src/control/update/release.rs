@@ -2,9 +2,10 @@ use crate::{edge_user_agent, EDGE_VERSION};
 use anyhow::{bail, ensure, Context, Result};
 use flate2::read::GzDecoder;
 use reqwest::Client;
-use semver::Version;
+use semver::{Prerelease, Version};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -32,6 +33,29 @@ struct Release {
 struct Asset {
     name: String,
     digest: Option<String>,
+}
+
+struct ReleasePackage {
+    tag: String,
+    bare_version: String,
+    asset: Asset,
+}
+
+impl ReleasePackage {
+    fn new(tag: &str, version: &ReleaseVersion<'_>, asset: &Asset) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            bare_version: version.bare.to_owned(),
+            asset: asset.clone(),
+        }
+    }
+
+    fn download_url(&self, repo: &str) -> String {
+        format!(
+            "https://github.com/{repo}/releases/download/{}/{}",
+            self.tag, self.asset.name
+        )
+    }
 }
 
 pub(super) fn client() -> Result<Client> {
@@ -77,31 +101,24 @@ pub(super) async fn download(
             !release.draft && release.tag_name == *tag,
             "unexpected Edge release tag"
         );
-        let asset = asset_for(&release)
+        let asset = asset_for(&release, std::env::consts::ARCH)
             .context("Edge release package is unavailable for this architecture")?;
-        Some((version, asset.clone()))
+        Some(ReleasePackage::new(tag, &version, asset))
     } else {
         find_stable_update(client, url).await?
     };
-    let Some((
-        version,
-        Asset {
-            name: asset_name,
-            digest,
-        },
-    )) = selection
-    else {
+    let Some(release_package) = selection else {
         return Ok(None);
     };
-    let tag = format!("edge-v{version}");
-    let digest = digest
+    let digest = release_package
+        .asset
+        .digest
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
         .filter(|digest| is_sha256(digest))
         .context("Edge release package has no SHA-256 digest")?;
-    let url = format!("https://github.com/{repo}/releases/download/{tag}/{asset_name}");
     let mut response = client
-        .get(url)
+        .get(release_package.download_url(repo))
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -129,16 +146,17 @@ pub(super) async fn download(
     );
 
     let state_dir = state_dir.to_owned();
+    let asset_name = release_package.asset.name;
     let candidate = tokio::task::spawn_blocking(move || {
         package.rewind()?;
         extract(package, &state_dir, &asset_name)
     })
     .await??;
-    validate_executable(candidate.path(), &version.to_string()).await?;
+    validate_executable(candidate.path(), &release_package.bare_version).await?;
     Ok(Some(candidate))
 }
 
-async fn find_stable_update(client: &Client, mut base: Url) -> Result<Option<(Version, Asset)>> {
+async fn find_stable_update(client: &Client, mut base: Url) -> Result<Option<ReleasePackage>> {
     base.query_pairs_mut()
         .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string());
     for page in 1_u64.. {
@@ -147,8 +165,10 @@ async fn find_stable_update(client: &Client, mut base: Url) -> Result<Option<(Ve
             url.query_pairs_mut().append_pair("page", &page.to_string());
         }
         let releases: Vec<Release> = metadata(client, url).await?;
-        if let Some((version, asset)) = latest_stable(&releases) {
-            return Ok(is_newer(&version, EDGE_VERSION).then(|| (version, asset.clone())));
+        if let Some((tag, version, asset)) = latest_stable(&releases, std::env::consts::ARCH) {
+            return Ok(
+                is_newer(&version, EDGE_VERSION).then(|| ReleasePackage::new(tag, &version, asset))
+            );
         }
         if releases.len() < RELEASE_PAGE_SIZE {
             break;
@@ -194,24 +214,63 @@ fn validate_repo(repo: &str) -> Result<&str> {
     Ok(repo)
 }
 
-fn parse_tag(tag: &str) -> Option<Version> {
+struct ReleaseVersion<'a> {
+    bare: &'a str,
+    core: [u64; 4],
+    pre: Prerelease,
+}
+
+impl<'a> ReleaseVersion<'a> {
+    fn parse(bare: &'a str) -> Option<Self> {
+        let (version, revision) = if let Ok(version) = Version::parse(bare) {
+            (version, 0)
+        } else {
+            // 第四段獨立比較，其餘部分沿用 SemVer 的驗證與預發版排序。
+            let (core, suffix) = bare.split_at(bare.find(['-', '+']).unwrap_or(bare.len()));
+            let (core, revision) = core.rsplit_once('.')?;
+            if (revision.len() > 1 && revision.starts_with('0'))
+                || !revision.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (
+                Version::parse(&format!("{core}{suffix}")).ok()?,
+                revision.parse().ok()?,
+            )
+        };
+        Some(Self {
+            bare,
+            core: [version.major, version.minor, version.patch, revision],
+            pre: version.pre,
+        })
+    }
+
+    fn cmp_precedence(&self, other: &ReleaseVersion<'_>) -> Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| self.pre.cmp(&other.pre))
+    }
+}
+
+fn parse_tag(tag: &str) -> Option<ReleaseVersion<'_>> {
     if tag.len() > 64 || tag.contains('+') {
         return None;
     }
-    Version::parse(tag.strip_prefix("edge-v")?).ok()
+    ReleaseVersion::parse(tag.strip_prefix("edge-v").or_else(|| tag.strip_prefix('v'))?)
 }
 
-fn is_newer(target: &Version, current: &str) -> bool {
+fn is_newer(target: &ReleaseVersion<'_>, current: &str) -> bool {
     let current = current
         .strip_prefix("edge-v")
         .or_else(|| current.strip_prefix('v'))
         .unwrap_or(current);
-    Version::parse(current).is_ok_and(|current| target.cmp_precedence(&current).is_gt())
-        || current == "dev"
+    current == "dev"
+        || ReleaseVersion::parse(current)
+            .is_some_and(|current| target.cmp_precedence(&current).is_gt())
 }
 
-fn asset_for(release: &Release) -> Option<&Asset> {
-    let arch = match std::env::consts::ARCH {
+fn asset_for<'a>(release: &'a Release, arch: &str) -> Option<&'a Asset> {
+    let arch = match arch {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
         _ => return None,
@@ -220,7 +279,10 @@ fn asset_for(release: &Release) -> Option<&Asset> {
     release.assets.iter().find(|asset| asset.name == expected)
 }
 
-fn latest_stable(releases: &[Release]) -> Option<(Version, &Asset)> {
+fn latest_stable<'a>(
+    releases: &'a [Release],
+    arch: &str,
+) -> Option<(&'a str, ReleaseVersion<'a>, &'a Asset)> {
     releases
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
@@ -229,9 +291,12 @@ fn latest_stable(releases: &[Release]) -> Option<(Version, &Asset)> {
             if !version.pre.is_empty() {
                 return None;
             }
-            Some((version, asset_for(release)?))
+            Some((release.tag_name.as_str(), version, asset_for(release, arch)?))
         })
-        .max_by(|(left, _), (right, _)| left.cmp(right))
+        .max_by(|(left_tag, left, _), (right_tag, right, _)| {
+            left.cmp_precedence(right)
+                .then_with(|| left_tag.starts_with('v').cmp(&right_tag.starts_with('v')))
+        })
 }
 
 fn is_sha256(value: &str) -> bool {
@@ -323,13 +388,11 @@ mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
 
-    fn asset_name(tag: &str) -> String {
-        let arch = if std::env::consts::ARCH == "aarch64" {
-            "arm64"
-        } else {
-            "amd64"
-        };
-        format!("openflare-edge_{tag}_linux_{arch}.tar.gz")
+    fn asset(name: impl Into<String>) -> Asset {
+        Asset {
+            name: name.into(),
+            digest: None,
+        }
     }
 
     fn release(tag: &str, prerelease: bool) -> Release {
@@ -337,39 +400,85 @@ mod tests {
             tag_name: tag.to_owned(),
             draft: false,
             prerelease,
-            assets: vec![Asset {
-                name: asset_name(tag),
-                digest: None,
-            }],
+            assets: vec![asset(format!("openflare-edge_{tag}_linux_amd64.tar.gz"))],
+        }
+    }
+
+    #[test]
+    fn compares_release_revisions_before_prereleases() {
+        let revision = parse_tag("v4.2.2.10").unwrap();
+        assert!(is_newer(&revision, "4.2.2.2"));
+        assert!(is_newer(&revision, "edge-v4.2.2"));
+        assert!(is_newer(&revision, "v4.2.2.10-rc.1"));
+        assert!(!is_newer(&revision, "4.2.2.10"));
+        assert!(!is_newer(&revision, "4.2.2.11"));
+        assert!(!is_newer(&revision, "4.2.3"));
+        let preview = parse_tag("v4.2.2.1-canary.10").unwrap();
+        assert!(is_newer(&preview, "4.2.2.1-canary.2"));
+        assert!(is_newer(&preview, "4.2.2"));
+        assert!(!is_newer(&preview, "4.2.2.1"));
+        let legacy = parse_tag("edge-v4.2.2").unwrap();
+        assert!(is_newer(&legacy, "dev"));
+        assert!(!is_newer(&legacy, "4.2.2.0"));
+        assert!(!is_newer(&parse_tag("v4.2.2.0").unwrap(), "4.2.2"));
+        for tag in [
+            "4.2.2.1",
+            "tunnel-v4.2.2",
+            "v4.2",
+            "v4.2.2.",
+            "v4.2.2.1.2",
+            "v4.2.2.18446744073709551616",
+            "v4.2.2.1+build",
+            "v4.2.2.1-canary.01",
+            "v4.2.2.1/rc",
+        ] {
+            assert!(parse_tag(tag).is_none(), "accepted {tag}");
         }
     }
 
     #[test]
     fn selects_a_stable_edge_release_for_this_architecture() {
-        let mut draft = release("edge-v3.1.0", false);
+        let mut draft = release("v5.0.0", false);
         draft.draft = true;
-        let mut missing_asset = release("edge-v3.0.0", false);
-        missing_asset.assets.clear();
-        let releases = [
-            release("edge-v1.8.9", false),
-            release("v99.0.0", false),
-            release("edge-v2.0.0-rc.1", true),
-            release("edge-v2.0.0-rc.2", false),
-            missing_asset,
-            draft,
-            release("edge-v1.10.0", false),
+        let mut other_assets = release("v99.0.0", false);
+        other_assets.assets = vec![
+            asset("openflare-tunnel_v99.0.0_linux_amd64.tar.gz"),
+            asset("openflare-edge_edge-v99.0.0_linux_amd64.tar.gz"),
+            asset("openflare-edge_v99.0.0_linux_amd64.tar.gz.sig"),
+            asset("openflare-edge_v99.0.0_linux_arm64.tar.gz"),
         ];
-        let (version, _) = latest_stable(&releases).unwrap();
-        assert_eq!(version.to_string(), "1.10.0");
-        assert!(is_newer(&version, "1.10.0-rc.1"));
-        assert!(!is_newer(&version, "1.11.0"));
-        assert!(!is_newer(&version, "1.10.0"));
+        assert!(asset_for(&other_assets, "x86_64").is_none());
+        assert!(asset_for(&other_assets, "riscv64").is_none());
+        assert_eq!(
+            asset_for(&other_assets, "aarch64").unwrap().name,
+            "openflare-edge_v99.0.0_linux_arm64.tar.gz"
+        );
+        let releases = [
+            release("edge-v4.2.2", false),
+            release("v4.2.2.10", false),
+            release("v4.2.2.2", false),
+            release("v4.2.3-canary", false),
+            release("v4.2.3", true),
+            release("tunnel-v6.0.0", false),
+            other_assets,
+            draft,
+        ];
+        let (tag, version, asset) = latest_stable(&releases, "x86_64").unwrap();
+        let package = ReleasePackage::new(tag, &version, asset);
+        assert_eq!(package.bare_version, "4.2.2.10");
+        assert_eq!(
+            package.download_url("owner/repo"),
+            "https://github.com/owner/repo/releases/download/v4.2.2.10/openflare-edge_v4.2.2.10_linux_amd64.tar.gz"
+        );
+        let (tag, version, asset) = latest_stable(&releases[..1], "x86_64").unwrap();
+        let package = ReleasePackage::new(tag, &version, asset);
+        assert_eq!(package.tag, "edge-v4.2.2");
+        assert_eq!(package.bare_version, "4.2.2");
     }
 
     #[test]
     fn stages_only_a_binary_matching_the_package_manifest() {
-        let tag = "edge-v1.0.0";
-        let asset = asset_name(tag);
+        let asset = "openflare-edge_v4.2.2.1_linux_amd64.tar.gz";
         let dir = tempfile::tempdir().unwrap();
         let binary = b"#!/bin/sh\necho fixture\n";
         let valid_sum = format!("{:x}", Sha256::digest(binary));
@@ -390,7 +499,7 @@ mod tests {
                     .unwrap();
             }
             let archive = archive.into_inner().unwrap().finish().unwrap();
-            let result = extract(archive.as_slice(), dir.path(), &asset);
+            let result = extract(archive.as_slice(), dir.path(), asset);
             if valid {
                 let candidate = result.unwrap();
                 assert_eq!(std::fs::read(candidate.path()).unwrap(), binary);

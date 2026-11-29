@@ -123,8 +123,7 @@ func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol
 		return nil, err
 	}
 
-	if tun.UpdateRequested && strings.TrimSpace(payload.AppliedUpdateTag) != "" &&
-		strings.TrimSpace(payload.AppliedUpdateTag) == strings.TrimSpace(tun.UpdateTag) {
+	if tun.UpdateRequested && matchesTunnelUpdateTag(tun.UpdateTag, payload.AppliedUpdateTag) {
 		_ = repository.UpdateTunnelColumns(ctx, tun, map[string]any{colTunnelUpdateRequested: false})
 		tun.UpdateRequested = false
 	}

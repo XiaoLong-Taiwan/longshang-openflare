@@ -22,12 +22,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
 	"github.com/Rain-kl/Wavelet/internal/model"
 	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
 	"github.com/Rain-kl/Wavelet/internal/repository"
 	"github.com/Rain-kl/Wavelet/pkg/logger"
 	"github.com/Rain-kl/Wavelet/pkg/util"
-	"golang.org/x/mod/semver"
 	"gorm.io/gorm"
 )
 
@@ -91,18 +91,8 @@ var defaultManager = &manager{
 	client: &http.Client{Timeout: 10 * time.Minute},
 }
 
-func normalizeVersion(version string) string {
-	version = strings.TrimSpace(version)
-	if version == "" || version == "dev" {
-		return ""
-	}
-	if !strings.HasPrefix(version, "v") {
-		version = "v" + version
-	}
-	if !semver.IsValid(version) {
-		return ""
-	}
-	return version
+func normalizeVersion(version string) (githubrelease.Version, bool) {
+	return githubrelease.ParseVersion(version)
 }
 
 func parseRepository(raw string) (string, error) {
@@ -158,11 +148,11 @@ func expectedAssetNames(repo, tag string) []string {
 func selectLatestRelease(repo string, releases []githubRelease) (githubRelease, releaseAsset, error) {
 	var selected githubRelease
 	var selectedAsset releaseAsset
-	selectedVersion := ""
+	var selectedVersion githubrelease.Version
 
 	for _, release := range releases {
-		version := normalizeVersion(release.TagName)
-		if release.Draft || version == "" {
+		version, ok := normalizeVersion(release.TagName)
+		if release.Draft || !ok {
 			continue
 		}
 		expectedNames := expectedAssetNames(repo, release.TagName)
@@ -171,7 +161,7 @@ func selectLatestRelease(repo string, releases []githubRelease) (githubRelease, 
 			if !matched || asset.BrowserDownloadURL == "" || asset.State != "uploaded" {
 				continue
 			}
-			if selectedVersion == "" || semver.Compare(version, selectedVersion) > 0 {
+			if selected.TagName == "" || version.Compare(selectedVersion) > 0 {
 				selected = release
 				selectedAsset = asset
 				selectedVersion = version
@@ -179,7 +169,7 @@ func selectLatestRelease(repo string, releases []githubRelease) (githubRelease, 
 		}
 	}
 
-	if selectedVersion == "" {
+	if selected.TagName == "" {
 		return githubRelease{}, releaseAsset{}, newBadRequestError(errNoCompatibleRelease)
 	}
 	return selected, selectedAsset, nil
@@ -249,9 +239,9 @@ func (m *manager) status(ctx context.Context) (Status, releaseAsset, error) {
 		return Status{}, releaseAsset{}, err
 	}
 
-	currentVersion := normalizeVersion(buildinfo.Version)
-	latestVersion := normalizeVersion(release.TagName)
-	updateAvailable := currentVersion != "" && semver.Compare(latestVersion, currentVersion) > 0
+	currentVersion, currentValid := normalizeVersion(buildinfo.Version)
+	latestVersion, _ := normalizeVersion(release.TagName)
+	updateAvailable := currentValid && latestVersion.Compare(currentVersion) > 0
 
 	logger.InfoF(ctx, "[Updater] Check update complete. current: %s, latest: %s, update_available: %t", buildinfo.Version, release.TagName, updateAvailable)
 
@@ -545,7 +535,7 @@ func (m *manager) prepareUpgrade(ctx context.Context) (string, string, error) {
 	if runtime.GOOS == windowsOS {
 		return "", "", newBadRequestError(errAutomaticUpgradeBlocked)
 	}
-	if normalizeVersion(buildinfo.Version) == "" {
+	if _, ok := normalizeVersion(buildinfo.Version); !ok {
 		return "", "", newBadRequestError(errDevelopmentBuild)
 	}
 	if !m.tryStartUpgrade() {

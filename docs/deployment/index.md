@@ -4,6 +4,22 @@ OpenFlare 将控制面与数据面拆分为五个独立组件，可按业务场�
 
 本指南使用 `XiaoLong-Taiwan/longshang-openflare` 的 [GitHub Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases)、`main` 分支脚本与 `ghcr.io/xiaolong-taiwan` 镜像命名空间。部署前请确认所需版本或标签已发布。各部署示例中的 `curl` 命令和安装脚本仅适用于可公开访问的文件与发布产物。如果仓库不公开，请通过有权限的账号获取源码和产物。如果镜像不公开，请先使用有拉取权限的账号登录 `ghcr.io`。
 
+## 版本與發版
+
+新版由 [Build Release](https://github.com/XiaoLong-Taiwan/longshang-openflare/actions/workflows/build-release.yml)（`.github/workflows/build-release.yml`）統一發佈。每次只推送一個 `vX.Y.Z` 標籤；本發行版的修訂使用 `vX.Y.Z.N`，例如 `v4.2.2.1`、`v4.2.2.2`，不另推元件標籤。
+
+- 同一 GitHub Release 收錄 16 個原生安裝包：Server 和 CLI 各 5 個（Linux、macOS 各有 `amd64`／`arm64`，Windows 為 `amd64`）；Edge、DNS、Tunnel 各 2 個（Linux `amd64`／`arm64`）。每個 Tunnel 安裝包含 Relay 與 OpenFlared。
+- 五個映像共用同一版本標籤：`ghcr.io/xiaolong-taiwan/` 下的 `longshang-openflare`、`openflare-edge`、`openflare-dns`、`longshang-openflare-relay`、`longshang-openflared`。較新的穩定版須整套發佈成功才會提升 `latest`；手動補建不變更 `latest`。
+
+在要發佈的提交上執行下列指令。請替換版本與標籤訊息；若用遠端名稱代替 URL，請先確認該遠端（例如 `longshang`）指向自己的發行倉庫。
+
+```bash
+git tag -a v4.2.2.1 -m "Release v4.2.2.1"
+git push https://github.com/XiaoLong-Taiwan/longshang-openflare.git v4.2.2.1
+```
+
+既有 `v4.2.2` 將以原標籤指向的提交 SHA 手動補建，無須重打標籤：在 **Build Release** 選擇 **Run workflow**，將 `version` 設為 `v4.2.2`。`v4.2.2.1` 則是相容性與發版流程修訂。
+
 ## 组件分工
 
 | 组件 | 定位 | 核心职责 | 端口与依赖 | 文档 |
