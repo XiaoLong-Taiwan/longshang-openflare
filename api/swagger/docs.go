@@ -10,8 +10,8 @@ const docTemplate = `{
         "description": "{{escape .Description}}",
         "title": "{{.Title}}",
         "contact": {
-            "name": "OpenFlare",
-            "url": "https://github.com/Rain-kl/OpenFlare"
+            "name": "XiaoLong-Taiwan",
+            "url": "https://github.com/XiaoLong-Taiwan/longshang-openflare"
         },
         "license": {
             "name": "Apache 2.0",

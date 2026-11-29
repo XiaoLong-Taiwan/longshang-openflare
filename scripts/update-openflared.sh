@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION=""
 CHANNEL=stable
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 INSTALL_DIR="/opt/openflared"
 STATE_DIR="/var/lib/openflared"
 SERVICE_NAME="openflared"
@@ -44,7 +44,7 @@ configuration, tokens, or identity state.
 Options:
   canary              Update to the most recently published Tunnel prerelease
   --version TAG       Update to a specific tunnel-v* tag (default: latest stable)
-  --repo OWNER/NAME   Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME   Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR   Override install directory (auto-detected from systemd)
   --state-dir DIR     Override state directory (auto-detected from systemd)
   -h, --help          Show this help

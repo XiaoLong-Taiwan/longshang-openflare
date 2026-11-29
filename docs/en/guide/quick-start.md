@@ -1,6 +1,6 @@
 # Quick start
 
-Launch OpenFlare Server and connect your first `openflare-edge` node. For production setups, see [Deployment](../deployment/index.md).
+Launch OpenFlare Server and connect your first `openflare-edge` node. Before starting, check that you can access the image tag and Edge release assets. See [Deployment sources and access requirements](../deployment/index.md).
 
 ## 1. Start OpenFlare Server
 
@@ -9,7 +9,7 @@ Create `docker-compose.yaml` (uses SQLite + Valkey for fast evaluation; see [Ser
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     container_name: openflare-server
     restart: unless-stopped
     ports:
@@ -62,8 +62,9 @@ Open `http://localhost:3000` and sign in with `admin` / `12345678`.
 On a Linux host with ports `80/tcp` and `443/tcp` open, run the installer (for Docker and all flags, see [Deploy OpenFlare Edge](../deployment/openflare-edge.md)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh
+curl -fsSLo install-openflare-edge.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh && \
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://openflare.example.com \
   --token-type discovery \
   --token '<DISCOVERY_TOKEN>'

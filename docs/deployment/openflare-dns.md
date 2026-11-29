@@ -15,8 +15,9 @@ OpenFlare DNS（`openflare-dns`）是 OpenFlare SmartDNS 的独立 Rust 权威�
 使用发现令牌安装稳定版（安装 Canary 预览版时追加 `canary` 参数）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
   sudo bash install-openflare-dns.sh \
+    --repo XiaoLong-Taiwan/longshang-openflare \
     --controller-url https://panel.example.com \
     --discovery-token '<DISCOVERY_TOKEN>' \
     --public-addr 203.0.113.53 \
@@ -38,22 +39,23 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/inst
 | `--listen` | UDP/TCP 监听地址 | `0.0.0.0:53` |
 | `--workers` | `SO_REUSEPORT` UDP 工作线程数（`0` 为自动探测） | `0` |
 | `--version` | 指定 `dns-v*` 发布标签（与 `canary` 互斥） | 最新稳定版 |
+| `--repo OWNER/NAME` | GitHub 发布仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `--install-dir` / `--state-dir` / `--geoip-dir` | 安装、状态与 GeoIP 库目录 | `/opt/openflare-dns`、`/var/lib/openflare-dns`、`<state-dir>/geoip` |
 | `--skip-geoip` / `--no-service` | 跳过 GeoIP 下载或跳过 systemd 服务注册 | `false` |
 
 ### 启用控制台远程更新
 
-新版安装脚本会自动注册 `openflare-dns-update.path` 与 `openflare-dns-update.service`。早期安装的主机可执行以下命令启用远程更新能力，之后即可在控制台单台或批量更新：
+安装脚本会注册 `openflare-dns-update.path` 与 `openflare-dns-update.service`。对于尚未启用远程更新，或更新单元仍指向其他发布仓库的主机，请用本仓库的更新脚本注册：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-dns.sh -o update-openflare-dns.sh
-sudo bash update-openflare-dns.sh --enable-remote
-sudo systemctl restart openflare-dns
+curl -fsSLo update-openflare-dns.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh && \
+  sudo bash update-openflare-dns.sh --enable-remote --repo XiaoLong-Taiwan/longshang-openflare && \
+  sudo systemctl restart openflare-dns
 ```
 
 ## Docker 容器部署
 
-运行官方镜像 `ghcr.io/rain-kl/openflare-dns`（`:latest` 或 `:canary`）：
+所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/openflare-dns`（`:latest` 或 `:canary`）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --name openflare-dns --restart unless-stopped \
@@ -63,7 +65,7 @@ docker run -d --name openflare-dns --restart unless-stopped \
   -e OPENFLARE_DNS_DISCOVERY_TOKEN='<DISCOVERY_TOKEN>' \
   -e OPENFLARE_DNS_PUBLIC_ADDR=203.0.113.53 \
   -v openflare_dns_data:/var/lib/openflare-dns \
-  ghcr.io/rain-kl/openflare-dns:latest
+  ghcr.io/xiaolong-taiwan/openflare-dns:latest
 ```
 
 若使用仓库根目录的 `docker-compose.yaml`，设置上述环境变量后执行 `docker compose up -d dns`。全部容器环境变量见 [配置项参考](../reference/configuration.md)。
@@ -80,7 +82,7 @@ dig @203.0.113.53 sdns.example.com NS +norecurse
 卸载 systemd 服务与程序文件（追加 `--remove-state` 同时清除身份凭据、离线快照与 GeoIP 数据）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-dns.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-dns.sh | sudo bash
 ```
 
 升级与回滚流程见 [升级与维护](./upgrade.md)。

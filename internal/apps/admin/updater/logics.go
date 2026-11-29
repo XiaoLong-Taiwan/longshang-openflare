@@ -144,13 +144,13 @@ func expectedAssetName(tag string) string {
 func expectedAssetNames(repo, tag string) []string {
 	names := []string{expectedAssetName(tag)}
 	if owner, repoName, ok := strings.Cut(repo, "/"); ok && owner != "" && repoName != "" && repoName != "wavelet" {
-		ext := archiveExtension()
+		suffix := fmt.Sprintf("_%s_%s_%s.%s", tag, runtime.GOOS, runtime.GOARCH, archiveExtension())
 		lowerRepo := strings.ToLower(repoName)
-		names = append(names,
-			fmt.Sprintf("%s_%s_%s_%s.%s", repoName, tag, runtime.GOOS, runtime.GOARCH, ext),
-			fmt.Sprintf("%s_%s_%s_%s.%s", lowerRepo, tag, runtime.GOOS, runtime.GOARCH, ext),
-			fmt.Sprintf("%s-server_%s_%s_%s.%s", lowerRepo, tag, runtime.GOOS, runtime.GOARCH, ext),
-		)
+		names = append(names, repoName+suffix, lowerRepo+suffix, lowerRepo+"-server"+suffix)
+		if strings.EqualFold(repo, "XiaoLong-Taiwan/longshang-openflare") {
+			// 此倉庫的 Server 發佈附件沿用固定的 openflare-server 前綴。
+			names = append(names, "openflare-server"+suffix)
+		}
 	}
 	return names
 }

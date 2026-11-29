@@ -2,6 +2,8 @@
 
 OpenFlare splits its control plane and data plane across five components that can be deployed incrementally.
 
+These guides use [GitHub Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases) and scripts from the `main` branch of `XiaoLong-Taiwan/longshang-openflare`, and images under `ghcr.io/xiaolong-taiwan`. Check that the release or image tag you need has been published. The `curl` examples and installers use unauthenticated downloads and require public access to their files and Release assets. If the repository is private, obtain source files and assets with an authorized GitHub account. For private images, authenticate Docker to `ghcr.io` with pull access.
+
 ## Components
 
 | Component | Role | Responsibilities | Ports and dependencies | Guide |

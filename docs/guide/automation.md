@@ -15,7 +15,7 @@
 
 ## 2. 安装并登录 CLI
 
-从 [OpenFlare Releases](https://github.com/Rain-kl/OpenFlare/releases) 下载 `openflare_cli_*` 加入 `PATH`（或运行 `go build -o bin/openflare ./cmd/openflare`；Linux 桌面依赖 Secret Service keyring）：
+如果 [longshang-openflare Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases) 已提供适用的 `openflare_cli_*`，请下载后加入 `PATH`。如果仓库不公开，请使用有访问权限的 GitHub 账号。也可运行 `go build -o bin/openflare ./cmd/openflare`。Linux 桌面依赖 Secret Service keyring。
 
 ```sh
 openflare auth login --server https://openflare.example.com

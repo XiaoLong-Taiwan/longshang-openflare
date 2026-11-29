@@ -8,7 +8,7 @@ TOKEN_FILE=""
 STATE_DIR="/var/lib/openflared"
 INSTALL_DIR="/opt/openflared"
 CONNECTOR_ID=""
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 CREATE_SERVICE=true
 
 log() { printf '[openflared] %s\n' "$*"; }
@@ -29,7 +29,7 @@ Required:
 Options:
   --server-url URL           OpenFlare Server URL (optional when token starts with oftok1_)
   --version TAG              Install a tunnel release tag (default: latest stable)
-  --repo OWNER/NAME          Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME          Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR          Default: /opt/openflared
   --state-dir DIR            Default: /var/lib/openflared
   --connector-id ID          Explicit persistent connector ID

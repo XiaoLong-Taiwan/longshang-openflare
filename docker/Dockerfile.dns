@@ -32,8 +32,10 @@ RUN apk add --no-cache --virtual .cap-deps libcap-setcap \
     && apk del .cap-deps
 
 ARG VERSION=dev
-ARG SOURCE_URL=https://github.com/Rain-kl/OpenFlare
-LABEL org.opencontainers.image.source=$SOURCE_URL \
+ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
+LABEL org.opencontainers.image.source="$SOURCE_URL" \
+      org.opencontainers.image.authors="XiaoLong-Taiwan" \
+      org.opencontainers.image.vendor="XiaoLong-Taiwan" \
       org.opencontainers.image.version=$VERSION
 
 ENV OPENFLARE_DNS_CACHE_DIR=/var/lib/openflare-dns \

@@ -2,6 +2,8 @@
 
 升级前先备份主关系数据库，并确认在线边缘节点已同步当前站点配置。
 
+从上游切换到 longshang-openflare 时，先确认所需版本与[访问条件](./index.md)。若使用镜像部署，请按对应组件指南修改 Compose 或容器中的镜像引用，再拉取新镜像。若版本检查仍指向上游，并且希望跟踪本发行版，请核对[配置项参考](../reference/configuration.md)中的 `update_upstream_repository`、`agent_update_repo`、`smartdns_update_repo` 与 `tunnel_update_repo`。
+
 ## 从 v3.6.x 迁移至 v4.0.0
 
 v4.0.0 起使用基于 Pingora 的 `openflare-edge` 替代原 OpenResty 运行时；升级前记录原节点专属令牌，原 OpenResty 性能参数须在 **性能策略** 中重新配置。
@@ -55,7 +57,7 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
 - **主机脚本更新**：自动保留令牌、快照与 GeoIP 库，并在缺失时补充 `CAP_NET_RAW` 能力：
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # 预览版附加 canary；指定版本附加 --version edge-vX.Y.Z
   ```
 
@@ -63,11 +65,11 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
 
 ## OpenFlare DNS 更新
 
-- **控制台远程更新**：已启用 `openflare-dns-update.path` 的 systemd 主机可在 **DNS 管理** > **SmartDNS** > **权威实例** 执行单台或批量更新（启动失败时自动回滚）。
+- **控制台远程更新**：已启用 `openflare-dns-update.path` 的 systemd 主机可在 **DNS 管理** > **SmartDNS** > **权威实例** 执行单台或批量更新（启动失败时自动回滚）。`openflare-dns-update.service` 会沿用安装或注册时写入的 `--repo`，修改控制面的 `smartdns_update_repo` 不会更新该单元。若仍指向上游，请用本仓库的更新脚本重新注册。见[启用控制台远程更新](./openflare-dns.md#启用控制台远程更新)。
 - **主机脚本更新**：保留 `identity.json`、`last-snapshot.bin` 与 GeoIP 库：
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-dns.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # 预览版附加 canary；指定版本附加 --version dns-vX.Y.Z
   ```
 
@@ -79,8 +81,8 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
 - **主机脚本更新**：
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-relay.sh | sudo bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflared.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-relay.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflared.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # 预览版附加 canary；指定版本附加 --version tunnel-vX.Y.Z
   ```
 

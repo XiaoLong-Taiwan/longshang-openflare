@@ -229,7 +229,7 @@ func TestRequestAgentUpdateWithPreviewTag(t *testing.T) {
 
 	originalClient := setReleaseHTTPClientForTest(&http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			expected := "https://api.github.com/repos/Rain-kl/OpenFlare/releases/tags/edge-v0.5.0-rc.1"
+			expected := "https://api.github.com/repos/XiaoLong-Taiwan/longshang-openflare/releases/tags/edge-v0.5.0-rc.1"
 			require.Equal(t, expected, req.URL.String())
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -384,7 +384,7 @@ func TestRequestPingoraUpdatePinsLatestEdgeRelease(t *testing.T) {
 	require.NoError(t, repository.UpdateOpenFlareNodeFields(ctx, record, "capabilities_json", "version"))
 
 	original := setReleaseHTTPClientForTest(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		assert.Equal(t, "https://api.github.com/repos/Rain-kl/OpenFlare/releases?per_page=100", req.URL.String())
+		assert.Equal(t, "https://api.github.com/repos/XiaoLong-Taiwan/longshang-openflare/releases?per_page=100", req.URL.String())
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`[
 			{"tag_name":"v99.0.0","assets":[{"name":"openflare-relay-linux-amd64"}]},
 			{"tag_name":"edge-v0.1.9","assets":[{"name":"openflare-edge_edge-v0.1.9_linux_amd64.tar.gz"}]},

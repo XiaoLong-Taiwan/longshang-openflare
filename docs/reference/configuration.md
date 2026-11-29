@@ -193,9 +193,9 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | `disk_cache_max_size_mb` | `int` | 平台本地磁盘缓存上限（MB） | `100` |
 | `disk_cache_ttl_minutes` | `int` | 磁盘缓存默认 TTL（分钟） | `60` |
 | `disk_cache_lru_enabled` | `bool` | 磁盘缓存超限时是否按 LRU 淘汰 | `true` |
-| `update_upstream_repository` | `string` | 版本检查 GitHub 仓库 | `Rain-kl/OpenFlare` |
+| `update_upstream_repository` | `string` | 版本检查 GitHub 仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `storage_config` | `json` | 对象存储配置（支持本地与 S3 兼容存储） | 本地存储 |
-| `tunnel_update_repo` | `string` | `openflare-relay` / `openflared` 更新查询仓库 | `"Rain-kl/OpenFlare"` |
+| `tunnel_update_repo` | `string` | `openflare-relay` / `openflared` 更新查询仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `tunnel_heartbeat_interval` | `int` | 隧道与中继心跳汇报间隔（毫秒） | `5000` |
 | `tunnel_lease_ttl_seconds` | `int` | 中继调度租约 TTL（秒） | `30` |
 | `tunnel_default_ha_relays` | `int` | 新建中继池默认高可用中继数 | `2` |
@@ -233,7 +233,7 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | `agent_heartbeat_interval`| `int` | 下发给 `openflare-edge` 的心跳上报间隔（毫秒） | `3000` (3s) |
 | `agent_websocket_upgrade_enabled` | `bool` | 是否允许 `openflare-edge` 握手后升级为 WebSocket 长连接 | `true` |
 | `node_offline_threshold` | `int` | 判定节点失联并标记离线的无响应阈值（毫秒） | `60000` (60s) |
-| `agent_update_repo` | `string` | `openflare-edge` 自动更新查询的 Release 仓库 | `Rain-kl/OpenFlare` |
+| `agent_update_repo` | `string` | `openflare-edge` 自动更新查询的 Release 仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `geoip_provider` | `string` | WAF 地域查询默认 GeoIP 提供方 | `ipinfo` |
 | `smartdns_enabled` | `bool` | 是否启用 SmartDNS 权威智能解析功能 | `true` |
 | `smartdns_delegation_domain` | `string` | 全局委派主域名（如 `edge.example.com`） | `""` |
@@ -241,10 +241,10 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | `smartdns_default_ttl` | `int` | SmartDNS 解析记录默认 TTL（秒） | `60` |
 | `smartdns_discovery_token` | `string` | 独立 `openflare-dns` 自动发现注册令牌 | `""` |
 | `smartdns_snapshot_interval_seconds` | `int` | 独立实例增量/不可变快照拉取周期（秒） | `10` |
-| `smartdns_update_repo` | `string` | `openflare-dns` 版本检查仓库 | `Rain-kl/OpenFlare` |
+| `smartdns_update_repo` | `string` | 控制面查询 `openflare-dns` 版本的发布仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `netintel_data_dir` | `string` | IP 情报与 GeoIP/BGP 本地缓存目录 | `data/netintel` |
 | `netintel_geoip_source` | `string` | 网络情报数据源名称 | `fyralabs` |
-| `netintel_bgptools_user_agent` | `string` | 查询 bgp.tools 时的 User-Agent | `OpenFlare-NetIntel/1.0 (+https://github.com/Rain-kl/OpenFlare)` |
+| `netintel_bgptools_user_agent` | `string` | 查询 bgp.tools 时的 User-Agent | `OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)` |
 | `netintel_caida_enabled` | `bool` | 是否启用 CAIDA AS 关系增强 | `false` |
 | `netintel_auto_probe_enabled` | `bool` | 是否启用节点间周期自动质量探测 | `true` |
 

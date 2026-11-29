@@ -5,7 +5,8 @@ services:
       dockerfile: docker/Dockerfile
       args:
         VERSION: v0.9.9
-#    image: ghcr.io/rain-kl/openflare:latest
+    # 發佈映像可用後，可用此 image 取代上方的 build 區塊：
+    # image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:

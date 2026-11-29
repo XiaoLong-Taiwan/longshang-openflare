@@ -7,6 +7,8 @@ OpenFlare Server is the control plane service managing the web console, Admin AP
 
 ## Docker Compose deployment profiles
 
+First check that the required image tag has been published and that you meet the [deployment access requirements](./index.md).
+
 ### Profile 1: Single-node (SQLite and Redis)
 
 Use this profile for local evaluation or lightweight single-host deployments. Create `docker-compose.yaml`:
@@ -14,7 +16,7 @@ Use this profile for local evaluation or lightweight single-host deployments. Cr
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     container_name: openflare-server
     restart: unless-stopped
     ports:
@@ -60,7 +62,7 @@ Use PostgreSQL and Redis for production workloads. Create `docker-compose.yaml`:
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -112,8 +114,7 @@ volumes:
 Download the environment template, set credentials, and start:
 
 ```bash
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
+curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && cp .env.example .env
 # Edit .env to set APP_SESSION_SECRET and DB_PASSWORD
 docker compose up -d
 ```
@@ -125,7 +126,7 @@ For high-volume workloads, add ClickHouse for analytical logs and Jaeger for Ope
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -215,16 +216,16 @@ volumes:
   openflare_clickhouse_data:
 ```
 
-Fetch the ClickHouse config, set `CLICKHOUSE_ENABLED=true`, passwords, and `APP_SESSION_SECRET` in `.env`, then start (Jaeger UI listens at `http://localhost:16686`):
+Download the ClickHouse configuration and environment template:
 
 ```bash
-mkdir -p ./config/clickhouse
-curl -fsSL -o ./config/clickhouse/performance.xml \
-  https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/config/clickhouse/performance.xml
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
-docker compose up -d
+mkdir -p ./config/clickhouse && \
+  curl -fsSLo ./config/clickhouse/performance.xml https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/config/clickhouse/performance.xml && \
+  curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && \
+  cp .env.example .env
 ```
+
+Set `CLICKHOUSE_ENABLED=true`, passwords, and `APP_SESSION_SECRET` in `.env`, then run `docker compose up -d`. Once the stack starts, open the Jaeger UI at `http://localhost:16686`.
 
 ### Custom OpenTelemetry exporters
 

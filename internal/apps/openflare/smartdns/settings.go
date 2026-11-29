@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultSmartDNSUpdateRepo = "Rain-kl/OpenFlare"
+	defaultSmartDNSUpdateRepo = "XiaoLong-Taiwan/longshang-openflare"
 	defaultSmartDNSTTL        = 60
 	minPolicyTTL              = 10
 	maxPolicyTTL              = 86400

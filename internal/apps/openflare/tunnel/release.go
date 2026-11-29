@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultTunnelUpdateRepo        = "Rain-kl/OpenFlare"
+	defaultTunnelUpdateRepo        = "XiaoLong-Taiwan/longshang-openflare"
 	tunnelReleasePrefix            = "tunnel-"
 	tunnelReleasePageSize          = 100
 	maxTunnelReleaseMetadataBytes  = 16 << 20

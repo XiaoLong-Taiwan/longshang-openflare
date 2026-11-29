@@ -35,8 +35,9 @@ export default async function EnglishDocsPage({
   const MDXContent = page.data.body;
   return (
     <DocsPage toc={page.data.toc} editOnGithub={{
-      owner: 'Rain-kl',
-      repo: 'OpenFlare',
+      owner: 'XiaoLong-Taiwan',
+      repo: 'longshang-openflare',
+      sha: 'main',
       path: `docs/${page.path}`,
     }}>
       <DocsBody>

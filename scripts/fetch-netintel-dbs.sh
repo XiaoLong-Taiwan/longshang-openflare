@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${NETINTEL_OUT_DIR:-${ROOT}/dist/netintel}"
 GEOIP_SOURCE="${NETINTEL_GEOIP_SOURCE:-fyralabs}"
-BGPTOOLS_UA="${NETINTEL_BGPTOOLS_UA:-OpenFlare-NetIntel/1.0 (+https://github.com/Rain-kl/OpenFlare)}"
+BGPTOOLS_UA="${NETINTEL_BGPTOOLS_UA:-OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)}"
 SKIP_BGPTOOLS="${NETINTEL_SKIP_BGPTOOLS:-false}"
 INCLUDE_TAG_MEMBERS="${NETINTEL_INCLUDE_TAG_MEMBERS:-true}"
 

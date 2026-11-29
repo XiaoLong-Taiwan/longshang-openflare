@@ -10,7 +10,7 @@ STATE_DIR="/var/lib/openflare-edge"
 INSTALL_DIR="/opt/openflare-edge"
 HTTP_LISTEN="0.0.0.0:80"
 TLS_LISTEN="0.0.0.0:443"
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 CREATE_SERVICE=true
 
 log() { printf '[openflare-edge] %s\n' "$*"; }
@@ -31,7 +31,7 @@ Required:
 Options:
   --token-type TYPE              discovery or node (default: discovery)
   --version TAG                  Install a release tag; default is latest
-  --repo OWNER/NAME              Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME              Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR              Default: /opt/openflare-edge
   --state-dir DIR                Default: /var/lib/openflare-edge
   --http-listen ADDR             Default: 0.0.0.0:80

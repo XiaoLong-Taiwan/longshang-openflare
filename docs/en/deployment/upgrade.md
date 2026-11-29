@@ -2,6 +2,8 @@
 
 Back up the primary relational database and verify site configuration sync before upgrading components.
 
+When switching from upstream to longshang-openflare, check release availability and the [deployment access requirements](./index.md). For container deployments, update the image reference in Compose or your container configuration as shown in the component guide before pulling. To have version checks follow this distribution, review `update_upstream_repository`, `agent_update_repo`, `smartdns_update_repo`, and `tunnel_update_repo` in the [configuration reference](../reference/configuration.md).
+
 ## Migrating from v3.6.x to v4.0.0
 
 v4.0.0 replaces the legacy OpenResty runtime with the Pingora-based `openflare-edge` gateway. Record each node's dedicated token beforehand and reconfigure legacy performance settings under **Performance policies**.
@@ -55,7 +57,7 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 - **Host script update**: Preserves tokens, snapshots, and GeoIP databases, and adds `CAP_NET_RAW` if missing:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # Append canary for prereleases, or --version edge-vX.Y.Z to pin
   ```
 
@@ -63,11 +65,11 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
 ## OpenFlare DNS updates
 
-- **Console remote update**: Linux systemd hosts with `openflare-dns-update.path` enabled support single or batch updates (with automatic rollback on failed readiness) under **DNS** > **SmartDNS** > **Authoritative Instances**.
+- **Console remote update**: Linux systemd hosts with `openflare-dns-update.path` enabled support single or batch updates (with automatic rollback on failed readiness) under **DNS** > **SmartDNS** > **Authoritative Instances**. `openflare-dns-update.service` keeps the `--repo` value from installation or registration. Changing `smartdns_update_repo` on the control plane does not update this unit. If the unit still points upstream, re-register it with this repository's updater. See [Enable remote console updates](./openflare-dns.md#enable-remote-console-updates).
 - **Host script update**: Preserves `identity.json`, `last-snapshot.bin`, and GeoIP files:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-dns.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # Append canary for prereleases, or --version dns-vX.Y.Z to pin
   ```
 
@@ -79,8 +81,8 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 - **Host script update**:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-relay.sh | sudo bash
-  curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflared.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-relay.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
+  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflared.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   # Append canary for prereleases, or --version tunnel-vX.Y.Z to pin
   ```
 

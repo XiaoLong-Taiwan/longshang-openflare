@@ -1,9 +1,8 @@
 name: Cleanup Prerelease
 
 on:
+  # 清理會刪除尚未對應到 Release 的標籤，請在確認後手動執行。
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * *'
 
 permissions:
   contents: write

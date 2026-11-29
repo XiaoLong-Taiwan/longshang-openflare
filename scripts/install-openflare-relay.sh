@@ -15,7 +15,7 @@ COLOCATED_EDGE_NODE_ID=""
 TRANSPORT_PORT=""
 WS_PORT=""
 GATEWAY_PORT=""
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 CREATE_SERVICE=true
 
 log() { printf '[openflare-relay] %s\n' "$*"; }
@@ -36,7 +36,7 @@ Required:
 Options:
   --server-url URL                     OpenFlare Server URL (optional when token starts with oftok1_)
   --version TAG                        Install a tunnel release tag (default: latest stable)
-  --repo OWNER/NAME                    Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME                    Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR                    Default: /opt/openflare-relay
   --state-dir DIR                      Default: /var/lib/openflare-relay
   --name NAME                          Explicit relay display name

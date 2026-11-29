@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION=""
 CHANNEL=stable
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 INSTALL_DIR="/opt/openflare-edge"
 STATE_DIR="/var/lib/openflare-edge"
 SERVICE_NAME="openflare-edge"
@@ -46,7 +46,7 @@ tokens, snapshots, or GeoIP databases. No arguments are required for standard in
 Options:
   canary              Update to the most recently published Edge prerelease
   --version TAG       Update to a specific release tag (default: latest stable)
-  --repo OWNER/NAME   Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME   Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR   Override install directory (auto-detected from systemd)
   --state-dir DIR     Override state directory (auto-detected from systemd)
   -h, --help          Show this help

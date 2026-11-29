@@ -20,7 +20,7 @@ Call `openflare_connection_info` to verify the instance ID and granted scopes. R
 
 ## 2. Install & Authenticate CLI
 
-Download `openflare_cli_*` from [OpenFlare Releases](https://github.com/Rain-kl/OpenFlare/releases) into `PATH` (or build with `go build -o bin/openflare ./cmd/openflare`; Linux requires an active Secret Service keyring):
+If a matching `openflare_cli_*` asset is available from [longshang-openflare Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases), download it into `PATH`. If the repository is private, use a GitHub account with access. You can also build with `go build -o bin/openflare ./cmd/openflare`. Linux requires an active Secret Service keyring.
 
 ```sh
 openflare auth login --server https://openflare.example.com

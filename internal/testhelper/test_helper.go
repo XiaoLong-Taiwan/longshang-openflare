@@ -27,7 +27,7 @@ const (
 	configTypeBusiness   = "business"
 	configValueTrue      = "true"
 	configValueFalse     = "false"
-	defaultOpenFlareRepo = "Rain-kl/OpenFlare"
+	defaultOpenFlareRepo = "XiaoLong-Taiwan/longshang-openflare"
 )
 
 // SetupTestEnvironment initializes an in-memory SQLite DB, seeds default configurations,
@@ -363,7 +363,7 @@ func getSeedConfigsPart2() []model.SystemConfig {
 		},
 		{
 			Key:         model.ConfigKeyNetIntelBGPToolsUA,
-			Value:       "OpenFlare-NetIntel/1.0 (+https://github.com/Rain-kl/OpenFlare)",
+			Value:       "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)",
 			Type:        configTypeSystem,
 			Description: "请求 bgp.tools 公开数据接口的 User-Agent",
 		},

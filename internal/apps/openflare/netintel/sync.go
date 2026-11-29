@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	defaultBGPToolsUserAgent = "OpenFlare-NetIntel/1.0 (+https://github.com/Rain-kl/OpenFlare)"
+	defaultBGPToolsUserAgent = "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)"
 	geoIPSourceFyralabs      = "fyralabs"
 	geoIPSourceSapics        = "sapics"
 	defaultSkipFreshWindow   = time.Hour

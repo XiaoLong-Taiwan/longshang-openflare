@@ -1,6 +1,6 @@
 # 快速开始
 
-启动 OpenFlare Server 并接入首个 `openflare-edge` 节点。生产环境部署见 [安装部署](../deployment/index.md)。
+启动 OpenFlare Server 并接入首个 `openflare-edge` 节点。开始前，请确认所需镜像标签和 Edge 发布产物可获取，参见 [部署渠道与访问条件](../deployment/index.md)。
 
 ## 1. 启动 Server
 
@@ -9,7 +9,7 @@
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     container_name: openflare-server
     restart: unless-stopped
     ports:
@@ -62,8 +62,9 @@ docker compose up -d && docker compose logs -f openflare
 在开放 `80/tcp` 与 `443/tcp` 的 Linux 主机执行安装脚本（Docker 用法与全部参数见 [部署 OpenFlare Edge](../deployment/openflare-edge.md)）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh
+curl -fsSLo install-openflare-edge.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh && \
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://openflare.example.com \
   --token-type discovery \
   --token '<DISCOVERY_TOKEN>'

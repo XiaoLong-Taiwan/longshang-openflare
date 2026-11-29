@@ -93,6 +93,12 @@ describe('F08 docs layout and Markdown export', () => {
       </NextIntlClientProvider>,
     );
 
+    const supportLink = screen.getByRole('link', { name: 'Contact Support' });
+    expect(supportLink).toHaveAttribute(
+      'href',
+      'https://github.com/XiaoLong-Taiwan/longshang-openflare/issues',
+    );
+
     await user.click(screen.getByRole('button', { name: 'Copy Markdown' }));
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText.mock.calls[0]?.[0]).toContain('# Privacy Policy');

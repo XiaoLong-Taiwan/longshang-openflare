@@ -138,7 +138,7 @@ func buildInstallCommand(inst *model.OpenFlareDNSInstance) string {
 		listen = defaultDNSListenAddr
 	}
 	return fmt.Sprintf(
-		"curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && sudo bash install-openflare-dns.sh --controller-url <CONTROLLER_URL> --token-type instance --token %s --instance-id %s --listen %s",
+		"curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && sudo bash install-openflare-dns.sh --controller-url <CONTROLLER_URL> --token-type instance --token %s --instance-id %s --listen %s",
 		inst.AccessToken, inst.InstanceID, listen,
 	)
 }

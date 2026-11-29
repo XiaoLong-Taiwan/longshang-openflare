@@ -285,7 +285,7 @@ export function LegalPageLayout({
                 </p>
                 <div className='flex justify-center gap-4'>
                   <Link
-                    href='https://github.com/Rain-kl/OpenFlare/issues'
+                    href='https://github.com/XiaoLong-Taiwan/longshang-openflare/issues'
                     target='_blank'
                     rel='noopener noreferrer'
                   >

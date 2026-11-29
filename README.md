@@ -9,20 +9,22 @@
 
 **Distributed Reverse Proxy, Edge Security Gateway, and Authoritative SmartDNS**
 
+**longshang-openflare** is an OpenFlare distribution maintained by XiaoLong-Taiwan and based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare).
+
 **[English](./README.md) | [简体中文](./README.zh-CN.md)**
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/LICENSE">
-    <img src="https://img.shields.io/github/license/Rain-kl/OpenFlare?color=brightgreen" alt="license">
+  <a href="https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/LICENSE">
+    <img src="https://img.shields.io/github/license/XiaoLong-Taiwan/longshang-openflare?color=brightgreen" alt="License">
   </a>
-  <a href="https://github.com/Rain-kl/OpenFlare/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Rain-kl/OpenFlare?color=brightgreen&include_prereleases" alt="release">
+  <a href="https://github.com/XiaoLong-Taiwan/longshang-openflare/releases">
+    <img src="https://img.shields.io/github/v/release/XiaoLong-Taiwan/longshang-openflare?color=brightgreen&amp;include_prereleases" alt="Releases">
   </a>
-  <a href="https://github.com/Rain-kl/OpenFlare/pkgs/container/openflare">
-    <img src="https://img.shields.io/badge/GHCR-ghcr.io%2Frain--kl%2Fopenflare-brightgreen" alt="ghcr">
+  <a href="https://github.com/XiaoLong-Taiwan/longshang-openflare/pkgs/container/longshang-openflare">
+    <img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fxiaolong--taiwan%2Flongshang--openflare-brightgreen" alt="Server image on GHCR">
   </a>
   <a href="https://t.me/OpenFlareCDN">
-    <img src="https://img.shields.io/badge/Telegram-%40OpenFlareCDN-26A5E4?logo=telegram&logoColor=white" alt="Telegram">
+    <img src="https://img.shields.io/badge/Upstream%20Telegram-%40OpenFlareCDN-26A5E4?logo=telegram&amp;logoColor=white" alt="Upstream Telegram group">
   </a>
 </p>
 
@@ -158,18 +160,18 @@ flowchart TD
 
 ### 1. Launch OpenFlare Server
 
-Deploy the control plane using `docker-compose`:
+Before deploying, check that the image tag or release assets you need have been published. The download commands and installers require public access to the source files and Release assets they fetch. If the repository is private, obtain those files with an authorized GitHub account. If the GHCR image is private, authenticate Docker to `ghcr.io` with pull access.
+
+In a new deployment directory, download the environment template and save the Compose example below as `docker-compose.yaml`.
 
 ```bash
-# Download environment template
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
+curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && cp .env.example .env
 ```
 
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -230,21 +232,22 @@ volumes:
 Install OpenFlare Edge on a Linux `amd64` or `arm64` edge server with systemd. Allow inbound TCP ports `80` and `443`. In the dashboard, copy the Discovery Token from **System Settings → OpenFlare → Discovery Token & Deployment**. Replace the server URL and token in this command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh | sudo bash -s -- --server-url 'https://openflare.example.com' --token-type discovery --token '<DISCOVERY_TOKEN>'
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --server-url 'https://openflare.example.com' --token-type discovery --token '<DISCOVERY_TOKEN>'
 ```
 
-The installer downloads the latest stable Edge release and starts the `openflare-edge` systemd service. To attach an existing node, use its node token and set `--token-type node`.
+If a stable Edge release is available, the installer downloads the latest stable version and starts the `openflare-edge` systemd service. To attach an existing node, use its node token and set `--token-type node`.
 
 Update an installed Edge node to the latest stable release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
 ```
 
-Switch an installed Edge node to the most recently published prerelease:
+If a prerelease is available, use `canary` to switch to the most recently published one:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash -s -- canary
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- canary --repo XiaoLong-Taiwan/longshang-openflare
 ```
 
 ### 3. Deploy OpenFlare DNS (Optional SmartDNS)
@@ -252,28 +255,30 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/upda
 To route visitors across your edge cluster with SmartDNS, install `OpenFlare DNS` on one or more Linux (`amd64` or `arm64`) hosts with inbound ports `53/udp` and `53/tcp` open. You can also copy a prefilled command from **DNS → SmartDNS → Authoritative Instances**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
   sudo bash install-openflare-dns.sh \
+    --repo XiaoLong-Taiwan/longshang-openflare \
     --controller-url https://openflare.example.com \
     --discovery-token '<DISCOVERY_TOKEN>' \
     --public-addr '<PUBLIC_IP>' \
     --listen 0.0.0.0:53
 ```
 
-Online Linux systemd instances can be upgraded individually or in batches from the SmartDNS console. See the [SmartDNS Guide](https://openflare.cc/en/guide/smartdns) and [OpenFlare DNS Deployment](https://openflare.cc/en/deployment/openflare-dns) for NS delegation and Docker instructions.
+The SmartDNS console can upgrade online Linux systemd instances individually or in batches when remote updates are enabled. If an existing instance was registered with a different update repository, see [Upgrades & maintenance](./docs/en/deployment/upgrade.md) before updating. For NS delegation and Docker instructions, see the [SmartDNS Guide](./docs/en/guide/smartdns.md) and [OpenFlare DNS Deployment](./docs/en/deployment/openflare-dns.md).
 
 ---
 
 ## 📚 Documentation
 
-Official Documentation: **[https://openflare.cc](https://openflare.cc)**
+* [Quick Start](./docs/en/guide/quick-start.md)
+* [SmartDNS Guide](./docs/en/guide/smartdns.md)
+* [Deployment Guide](./docs/en/deployment/deployment.md)
+* [OpenFlare DNS Deployment](./docs/en/deployment/openflare-dns.md)
+* [Configuration Reference](./docs/en/reference/configuration.md)
+* [System Design](./docs/en/design/index.md)
+* [Changelog](./docs/en/changelog/index.md)
 
-* [Quick Start](https://openflare.cc/en/guide/quick-start)
-* [SmartDNS Guide](https://openflare.cc/en/guide/smartdns)
-* [Deployment Guide](https://openflare.cc/en/deployment/deployment)
-* [OpenFlare DNS Deployment](https://openflare.cc/en/deployment/openflare-dns)
-* [Configuration Reference](https://openflare.cc/en/reference/configuration)
-* [System Design](https://openflare.cc/en/design/)
+[Upstream OpenFlare documentation site](https://openflare.cc/)
 
 <details>
 <summary><b>🔍 Minimum & Recommended Hardware Specifications</b></summary>
@@ -292,8 +297,8 @@ Official Documentation: **[https://openflare.cc](https://openflare.cc)**
 
 ## 💬 Community
 
-* **Telegram Group**: [https://t.me/OpenFlareCDN](https://t.me/OpenFlareCDN) — usage discussions, deployment questions, and community feedback.
-* **GitHub Issues**: [Rain-kl/OpenFlare/issues](https://github.com/Rain-kl/OpenFlare/issues) — bug reports and feature requests.
+* Report bugs and request features for this distribution in [longshang-openflare Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues).
+* For upstream OpenFlare, see the [upstream Telegram group](https://t.me/OpenFlareCDN) and [Rain-kl/OpenFlare Issues](https://github.com/Rain-kl/OpenFlare/issues).
 
 ---
 
@@ -305,14 +310,16 @@ OpenFlare is an independent, community-driven open-source project. It is not aff
 
 ## 📄 License
 
-This project is licensed under the [Apache License 2.0](./LICENSE).
+This project is licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution and the modification notice.
 
 ## ⭐ Star History
 
-<a href="https://www.star-history.com/?repos=Rain-kl%2FOpenFlare&type=date&legend=bottom-right">
+The chart shows the star history of upstream Rain-kl/OpenFlare.
+
+<a href="https://www.star-history.com/?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=bottom-right">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=top-left" />
+   <img alt="Upstream OpenFlare Star History" src="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=top-left" />
  </picture>
 </a>

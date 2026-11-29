@@ -7,6 +7,8 @@ OpenFlare Server 是控制面服务，负责控制台界面、管理 API、节�
 
 ## Docker Compose 部署方案
 
+请先确认所需镜像标签已发布，并满足[部署访问条件](./index.md)。
+
 ### 方案 1：轻量单机（SQLite + Redis）
 
 适用于测试或轻量单机环境。创建 `docker-compose.yaml`：
@@ -14,7 +16,7 @@ OpenFlare Server 是控制面服务，负责控制台界面、管理 API、节�
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     container_name: openflare-server
     restart: unless-stopped
     ports:
@@ -60,7 +62,7 @@ docker compose ps
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -112,8 +114,7 @@ volumes:
 下载环境变量模板、配置密钥与数据库密码并启动：
 
 ```bash
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
+curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && cp .env.example .env
 # 编辑 .env，设置 APP_SESSION_SECRET 与 DB_PASSWORD
 docker compose up -d
 ```
@@ -125,7 +126,7 @@ docker compose up -d
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -215,16 +216,16 @@ volumes:
   openflare_clickhouse_data:
 ```
 
-下载配置、在 `.env` 中设置 `CLICKHOUSE_ENABLED=true`、密码及 `APP_SESSION_SECRET` 后启动（启动后在 `http://localhost:16686` 访问 Jaeger）：
+下载 ClickHouse 配置和环境变量模板：
 
 ```bash
-mkdir -p ./config/clickhouse
-curl -fsSL -o ./config/clickhouse/performance.xml \
-  https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/config/clickhouse/performance.xml
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
-docker compose up -d
+mkdir -p ./config/clickhouse && \
+  curl -fsSLo ./config/clickhouse/performance.xml https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/config/clickhouse/performance.xml && \
+  curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && \
+  cp .env.example .env
 ```
+
+在 `.env` 中设置 `CLICKHOUSE_ENABLED=true`、密码和 `APP_SESSION_SECRET`，再运行 `docker compose up -d`。启动后可在 `http://localhost:16686` 访问 Jaeger。
 
 ### 自定义 OpenTelemetry 接收端
 

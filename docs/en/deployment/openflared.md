@@ -12,8 +12,8 @@
 Install the static binary and `openflared.service`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflared.sh | sudo bash -s -- \
-  --token "<OFTOK1_BOOTSTRAP_TOKEN>"
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflared.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --token "<OFTOK1_BOOTSTRAP_TOKEN>"
 ```
 
 Run the same command on separate hosts for redundancy, or pass distinct `--state-dir` and `--connector-id` values when running multiple instances on one host. Common options (full flags and environment variables are in [Configuration Reference](../reference/configuration.md)):
@@ -25,13 +25,13 @@ Run the same command on separate hosts for redundancy, or pass distinct `--state
 
 ## Docker container deployment
 
-Run `ghcr.io/rain-kl/openflared` (non-root UID/GID `10001`):
+Use `ghcr.io/xiaolong-taiwan/openflared` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --name openflared --restart unless-stopped \
   -e OPENFLARE_TUNNEL_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflared-data:/var/lib/openflared \
-  ghcr.io/rain-kl/openflared:latest
+  ghcr.io/xiaolong-taiwan/openflared:latest
 ```
 
 On Linux hosts, pass `--network host` to reach services bound to `127.0.0.1`; in bridge mode, target services by container name or permitted LAN IP.
@@ -48,7 +48,7 @@ sudo journalctl -u openflared -n 50 --no-pager
 Uninstall the systemd service (append `--remove-state` to delete connector ID and state files):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflared.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflared.sh | sudo bash
 ```
 
 For upgrades and rollbacks, see [Upgrades & maintenance](./upgrade.md).

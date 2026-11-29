@@ -619,7 +619,7 @@ func fetchRIPEStatJSON(ctx context.Context, endpoint string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "OpenFlare-NetTools/1.0 (+https://github.com/Rain-kl/OpenFlare)")
+	req.Header.Set("User-Agent", "OpenFlare-NetTools/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)")
 	req.Header.Set("Accept", "application/json")
 
 	client := &http.Client{Timeout: ripeStatHTTPTimeout}

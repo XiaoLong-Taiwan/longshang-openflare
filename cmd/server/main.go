@@ -9,8 +9,8 @@ import "github.com/Rain-kl/Wavelet/cmd/server/cli"
 // @title OpenFlare API
 // @version 1.0.0
 // @description OpenFlare 平台后端 API，提供用户认证、系统配置、任务调度与边缘节点管理能力。
-// @contact.name OpenFlare
-// @contact.url https://github.com/Rain-kl/OpenFlare
+// @contact.name XiaoLong-Taiwan
+// @contact.url https://github.com/XiaoLong-Taiwan/longshang-openflare
 // @license.name Apache 2.0
 // @license.url http://www.apache.org/licenses/LICENSE-2.0.html
 // @BasePath /

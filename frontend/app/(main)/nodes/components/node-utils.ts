@@ -129,7 +129,7 @@ function quoteShellArgument(value: string) {
 
 export function buildEdgeInstallCommand(serverUrl: string, agentToken: string) {
   return [
-    'curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh && \\',
+    'curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh && \\',
     'sudo bash install-openflare-edge.sh \\',
     `  --server-url ${quoteShellArgument(serverUrl)} \\`,
     '  --token-type node \\',
@@ -147,7 +147,7 @@ export function buildEdgeDockerInstallCommand(
     deploymentVersion?.trim().toLowerCase() === 'canary'
       ? 'canary'
       : 'latest';
-  const image = `ghcr.io/rain-kl/openflare-edge:${tag}`;
+  const image = `ghcr.io/xiaolong-taiwan/openflare-edge:${tag}`;
   return [
     `docker pull ${image}`,
     'docker rm -f openflare-edge 2>/dev/null || true',

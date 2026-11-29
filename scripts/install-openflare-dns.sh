@@ -19,7 +19,7 @@ SNAPSHOT_INTERVAL=""
 STATE_DIR="/var/lib/openflare-dns"
 INSTALL_DIR="/opt/openflare-dns"
 GEOIP_DIR=""
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 SKIP_GEOIP=false
 CREATE_SERVICE=true
 
@@ -72,7 +72,7 @@ Options:
   --rrl-burst N                  Per-prefix RRL burst size (default: 2000)
   --snapshot-interval N          Snapshot sync interval seconds (default: 10)
   --version TAG                  Install a specific dns-v* tag (mutually exclusive with canary)
-  --repo OWNER/NAME              Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME              Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR              Default: /opt/openflare-dns
   --state-dir DIR                Default: /var/lib/openflare-dns
   --geoip-dir DIR                Default: <state-dir>/geoip

@@ -46,12 +46,12 @@ describe('SmartDNS delegation settings tab', () => {
       ns_hosts: ['ns1.example.com', 'ns2.example.com'],
       default_ttl: 60,
       snapshot_interval_seconds: 10,
-      update_repo: 'Rain-kl/OpenFlare',
+      update_repo: 'example/instance-releases',
       discovery_token: 'test-token',
     });
   });
 
-  it('renders the documentation guide link and out-of-bailiwick NS placeholder', async () => {
+  it('renders the delegation guide, NS placeholder, and release repository', async () => {
     renderSettingsTab();
 
     expect(await screen.findByText('DNS 委派配置指引')).toBeVisible();
@@ -68,6 +68,9 @@ describe('SmartDNS delegation settings tab', () => {
       'placeholder',
       'ns1.example.com\nns2.example.com',
     );
+    expect(
+      screen.getByPlaceholderText('XiaoLong-Taiwan/longshang-openflare'),
+    ).toHaveValue('example/instance-releases');
   });
 
   it('applies the saved parent delegation only after confirming its NS list', async () => {

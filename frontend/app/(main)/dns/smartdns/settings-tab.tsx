@@ -295,7 +295,7 @@ function SmartDNSSettingsForm({ settings }: { settings: SmartDNSSettings }) {
                   id='sdns-update-repo'
                   value={draft.repo}
                   disabled={busy}
-                  placeholder='Rain-kl/OpenFlare'
+                  placeholder='XiaoLong-Taiwan/longshang-openflare'
                   onChange={(event) => update({ repo: event.target.value })}
                 />
               </Field>

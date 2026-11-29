@@ -37,7 +37,7 @@ export function buildSmartDNSInstallCommand(options: SmartDNSCommandOptions) {
   scriptArgs.push(`  --listen ${quoteShellArgument(listen)}`);
 
   return [
-    'curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \\',
+    'curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \\',
     'sudo bash install-openflare-dns.sh \\',
     ...scriptArgs,
   ].join('\n');
@@ -45,7 +45,7 @@ export function buildSmartDNSInstallCommand(options: SmartDNSCommandOptions) {
 
 export function buildSmartDNSDockerCommand(options: SmartDNSCommandOptions) {
   const tag = options.channel === 'canary' ? 'canary' : 'latest';
-  const image = `ghcr.io/rain-kl/openflare-dns:${tag}`;
+  const image = `ghcr.io/xiaolong-taiwan/openflare-dns:${tag}`;
   const lines = [
     `docker pull ${image}`,
     'docker rm -f openflare-dns 2>/dev/null || true',

@@ -21,7 +21,7 @@ const copy = {
   zh: {
     navDocs: '阅读文档',
     github: 'GitHub',
-    telegram: 'Telegram',
+    telegram: '上游 Telegram',
     eyebrow: '开源自托管 · 基于 RUST PINGORA · 原生支持 CLI & MCP',
     title: '开源自托管的',
     accent: '分布式边缘网络',
@@ -92,14 +92,14 @@ const copy = {
     ctaTitle: '从第一台节点开始',
     ctaText: '快速开始指南涵盖 Server 部署、首次登录与节点接入。',
     ctaButton: '打开快速开始',
-    ctaCommunity: '加入 Telegram 群组',
-    footerCommunity: 'Telegram 群组',
+    ctaCommunity: '加入上游 Telegram 群组',
+    footerCommunity: '上游 Telegram 群组',
     footer: '基于 Apache License 2.0 发布',
   },
   en: {
     navDocs: 'Read the docs',
     github: 'GitHub',
-    telegram: 'Telegram',
+    telegram: 'Upstream Telegram',
     eyebrow: 'OPEN SOURCE · RUST & PINGORA · CLI & MCP',
     title: 'Open-Source Self-Hosted',
     accent: 'Distributed Edge Network',
@@ -170,8 +170,8 @@ const copy = {
     ctaTitle: 'Begin with your first node',
     ctaText: 'The quick start covers Server deployment, first login, and connecting an edge node.',
     ctaButton: 'Open the quick start',
-    ctaCommunity: 'Join Telegram Group',
-    footerCommunity: 'Telegram Group',
+    ctaCommunity: 'Join the upstream Telegram group',
+    footerCommunity: 'Upstream Telegram group',
     footer: 'Released under the Apache License 2.0',
   },
 } as const;
@@ -179,7 +179,7 @@ const copy = {
 export function LandingPage({ locale }: LandingPageProps) {
   const text = copy[locale];
   const homeUrl = locale === 'zh' ? '/' : '/en';
-  const githubUrl = 'https://github.com/Rain-kl/OpenFlare';
+  const githubUrl = 'https://github.com/XiaoLong-Taiwan/longshang-openflare';
   const telegramUrl = 'https://t.me/OpenFlareCDN';
 
   return (

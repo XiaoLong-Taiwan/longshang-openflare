@@ -17,8 +17,8 @@
 `openflare-relay` 与 `openflared` 使用独立 `tunnel-v*` 发布通道（Linux `amd64`/`arm64`）。使用内嵌控制端地址的 `oftok1_` 令牌一键安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
-  --token "<OFTOK1_BOOTSTRAP_TOKEN>"
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --token "<OFTOK1_BOOTSTRAP_TOKEN>"
 ```
 
 常用安装参数（完整 CLI 参数与环境变量见 [配置项参考](../reference/configuration.md)）：
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/inst
 
 ## Docker 容器部署
 
-运行官方镜像 `ghcr.io/rain-kl/openflare-relay`（非 root 用户 `10001`）：
+所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/openflare-relay`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --name openflare-relay --restart unless-stopped \
@@ -40,7 +40,7 @@ docker run -d --name openflare-relay --restart unless-stopped \
   -p 8443:8443 \
   -e OPENFLARE_RELAY_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflare-relay-data:/var/lib/openflare-relay \
-  ghcr.io/rain-kl/openflare-relay:latest
+  ghcr.io/xiaolong-taiwan/openflare-relay:latest
 ```
 
 承担 L4 TCP/UDP 转发时，补充对应 `-p` 端口映射或使用 `--network host`。
@@ -57,7 +57,7 @@ sudo journalctl -u openflare-relay -n 50 --no-pager
 卸载 systemd 服务（追加 `--remove-state` 同时删除身份与状态目录）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-relay.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-relay.sh | sudo bash
 ```
 
 升级与双槽位热更新见 [升级与维护](./upgrade.md)。

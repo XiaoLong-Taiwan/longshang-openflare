@@ -2,6 +2,8 @@
 
 OpenFlare 将控制面与数据面拆分为五个独立组件，可按业务场景按需组合部署。
 
+本指南使用 `XiaoLong-Taiwan/longshang-openflare` 的 [GitHub Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases)、`main` 分支脚本与 `ghcr.io/xiaolong-taiwan` 镜像命名空间。部署前请确认所需版本或标签已发布。各部署示例中的 `curl` 命令和安装脚本仅适用于可公开访问的文件与发布产物。如果仓库不公开，请通过有权限的账号获取源码和产物。如果镜像不公开，请先使用有拉取权限的账号登录 `ghcr.io`。
+
 ## 组件分工
 
 | 组件 | 定位 | 核心职责 | 端口与依赖 | 文档 |

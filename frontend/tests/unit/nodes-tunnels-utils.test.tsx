@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { NodeStatusBadge } from '@/app/(main)/nodes/components/node-status-badge';
 import { TunnelStatusBadge } from '@/app/(main)/tunnels/components/tunnel-status-badge';
 import {
+  buildConnectorDockerCommand,
+  buildConnectorInstallScriptCommand,
+  buildRelayDockerCommand,
   buildRelayInstallScriptCommand,
   getTunnelStatusTone,
   splitCommaOrLineList,
@@ -46,4 +49,27 @@ describe('F16 nodes and tunnels status badges & utilities', () => {
       ),
     ).toContain("--token 'oftok1_abc'");
   });
+
+  it.each([
+    ['openflare-relay', buildRelayInstallScriptCommand, buildRelayDockerCommand],
+    [
+      'openflared',
+      buildConnectorInstallScriptCommand,
+      buildConnectorDockerCommand,
+    ],
+  ] as const)(
+    'uses the fork installer and image for %s',
+    (component, buildInstall, buildDocker) => {
+      const server = 'https://panel.example.com';
+      const token = 'oftok1_abc';
+      const image = `ghcr.io/xiaolong-taiwan/${component}:latest`;
+
+      expect(buildInstall(server, token)).toContain(
+        `https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-${component}.sh`,
+      );
+      const lines = buildDocker(server, token).split('\n');
+      expect(lines[0]).toBe(`docker pull ${image}`);
+      expect(lines.at(-1)).toBe(`  ${image}`);
+    },
+  );
 });

@@ -17,8 +17,8 @@
 `openflare-relay` and `openflared` share the `tunnel-v*` release line (`amd64`/`arm64`). Install using an `oftok1_` token (which embeds the control plane URL):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
-  --token "<OFTOK1_BOOTSTRAP_TOKEN>"
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --token "<OFTOK1_BOOTSTRAP_TOKEN>"
 ```
 
 Common installer options (full flags and environment variables are in [Configuration Reference](../reference/configuration.md)):
@@ -31,7 +31,7 @@ Common installer options (full flags and environment variables are in [Configura
 
 ## Docker container deployment
 
-Run `ghcr.io/rain-kl/openflare-relay` (non-root UID/GID `10001`):
+Use `ghcr.io/xiaolong-taiwan/openflare-relay` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --name openflare-relay --restart unless-stopped \
@@ -40,7 +40,7 @@ docker run -d --name openflare-relay --restart unless-stopped \
   -p 8443:8443 \
   -e OPENFLARE_RELAY_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflare-relay-data:/var/lib/openflare-relay \
-  ghcr.io/rain-kl/openflare-relay:latest
+  ghcr.io/xiaolong-taiwan/openflare-relay:latest
 ```
 
 Publish additional `-p` mappings (or use `--network host`) when exposing L4 TCP/UDP services.
@@ -57,7 +57,7 @@ sudo journalctl -u openflare-relay -n 50 --no-pager
 Uninstall the systemd service (append `--remove-state` to delete identity and state files):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-relay.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-relay.sh | sudo bash
 ```
 
 For upgrades and two-slot hot updates, see [Upgrades & maintenance](./upgrade.md).

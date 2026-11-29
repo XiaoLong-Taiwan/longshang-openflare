@@ -23,7 +23,7 @@ permissions:
   id-token: write
 
 env:
-  IMAGE_NAME: openflare
+  IMAGE_NAME: longshang-openflare
   DOCKERFILE: docker/Dockerfile
 
 jobs:
@@ -47,7 +47,8 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DOCKERHUB_NAMESPACE: ${{ secrets.DOCKERHUB_NAMESPACE }}
+          # 選用發布：命名空間會寫入 job output，請設定為儲存庫變數。
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
         run: |
           set -euo pipefail
           INPUT_VERSION="${INPUT_VERSION//[[:space:]]/}"
@@ -87,16 +88,14 @@ jobs:
           DOCKERHUB_TOKEN="${DOCKERHUB_TOKEN//[[:space:]]/}"
           DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE//[[:space:]]/}"
           PUSH_DOCKERHUB="false"
-          if [[ -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
-            HUB_NS="${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USERNAME}"
-            HUB_NS="${HUB_NS,,}"
-            IMAGE_DOCKERHUB="${HUB_NS}/${IMAGE_NAME}"
+          if [[ -n "$DOCKERHUB_NAMESPACE" && -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
+            IMAGE_DOCKERHUB="${DOCKERHUB_NAMESPACE,,}/${IMAGE_NAME}"
             IMAGE_NAMES="${IMAGE_NAMES},${IMAGE_DOCKERHUB}"
             IMAGES="${IMAGES}"$'\n'"${IMAGE_DOCKERHUB}"
             PUSH_DOCKERHUB="true"
             echo "Docker Hub publish enabled: ${IMAGE_DOCKERHUB}"
           else
-            echo "Docker Hub secrets not set; publishing to GHCR only."
+            echo "Docker Hub namespace or credentials not set; publishing to GHCR only."
           fi
 
           {
@@ -164,6 +163,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
             BUILD_DATE=${{ needs.prepare.outputs.build_date }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,ignore-error=true,timeout=20m,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
 
@@ -184,6 +184,7 @@ jobs:
           retention-days: 1
 
       - name: Generate artifact attestation
+        if: ${{ !github.event.repository.private || vars.ENABLE_ARTIFACT_ATTESTATIONS == 'true' }}
         uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ needs.prepare.outputs.image }}

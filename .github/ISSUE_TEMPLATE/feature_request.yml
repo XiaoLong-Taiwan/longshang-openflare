@@ -7,18 +7,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢您花时间填写此功能请求！
-
-        - **提交功能请求前**：请检查 [已有 Issues](https://github.com/Rain-kl/Wavelet/issues) 列表和讨论区，了解是否有类似功能已被讨论或请求。这有助于我们避免重复工作，并高效地专注于改进项目。
+        提交 longshang-openflare 的功能建议前，请先搜索 [已有 Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues)，确认是否已有相同建议。
   - type: checkboxes
     id: check-existing
     attributes:
-      label: 检查现有问题和讨论
-      description: 确认您在提交新请求之前已经检查了现有报告和讨论。
+      label: 检查现有建议
+      description: 提交前请确认没有重复的建议。
       options:
-        - label: 我已经搜索了现有问题和讨论。
+        - label: 我已搜索过现有 Issues。
           required: true
-        - label: 我正在使用 wavelet 的最新版本或当前部署实例。
+        - label: 此建议针对 longshang-openflare 发行版。
           required: true
   - type: textarea
     id: feature-description
@@ -65,7 +63,7 @@ body:
       options:
         - label: 我已阅读并遵循了 `README.md` 中的所有说明。
           required: true
-        - label: 我正在使用 Rain-kl/Wavelet 的最新版本。
+        - label: 我已注明建议适用的 longshang-openflare 版本或部署场景。
           required: true
         - label: 我已提供我能够提供的尽可能多的相关信息，包括用例和场景。
           required: true
@@ -76,4 +74,4 @@ body:
       value: |
         ## 注意
         如果功能请求不完整或不遵循说明，则可能不会得到处理。请确保您已提供所有必要信息以便我们理解您的建议。
-        感谢您为 wavelet 做出贡献！
+        感谢您为 longshang-openflare 提出建议。

@@ -79,6 +79,11 @@ WORKDIR /app
 COPY --from=backend-builder /out/openflare-server ./openflare-server
 COPY --from=netintel-fetcher /out/netintel ./data/netintel
 
+ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
+LABEL org.opencontainers.image.source="$SOURCE_URL" \
+      org.opencontainers.image.authors="XiaoLong-Taiwan" \
+      org.opencontainers.image.vendor="XiaoLong-Taiwan"
+
 EXPOSE 3000
 
 ENTRYPOINT ["./openflare-server"]

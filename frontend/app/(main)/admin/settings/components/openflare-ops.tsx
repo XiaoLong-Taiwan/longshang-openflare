@@ -280,7 +280,7 @@ export function OpenFlareOpsSettings() {
             <FieldInput
               label={t('agent.updateRepo')}
               value={fields.agent_update_repo}
-              placeholder='Rain-kl/OpenFlare'
+              placeholder='XiaoLong-Taiwan/longshang-openflare'
               onChange={(value) => updateField('agent_update_repo', value)}
             />
           </CardContent>

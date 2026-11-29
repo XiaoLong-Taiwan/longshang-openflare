@@ -27,7 +27,7 @@ import (
 	"github.com/Rain-kl/Wavelet/internal/repository"
 	"github.com/Rain-kl/Wavelet/internal/shared/response"
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -277,7 +277,8 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 	}
 
 	// Valid repo + upstream HTTP failure returns 500 without leaking raw transport details.
-	if err := repository.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, "Rain-kl/OpenFlare"); err != nil {
+	const forkRepo = "XiaoLong-Taiwan/longshang-openflare"
+	if err := repository.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, forkRepo); err != nil {
 		t.Fatalf("restore repo config: %v", err)
 	}
 	w = httptest.NewRecorder()
@@ -291,19 +292,23 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 
 	// Valid release metadata returns 200 and accurate UpdateAvailable comparison.
 	buildinfo.Version = "v1.0.0"
+	assetName := "openflare-server_v2.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + "." + archiveExtension()
 	payload, _ := json.Marshal([]githubRelease{{
 		TagName:   "v2.0.0",
 		Name:      "Release v2.0.0",
 		Published: time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC),
 		Assets: []releaseAsset{{
-			Name:               expectedAssetName("v2.0.0"),
-			BrowserDownloadURL: "https://github.com/Rain-kl/OpenFlare/releases/download/v2.0.0/asset.tar.gz",
+			Name:               assetName,
+			BrowserDownloadURL: "https://github.com/" + forkRepo + "/releases/download/v2.0.0/" + assetName,
 			Size:               128,
 			State:              "uploaded",
 		}},
 	}})
 	defaultManager = &manager{
-		client: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		client: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if want := "https://api.github.com/repos/" + forkRepo + "/releases?per_page=30"; req.URL.String() != want {
+				t.Errorf("release request URL = %q, want %q", req.URL.String(), want)
+			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(bytes.NewReader(payload)),
@@ -323,6 +328,9 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 	}
 	if !statusResp.Data.UpdateAvailable || statusResp.Data.LatestVersion != "v2.0.0" {
 		t.Fatalf("unexpected status data: %+v", statusResp.Data)
+	}
+	if statusResp.Data.AssetName != assetName || statusResp.Data.UpstreamRepository != forkRepo {
+		t.Fatalf("unexpected upstream repository or asset: %+v", statusResp.Data)
 	}
 
 	// Development build on ApplyUpdate rejects with 400.

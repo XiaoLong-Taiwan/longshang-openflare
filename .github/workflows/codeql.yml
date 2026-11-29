@@ -10,6 +10,7 @@ on:
 
 jobs:
   analyze:
+    if: ${{ !github.event.repository.private || vars.ENABLE_CODEQL == 'true' }}
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-24.04
     permissions:

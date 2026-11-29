@@ -1,5 +1,7 @@
 # Changelog
 
-The changelog is maintained in Simplified Chinese in this repository. See the Chinese version:
+The [Simplified Chinese changelog](../../changelog/index.md) retains the release history from upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare).
 
-* [更新日志（简体中文）](../../changelog/index.md)
+## [Unreleased]
+
+- The default update repository is now `XiaoLong-Taiwan/longshang-openflare`, and deployment examples use `ghcr.io/xiaolong-taiwan`. Existing SmartDNS systemd installations can switch their registered update repository by following [Upgrades & maintenance](../deployment/upgrade.md).

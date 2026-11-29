@@ -12,7 +12,9 @@ it('builds Linux install commands for stable and canary channels with shell esca
     tokenType: 'discovery',
     channel: 'stable',
   });
-  expect(stable).toContain('install-openflare-dns.sh');
+  expect(stable).toContain(
+    'https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh',
+  );
   expect(stable).not.toContain('\n  canary \\');
   expect(stable).toContain("--controller-url 'https://panel.example.test'");
   expect(stable).toContain('--token-type discovery');
@@ -42,7 +44,7 @@ it('builds Docker commands with stable or canary image tags and required ports',
     tokenType: 'discovery',
     channel: 'stable',
   });
-  expect(stable).toContain('ghcr.io/rain-kl/openflare-dns:latest');
+  expect(stable).toContain('ghcr.io/xiaolong-taiwan/openflare-dns:latest');
   expect(stable).toContain('-p 53:5353/udp -p 53:5353/tcp');
   expect(stable).toContain('openflare-dns-data:/var/lib/openflare-dns');
   expect(stable).toContain(
@@ -58,7 +60,7 @@ it('builds Docker commands with stable or canary image tags and required ports',
     instanceId: 'dns-edge',
     channel: 'canary',
   });
-  expect(canary).toContain('ghcr.io/rain-kl/openflare-dns:canary');
+  expect(canary).toContain('ghcr.io/xiaolong-taiwan/openflare-dns:canary');
   expect(canary).toContain('OPENFLARE_DNS_TOKEN_TYPE=instance');
   expect(canary).toContain("OPENFLARE_DNS_TOKEN='acc'\\''tok'");
   expect(canary).toContain("OPENFLARE_DNS_INSTANCE_ID='dns-edge'");

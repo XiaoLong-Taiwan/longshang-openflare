@@ -15,8 +15,9 @@ OpenFlare DNS (`openflare-dns`) is the standalone Rust authoritative DNS node fo
 Install the stable channel using a discovery token (append `canary` for preview builds):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
   sudo bash install-openflare-dns.sh \
+    --repo XiaoLong-Taiwan/longshang-openflare \
     --controller-url https://panel.example.com \
     --discovery-token '<DISCOVERY_TOKEN>' \
     --public-addr 203.0.113.53 \
@@ -38,22 +39,23 @@ For a pre-registered instance, pass `--token-type instance --token '<ACCESS_TOKE
 | `--listen` | UDP and TCP listen address | `0.0.0.0:53` |
 | `--workers` | `SO_REUSEPORT` UDP worker thread count (`0` for auto-detect) | `0` |
 | `--version` | Specific `dns-v*` release tag (exclusive with `canary`) | Latest stable |
+| `--repo OWNER/NAME` | GitHub release repository | `XiaoLong-Taiwan/longshang-openflare` |
 | `--install-dir` / `--state-dir` / `--geoip-dir` | Binary, state, and GeoIP MMDB directories | `/opt/openflare-dns`, `/var/lib/openflare-dns`, `<state-dir>/geoip` |
 | `--skip-geoip` / `--no-service` | Skip GeoIP download or systemd unit creation | `false` |
 
 ### Enable remote console updates
 
-Fresh installations register `openflare-dns-update.path` and `openflare-dns-update.service`. On older Linux hosts, run the updater with `--enable-remote` to allow single or batch upgrades from the console:
+The installer registers `openflare-dns-update.path` and `openflare-dns-update.service`. If remote updates are disabled or the update unit still points to another release repository, register it using this repository's updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-dns.sh -o update-openflare-dns.sh
-sudo bash update-openflare-dns.sh --enable-remote
-sudo systemctl restart openflare-dns
+curl -fsSLo update-openflare-dns.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh && \
+  sudo bash update-openflare-dns.sh --enable-remote --repo XiaoLong-Taiwan/longshang-openflare && \
+  sudo systemctl restart openflare-dns
 ```
 
 ## Docker container deployment
 
-Run `ghcr.io/rain-kl/openflare-dns` (`:latest` or `:canary`):
+Use `ghcr.io/xiaolong-taiwan/openflare-dns` (`:latest` or `:canary`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --name openflare-dns --restart unless-stopped \
@@ -63,7 +65,7 @@ docker run -d --name openflare-dns --restart unless-stopped \
   -e OPENFLARE_DNS_DISCOVERY_TOKEN='<DISCOVERY_TOKEN>' \
   -e OPENFLARE_DNS_PUBLIC_ADDR=203.0.113.53 \
   -v openflare_dns_data:/var/lib/openflare-dns \
-  ghcr.io/rain-kl/openflare-dns:latest
+  ghcr.io/xiaolong-taiwan/openflare-dns:latest
 ```
 
 With the repository root `docker-compose.yaml`, export these variables and run `docker compose up -d dns`. Full container environment variables are listed in [Configuration Reference](../reference/configuration.md).
@@ -80,7 +82,7 @@ dig @203.0.113.53 sdns.example.com NS +norecurse
 Uninstall the systemd service and binary (append `--remove-state` to remove credentials, snapshots, and GeoIP data):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-dns.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-dns.sh | sudo bash
 ```
 
 For upgrades and rollbacks, see [Upgrades & maintenance](./upgrade.md).

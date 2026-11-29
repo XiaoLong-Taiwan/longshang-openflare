@@ -386,6 +386,52 @@ func TestCloudflarePointingPostgresMigrationQuotesAuthorizationColumn(t *testing
 	}
 }
 
+func TestReleaseSourceDefaultsMigrationSQLite(t *testing.T) {
+	const (
+		dir              = "goose/sqlite"
+		previousVersion  = 202611280004
+		migrationVersion = 202611290001
+		forkRepo         = "XiaoLong-Taiwan/longshang-openflare"
+		customTunnelRepo = "https://github.com/Rain-kl/OpenFlare"
+	)
+	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := conn.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+
+	goose.SetBaseFS(migrationFS)
+	require.NoError(t, goose.SetDialect(dialectSqlite))
+	require.NoError(t, goose.UpTo(sqlDB, dir, previousVersion))
+
+	ctx := context.Background()
+	const updateConfig = "UPDATE w_system_configs SET value = ? WHERE key = ?"
+	_, err = sqlDB.ExecContext(ctx, updateConfig, "Rain-kl/Wavelet", model.ConfigKeyUpdateUpstreamRepository)
+	require.NoError(t, err)
+	_, err = sqlDB.ExecContext(ctx, updateConfig, customTunnelRepo, model.ConfigKeyTunnelUpdateRepo)
+	require.NoError(t, err)
+
+	assertConfigValues := func() {
+		t.Helper()
+		for key, want := range map[string]string{
+			model.ConfigKeyUpdateUpstreamRepository: forkRepo,
+			model.ConfigKeyAgentUpdateRepo:          forkRepo,
+			model.ConfigKeyTunnelUpdateRepo:         customTunnelRepo,
+			model.ConfigKeySmartDNSUpdateRepo:       forkRepo,
+			model.ConfigKeyNetIntelBGPToolsUA:       "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)",
+		} {
+			var got string
+			require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT value FROM w_system_configs WHERE key = ?", key).Scan(&got), "read %s", key)
+			assert.Equal(t, want, got, "config %s", key)
+		}
+	}
+	require.NoError(t, goose.UpTo(sqlDB, dir, migrationVersion))
+	assertConfigValues()
+	require.NoError(t, goose.DownTo(sqlDB, dir, previousVersion))
+	assertConfigValues()
+}
+
 func TestMigrateClearsStaleSystemConfigCache(t *testing.T) {
 	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,

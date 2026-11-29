@@ -27,7 +27,7 @@ import (
 func AgentUpdateRepo(ctx context.Context) string {
 	config, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyAgentUpdateRepo)
 	if err != nil || strings.TrimSpace(config.Value) == "" {
-		return "Rain-kl/OpenFlare" // 默认值
+		return "XiaoLong-Taiwan/longshang-openflare"
 	}
 	return strings.TrimSpace(config.Value)
 }

@@ -193,9 +193,9 @@ Stored in `w_system_configs` and dynamically invalidated across replicas and nod
 | `disk_cache_max_size_mb` | `int` | Local disk cache threshold (MB) | `100` |
 | `disk_cache_ttl_minutes` | `int` | Default cache entry TTL (minutes) | `60` |
 | `disk_cache_lru_enabled` | `bool` | Evict oldest entries via LRU when threshold exceeded | `true` |
-| `update_upstream_repository` | `string` | GitHub repository checked for updates | `Rain-kl/OpenFlare` |
+| `update_upstream_repository` | `string` | GitHub repository checked for updates | `XiaoLong-Taiwan/longshang-openflare` |
 | `storage_config` | `json` | Local disk or AWS S3-compatible upload storage configuration | local storage |
-| `tunnel_update_repo` | `string` | Release repository checked by `openflare-relay` / `openflared` | `"Rain-kl/OpenFlare"` |
+| `tunnel_update_repo` | `string` | Release repository checked by `openflare-relay` / `openflared` | `XiaoLong-Taiwan/longshang-openflare` |
 | `tunnel_heartbeat_interval` | `int` | Tunnel connector and relay heartbeat interval (ms) | `5000` |
 | `tunnel_lease_ttl_seconds` | `int` | Relay scheduling lease TTL (seconds) | `30` |
 | `tunnel_default_ha_relays` | `int` | Default HA relay count for new relay pools | `2` |
@@ -233,7 +233,7 @@ Stored in `w_system_configs` and dynamically invalidated across replicas and nod
 | `agent_heartbeat_interval`| `int` | Heartbeat interval pushed to `openflare-edge` nodes (ms) | `3000` (3s) |
 | `agent_websocket_upgrade_enabled` | `bool` | Allow `openflare-edge` WebSocket control channel upgrade | `true` |
 | `node_offline_threshold` | `int` | Timeout before marking nodes offline (ms) | `60000` (60s) |
-| `agent_update_repo` | `string` | Release repository checked by `openflare-edge` auto-update | `Rain-kl/OpenFlare` |
+| `agent_update_repo` | `string` | Release repository checked by `openflare-edge` auto-update | `XiaoLong-Taiwan/longshang-openflare` |
 | `geoip_provider` | `string` | Default WAF GeoIP lookup provider | `ipinfo` |
 | `smartdns_enabled` | `bool` | Enable authoritative SmartDNS feature | `true` |
 | `smartdns_delegation_domain` | `string` | Global delegation zone domain (e.g. `edge.example.com`) | `""` |
@@ -241,10 +241,10 @@ Stored in `w_system_configs` and dynamically invalidated across replicas and nod
 | `smartdns_default_ttl` | `int` | Default SmartDNS answer TTL (seconds) | `60` |
 | `smartdns_discovery_token` | `string` | Standalone `openflare-dns` auto-discovery token | `""` |
 | `smartdns_snapshot_interval_seconds` | `int` | Binary snapshot refresh interval (seconds) | `10` |
-| `smartdns_update_repo` | `string` | Release repository checked by `openflare-dns` | `Rain-kl/OpenFlare` |
+| `smartdns_update_repo` | `string` | Release repository the control plane checks for `openflare-dns` versions | `XiaoLong-Taiwan/longshang-openflare` |
 | `netintel_data_dir` | `string` | Local storage directory for GeoIP/BGP data | `data/netintel` |
 | `netintel_geoip_source` | `string` | Network intelligence feed source | `fyralabs` |
-| `netintel_bgptools_user_agent` | `string` | User-Agent sent to bgp.tools | `OpenFlare-NetIntel/1.0 (+https://github.com/Rain-kl/OpenFlare)` |
+| `netintel_bgptools_user_agent` | `string` | User-Agent sent to bgp.tools | `OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)` |
 | `netintel_caida_enabled` | `bool` | Enable CAIDA AS relationship enrichment | `false` |
 | `netintel_auto_probe_enabled` | `bool` | Enable periodic inter-node quality probing | `true` |
 

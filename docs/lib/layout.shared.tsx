@@ -19,14 +19,14 @@ export const translations = i18n
 const telegramUrl = 'https://t.me/OpenFlareCDN';
 
 export function baseOptions(locale: 'zh' | 'en'): Omit<DocsLayoutProps, 'tree'> {
-  const telegramLabel = locale === 'zh' ? 'Telegram 群组' : 'Telegram Group';
+  const telegramLabel = locale === 'zh' ? '上游 Telegram 群组' : 'Upstream Telegram group';
 
   return {
     nav: {
       title: 'OpenFlare',
       url: locale === 'zh' ? '/' : '/en',
     },
-    githubUrl: 'https://github.com/Rain-kl/OpenFlare',
+    githubUrl: 'https://github.com/XiaoLong-Taiwan/longshang-openflare',
     links: [
       {
         type: 'icon',

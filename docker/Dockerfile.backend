@@ -37,6 +37,11 @@ WORKDIR /app
 
 COPY --from=builder /out/openflare-server ./openflare-server
 
+ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
+LABEL org.opencontainers.image.source="$SOURCE_URL" \
+      org.opencontainers.image.authors="XiaoLong-Taiwan" \
+      org.opencontainers.image.vendor="XiaoLong-Taiwan"
+
 EXPOSE 3000
 
 ENTRYPOINT ["./openflare-server"]

@@ -159,6 +159,7 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, inst.AccessToken)
 	assert.Contains(t, inst.InstallCommand, inst.InstanceID)
+	assert.Contains(t, inst.InstallCommand, "https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh")
 
 	rawInst, err := repository.GetDNSInstanceByID(ctx, inst.ID)
 	require.NoError(t, err)

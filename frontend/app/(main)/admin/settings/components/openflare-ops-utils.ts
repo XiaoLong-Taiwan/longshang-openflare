@@ -26,7 +26,7 @@ export const defaultOpenFlareOpsFields: OpenFlareOpsFields = {
   agent_heartbeat_interval: '3000',
   agent_websocket_upgrade_enabled: true,
   node_offline_threshold: '60000',
-  agent_update_repo: 'Rain-kl/OpenFlare',
+  agent_update_repo: 'XiaoLong-Taiwan/longshang-openflare',
   geoip_provider: 'ipinfo',
   server_address: '',
   uptime_kuma_enabled: false,
@@ -45,7 +45,7 @@ export const defaultOpenFlareOpsFields: OpenFlareOpsFields = {
 };
 
 export const INSTALLER_SCRIPT_URL =
-  'https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh';
+  'https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh';
 
 export function optionsToMap(options: OptionItem[]) {
   return options.reduce<Record<string, string>>((accumulator, option) => {
@@ -70,7 +70,8 @@ export function mapOptionsToOpsFields(
       true,
     ),
     node_offline_threshold: optionMap.node_offline_threshold ?? '60000',
-    agent_update_repo: optionMap.agent_update_repo ?? 'Rain-kl/OpenFlare',
+    agent_update_repo:
+      optionMap.agent_update_repo ?? 'XiaoLong-Taiwan/longshang-openflare',
     geoip_provider: optionMap.geoip_provider ?? 'ipinfo',
     server_address: optionMap.server_address || serverAddress,
     uptime_kuma_enabled: toBoolean(optionMap.uptime_kuma_enabled, false),

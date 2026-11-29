@@ -17,8 +17,9 @@ OpenFlare Edge（`openflare-edge`）是 OpenFlare 的边缘代理与安全网关
 使用专属令牌（`--token-type node`）安装并启动 `openflare-edge.service`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh
+curl -fsSLo install-openflare-edge.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh && \
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://control.example.com \
   --token-type node \
   --token '<NODE_TOKEN>' \
@@ -30,6 +31,7 @@ sudo bash install-openflare-edge.sh \
 
 ```bash
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://control.example.com \
   --token-type discovery \
   --token '<DISCOVERY_TOKEN>'
@@ -46,7 +48,7 @@ sudo bash install-openflare-edge.sh \
 | `--token-file PATH` | 从本地文件读取令牌 | 无 |
 | `--token-type TYPE` | 令牌类型：`node` 或 `discovery` | `discovery` |
 | `--version TAG` | 指定 `edge-v*` 发布标签（如 `edge-v0.1.6`） | 最新稳定版 |
-| `--repo OWNER/NAME` | GitHub 发布仓库 | `Rain-kl/OpenFlare` |
+| `--repo OWNER/NAME` | GitHub 发布仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `--http-listen ADDR` | HTTP 监听地址 | `0.0.0.0:80` |
 | `--tls-listen ADDR` | HTTPS/TLS 监听地址（传 `none` 禁用 TLS） | `0.0.0.0:443` |
 | `--install-dir DIR` | 二进制安装目录 | `/opt/openflare-edge` |
@@ -55,7 +57,7 @@ sudo bash install-openflare-edge.sh \
 
 ## Docker 容器部署
 
-运行官方静态镜像 `ghcr.io/rain-kl/openflare-edge`（支持 `:latest` 与 `:canary`）：
+所需标签已发布时，使用静态镜像 `ghcr.io/xiaolong-taiwan/openflare-edge`（`:latest` 或 `:canary`）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --pull always --name openflare-edge --restart unless-stopped \
@@ -65,7 +67,7 @@ docker run -d --pull always --name openflare-edge --restart unless-stopped \
   -e OPENFLARE_EDGE_SERVER_URL=https://control.example.com \
   -e OPENFLARE_EDGE_TOKEN_TYPE=node \
   -e OPENFLARE_EDGE_TOKEN='<NODE_TOKEN>' \
-  ghcr.io/rain-kl/openflare-edge:latest
+  ghcr.io/xiaolong-taiwan/openflare-edge:latest
 ```
 
 容器关键选项：
@@ -93,7 +95,7 @@ docker logs -f openflare-edge
 卸载 systemd 服务与程序文件（追加 `--remove-state` 可同时清除状态目录与 GeoIP 库）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-edge.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-edge.sh | sudo bash
 ```
 
 节点升级与回滚流程见 [升级与维护](./upgrade.md)。

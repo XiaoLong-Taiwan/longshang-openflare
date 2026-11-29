@@ -7,24 +7,22 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢您花时间填写此 Bug 报告！
-
-        - **提交错误报告前**：请检查 [已有 Issues](https://github.com/Rain-kl/Wavelet/issues) 列表，了解是否有类似问题被报告。如果不确定，请进行搜索，这有助于我们高效地专注于改进项目。
+        提交 longshang-openflare 的缺陷前，请先搜索 [已有 Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues)，确认是否已有相同报告。
   - type: checkboxes
     id: issue-check
     attributes:
       label: 检查现有问题
       description: 确认您在提交新报告之前已经检查了现有报告。
       options:
-        - label: 我已经搜索了现有问题和讨论。
+        - label: 我已搜索过现有 Issues。
           required: true
-        - label: 我正在使用 wavelet 的最新版本或当前部署实例。
+        - label: 我已确认问题出现在 longshang-openflare 发行版。
           required: true
   - type: textarea
     id: what-happened
     attributes:
       label: 发生了什么？
-      description: 请详细描述您正在进行的操作，您期待看到什么，实际发生了什么。
+      description: 请注明 longshang-openflare 的版本或镜像标签，并说明执行的操作、预期结果和实际结果。
       placeholder: 请告诉我们您看到了什么！
     validations:
       required: true
@@ -68,7 +66,7 @@ body:
       options:
         - label: 我已阅读并遵循了 `README.md` 中的所有说明。
           required: true
-        - label: 我正在使用 Rain-kl/Wavelet 的最新版本。
+        - label: 我已注明 longshang-openflare 的版本或镜像标签。
           required: true
         - label: 我已提供我能够提供的尽可能多的相关日志，屏幕截图等。
           required: true
@@ -76,7 +74,7 @@ body:
             我已详细记录了精确、按顺序且无歧义的逐步重现说明。我的步骤：
             - 从正在执行的操作开始，
             - 指定进入了什么页面，
-            - 列出访问的 URL、用户输入（包括所需的示例值/电子邮件/密码），
+            - 列出访问的 URL 和复现所需的示例输入，并对密码、访问令牌及其他凭据脱敏，
             - 描述所有已启用或更改的选项和开关，
             - 包含任何可能的浏览器控制台日志，
             - 识别每个阶段的预期和实际结果，
@@ -87,4 +85,4 @@ body:
       value: |
         ## 注意
         如果 Bug 报告不完整或不遵循说明，则可能不会得到处理。请确保您已遵循所有 **README.md** 指南，并提供所有必要信息以便我们重现该问题。
-        感谢您为 wavelet 做出贡献！
+        感谢您报告 longshang-openflare 的问题。

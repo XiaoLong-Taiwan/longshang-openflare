@@ -17,8 +17,9 @@ OpenFlare Edge (`openflare-edge`) is OpenFlare's edge proxy and security gateway
 Install with a dedicated node token (`--token-type node`) to start `openflare-edge.service`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh
+curl -fsSLo install-openflare-edge.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh && \
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://control.example.com \
   --token-type node \
   --token '<NODE_TOKEN>' \
@@ -30,6 +31,7 @@ To auto-register with a global discovery token, pass `--token-type discovery`:
 
 ```bash
 sudo bash install-openflare-edge.sh \
+  --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://control.example.com \
   --token-type discovery \
   --token '<DISCOVERY_TOKEN>'
@@ -46,7 +48,7 @@ From a cloned repository or extracted archive, run `sudo bash scripts/install-op
 | `--token-file PATH` | Read token from a local file | None |
 | `--token-type TYPE` | Token type: `node` or `discovery` | `discovery` |
 | `--version TAG` | Specific `edge-v*` release tag (e.g. `edge-v0.1.6`) | Latest stable |
-| `--repo OWNER/NAME` | GitHub release repository | `Rain-kl/OpenFlare` |
+| `--repo OWNER/NAME` | GitHub release repository | `XiaoLong-Taiwan/longshang-openflare` |
 | `--http-listen ADDR` | HTTP listen address | `0.0.0.0:80` |
 | `--tls-listen ADDR` | HTTPS/TLS listen address (`none` disables TLS) | `0.0.0.0:443` |
 | `--install-dir DIR` | Binary installation directory | `/opt/openflare-edge` |
@@ -55,7 +57,7 @@ From a cloned repository or extracted archive, run `sudo bash scripts/install-op
 
 ## Docker container deployment
 
-Run the static container image `ghcr.io/rain-kl/openflare-edge` (`:latest` or `:canary`):
+Use the static image `ghcr.io/xiaolong-taiwan/openflare-edge` (`:latest` or `:canary`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --pull always --name openflare-edge --restart unless-stopped \
@@ -65,7 +67,7 @@ docker run -d --pull always --name openflare-edge --restart unless-stopped \
   -e OPENFLARE_EDGE_SERVER_URL=https://control.example.com \
   -e OPENFLARE_EDGE_TOKEN_TYPE=node \
   -e OPENFLARE_EDGE_TOKEN='<NODE_TOKEN>' \
-  ghcr.io/rain-kl/openflare-edge:latest
+  ghcr.io/xiaolong-taiwan/openflare-edge:latest
 ```
 
 Container options:
@@ -93,7 +95,7 @@ In the console, confirm the node appears online under **Nodes** > **Node List** 
 Stop and remove the systemd service and binary (append `--remove-state` to also delete state files and GeoIP databases):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflare-edge.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-edge.sh | sudo bash
 ```
 
 For upgrades and rollbacks, see [Upgrades & maintenance](./upgrade.md).

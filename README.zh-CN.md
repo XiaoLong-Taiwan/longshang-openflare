@@ -10,20 +10,22 @@
 **分布式反向代理、边缘安全网关与智能权威 DNS**  
 *Distributed Reverse Proxy, Edge Security Gateway, and Authoritative SmartDNS*
 
+**longshang-openflare** 是由 XiaoLong-Taiwan 维护的 OpenFlare 发行版，源自上游项目 [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare)。
+
 **[简体中文](./README.zh-CN.md) | [English](./README.md)**
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/LICENSE">
-    <img src="https://img.shields.io/github/license/Rain-kl/OpenFlare?color=brightgreen" alt="license">
+  <a href="https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/LICENSE">
+    <img src="https://img.shields.io/github/license/XiaoLong-Taiwan/longshang-openflare?color=brightgreen" alt="许可证">
   </a>
-  <a href="https://github.com/Rain-kl/OpenFlare/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Rain-kl/OpenFlare?color=brightgreen&include_prereleases" alt="release">
+  <a href="https://github.com/XiaoLong-Taiwan/longshang-openflare/releases">
+    <img src="https://img.shields.io/github/v/release/XiaoLong-Taiwan/longshang-openflare?color=brightgreen&amp;include_prereleases" alt="发布版本">
   </a>
-  <a href="https://github.com/Rain-kl/OpenFlare/pkgs/container/openflare">
-    <img src="https://img.shields.io/badge/GHCR-ghcr.io%2Frain--kl%2Fopenflare-brightgreen" alt="ghcr">
+  <a href="https://github.com/XiaoLong-Taiwan/longshang-openflare/pkgs/container/longshang-openflare">
+    <img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fxiaolong--taiwan%2Flongshang--openflare-brightgreen" alt="GHCR Server 镜像">
   </a>
   <a href="https://t.me/OpenFlareCDN">
-    <img src="https://img.shields.io/badge/Telegram-%40OpenFlareCDN-26A5E4?logo=telegram&logoColor=white" alt="Telegram">
+    <img src="https://img.shields.io/badge/Upstream%20Telegram-%40OpenFlareCDN-26A5E4?logo=telegram&amp;logoColor=white" alt="上游 Telegram 群组">
   </a>
 </p>
 
@@ -159,18 +161,18 @@ flowchart TD
 
 ### 1. 启动 Server 控制端
 
-使用 `docker-compose` 启动控制面：
+部署前请确认所需的镜像标签或发布产物已发布。下列下载命令和安装脚本要求对应源码文件与 GitHub Release 产物可公开访问。如果仓库不公开，请通过有权限的 GitHub 账号获取文件。如果 GHCR 镜像不公开，请先使用有拉取权限的账号登录 `ghcr.io`。
+
+在新的部署目录中下载环境变量模板，并将下方 Compose 示例保存为 `docker-compose.yaml`。
 
 ```bash
-# 获取环境变量模板
-curl -o .env.example https://raw.githubusercontent.com/Rain-kl/OpenFlare/refs/heads/main/.env.example
-cp .env.example .env
+curl -fsSLo .env.example https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/.env.example && cp .env.example .env
 ```
 
 ```yaml
 services:
   openflare:
-    image: ghcr.io/rain-kl/openflare:latest
+    image: ghcr.io/xiaolong-taiwan/longshang-openflare:latest
     restart: unless-stopped
     env_file: .env
     environment:
@@ -231,21 +233,22 @@ volumes:
 在支持 systemd 的 Linux `amd64` 或 `arm64` 边缘服务器上安装 OpenFlare Edge，并开放 TCP 入站端口 `80` 和 `443`。在控制台「系统设置 → OpenFlare → Discovery Token 与部署」中复制 Discovery Token，然后替换命令中的控制端地址和令牌：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-edge.sh | sudo bash -s -- --server-url 'https://openflare.example.com' --token-type discovery --token '<Discovery Token>'
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --server-url 'https://openflare.example.com' --token-type discovery --token '<Discovery Token>'
 ```
 
-安装脚本会下载最新正式版 Edge 并启动 `openflare-edge` systemd 服务。若要接管已有节点，请使用该节点的专属令牌，并将 `--token-type` 设为 `node`。
+如果已有 Edge 正式版，安装脚本会下载最新正式版并启动 `openflare-edge` systemd 服务。若要接管已有节点，请使用该节点的专属令牌，并将 `--token-type` 设为 `node`。
 
 将已部署的 Edge 节点更新到最新正式版：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
 ```
 
-将已部署的 Edge 节点切换到最近发布的预发布版本：
+如果已有预发布版本，可使用 `canary` 切换到最近发布的一版：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/update-openflare-edge.sh | sudo bash -s -- canary
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- canary --repo XiaoLong-Taiwan/longshang-openflare
 ```
 
 ### 3. 部署智能 DNS 权威节点（可选）
@@ -253,28 +256,30 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/upda
 如需为多地域边缘集群启用智能权威 DNS 调度，可在放行 `53/udp` 和 `53/tcp` 的 Linux（`amd64` 或 `arm64`）服务器上部署 `OpenFlare DNS`，也可以在控制台「DNS → SmartDNS → 权威实例」中直接复制预填充令牌的安装命令：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh -o install-openflare-dns.sh && \
   sudo bash install-openflare-dns.sh \
+    --repo XiaoLong-Taiwan/longshang-openflare \
     --controller-url https://openflare.example.com \
     --discovery-token '<Discovery Token>' \
     --public-addr '<节点公网 IP>' \
     --listen 0.0.0.0:53
 ```
 
-在线的 Linux systemd 实例可在 SmartDNS 控制台单个或批量远程升级。NS 委派配置与 Docker 部署方式详见 [SmartDNS 使用指南](https://openflare.cc/guide/smartdns) 与 [OpenFlare DNS 部署指南](https://openflare.cc/deployment/openflare-dns)。
+启用远程更新后，可在 SmartDNS 控制台逐台或批量升级在线的 Linux systemd 实例。如果已有实例注册时使用了其他发布仓库，请在更新前查阅[升级与维护](./docs/deployment/upgrade.md)。NS 委派与 Docker 部署详见 [SmartDNS 使用指南](./docs/guide/smartdns.md)和 [OpenFlare DNS 部署指南](./docs/deployment/openflare-dns.md)。
 
 ---
 
-## 📚 官方文档
+## 📚 文档
 
-完整配置与部署说明见官方文档：**[https://openflare.cc](https://openflare.cc)**
+* [快速入门指南](./docs/guide/quick-start.md)
+* [SmartDNS 智能权威解析指南](./docs/guide/smartdns.md)
+* [生产部署与架构说明](./docs/deployment/deployment.md)
+* [OpenFlare DNS 部署指南](./docs/deployment/openflare-dns.md)
+* [配置项详细参考](./docs/reference/configuration.md)
+* [系统底层设计](./docs/design/index.md)
+* [更新日志](./docs/changelog/index.md)
 
-* [快速入门指南](https://openflare.cc/guide/quick-start)
-* [SmartDNS 智能权威解析指南](https://openflare.cc/guide/smartdns)
-* [生产部署与架构说明](https://openflare.cc/deployment/deployment)
-* [OpenFlare DNS 部署指南](https://openflare.cc/deployment/openflare-dns)
-* [配置项详细参考](https://openflare.cc/reference/configuration)
-* [系统底层设计](https://openflare.cc/design/)
+[上游 OpenFlare 文档站](https://openflare.cc/)
 
 <details>
 <summary><b>🔍 查看各组件最低与推荐硬件配置要求</b></summary>
@@ -293,8 +298,8 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/inst
 
 ## 💬 社区交流
 
-* **Telegram 群组**：[https://t.me/OpenFlareCDN](https://t.me/OpenFlareCDN) —— 使用交流、部署答疑与社区反馈。
-* **GitHub Issues**：[Rain-kl/OpenFlare/issues](https://github.com/Rain-kl/OpenFlare/issues) —— 缺陷反馈与功能建议。
+* 本发行版的缺陷和功能建议请提交至 [longshang-openflare Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues)。
+* 上游 OpenFlare 的社区交流与问题反馈见[上游 Telegram 群组](https://t.me/OpenFlareCDN)和 [Rain-kl/OpenFlare Issues](https://github.com/Rain-kl/OpenFlare/issues)。
 
 ---
 
@@ -308,14 +313,16 @@ OpenFlare 是一个由社区驱动的独立开源项目，与 Cloudflare, Inc. �
 
 ## 📄 开源协议
 
-本项目基于 [Apache License 2.0](./LICENSE) 协议开源。
+本项目采用 [Apache License 2.0](./LICENSE)。原作者署名与修改声明见 [NOTICE](./NOTICE)。
 
 ## ⭐ Star History
 
-<a href="https://www.star-history.com/?repos=Rain-kl%2FOpenFlare&type=date&legend=bottom-right">
+下图为上游 Rain-kl/OpenFlare 的 Star 历史。
+
+<a href="https://www.star-history.com/?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=bottom-right">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Rain-kl/OpenFlare&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=top-left" />
+   <img alt="上游 OpenFlare Star 历史" src="https://api.star-history.com/chart?repos=Rain-kl%2FOpenFlare&amp;type=date&amp;legend=top-left" />
  </picture>
 </a>

@@ -12,8 +12,8 @@
 运行安装脚本部署静态二进制与 `openflared.service`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/install-openflared.sh | sudo bash -s -- \
-  --token "<OFTOK1_BOOTSTRAP_TOKEN>"
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflared.sh | sudo bash -s -- \
+  --repo XiaoLong-Taiwan/longshang-openflare --token "<OFTOK1_BOOTSTRAP_TOKEN>"
 ```
 
 多副本部署可在不同主机重复执行该命令；同机部署多个实例时须指定不同的 `--state-dir` 与 `--connector-id`。常用安装参数（完整 CLI 与环境变量见 [配置项参考](../reference/configuration.md)）：
@@ -25,13 +25,13 @@ curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/inst
 
 ## Docker 容器部署
 
-运行官方镜像 `ghcr.io/rain-kl/openflared`（非 root 用户 `10001`）：
+所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/openflared`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --name openflared --restart unless-stopped \
   -e OPENFLARE_TUNNEL_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflared-data:/var/lib/openflared \
-  ghcr.io/rain-kl/openflared:latest
+  ghcr.io/xiaolong-taiwan/openflared:latest
 ```
 
 在 Linux 上转发宿主机 `127.0.0.1` 监听的服务时需添加 `--network host`；桥接模式下可直接指向同网络容器名或允许的局域网 IP。
@@ -48,7 +48,7 @@ sudo journalctl -u openflared -n 50 --no-pager
 卸载 systemd 服务（追加 `--remove-state` 同时删除连接器 ID 与状态目录）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Rain-kl/OpenFlare/main/scripts/uninstall-openflared.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflared.sh | sudo bash
 ```
 
 升级与回滚流程见 [升级与维护](./upgrade.md)。

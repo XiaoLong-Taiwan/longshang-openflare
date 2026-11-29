@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION=""
 CHANNEL=stable
-REPO="Rain-kl/OpenFlare"
+REPO="XiaoLong-Taiwan/longshang-openflare"
 INSTALL_DIR="/opt/openflare-dns"
 STATE_DIR="/var/lib/openflare-dns"
 SERVICE_NAME="openflare-dns"
@@ -49,7 +49,7 @@ Options:
   --canary            Same as canary
   --channel CHANNEL   Release channel: stable or canary (default: stable)
   --version TAG       Update to a specific dns-v* release tag (default: latest stable)
-  --repo OWNER/NAME   Release repository (default: Rain-kl/OpenFlare)
+  --repo OWNER/NAME   Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR   Override install directory (auto-detected from systemd)
   --state-dir DIR     Override state directory (auto-detected from systemd)
   --enable-remote     Configure the systemd updater without replacing the service binary
