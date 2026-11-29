@@ -9,6 +9,8 @@
 
 ## Linux host deployment
 
+Install `jq` before running the installer.
+
 Install the static binary and `openflared.service`:
 
 ```bash
@@ -21,7 +23,7 @@ Run the same command on separate hosts for redundancy, or pass distinct `--state
 - `--server-url URL`: Control plane URL when not using an `oftok1_` token.
 - `--token-file PATH`: Read token from a restricted file.
 - `--connector-id ID`: Explicit persistent connector ID (auto-generated UUID by default).
-- `--version tunnel-vX.Y.Z` / `--install-dir` / `--state-dir` / `--no-service`: Override release tag, directories, or systemd setup.
+- `--version v4.2.2.1` / `--install-dir` / `--state-dir` / `--no-service`: Select a release tag, override directories, or skip systemd setup. `--version` still accepts legacy `tunnel-v*` tags.
 
 ## Docker container deployment
 

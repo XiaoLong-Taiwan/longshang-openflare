@@ -4,6 +4,13 @@ Back up the primary relational database and verify site configuration sync befor
 
 When switching from upstream to longshang-openflare, check release availability and the [deployment access requirements](./index.md). For container deployments, update the image reference in Compose or your container configuration as shown in the component guide before pulling. To have version checks follow this distribution, review `update_upstream_repository`, `agent_update_repo`, `smartdns_update_repo`, and `tunnel_update_repo` in the [configuration reference](../reference/configuration.md).
 
+## Migrating to unified version tags
+
+Install `jq` on Linux hosts first. The updated installers and updaters use it to select a GitHub Release tag and match an asset by its exact component, version, and architecture. Use `--version v4.2.2.1` to pin a unified version. To install or roll back to a legacy version whose matching asset is still available, pass the actual `edge-v*`, `dns-v*`, or `tunnel-v*` tag instead.
+
+- Do not rely on built-in updaters in older Edge, Relay, or OpenFlared versions to switch to unified tags. Upgrade once using the corresponding named updater from `main` below (optionally add `--version v4.2.2.1`), or recreate the container with the new versioned image and keep its existing volume and settings. For older Server versions, pull the new image with Docker Compose or manually replace the executable from the GitHub Release. The console recognizes four-part versions after this upgrade.
+- On SmartDNS hosts with a systemd updater already installed, follow [Enable remote console updates](./openflare-dns.md#enable-remote-console-updates) even if `--repo` is already correct. Download the new `update-openflare-dns.sh`, run `sudo bash update-openflare-dns.sh --enable-remote --repo XiaoLong-Taiwan/longshang-openflare`, and verify that `/opt/openflare-dns/update-openflare-dns.sh` and the `ExecStart` in `openflare-dns-update.service` use the new script before updating from the console. This step does not update the DNS binary.
+
 ## Migrating from v3.6.x to v4.0.0
 
 v4.0.0 replaces the legacy OpenResty runtime with the Pingora-based `openflare-edge` gateway. Record each node's dedicated token beforehand and reconfigure legacy performance settings under **Performance policies**.
@@ -58,7 +65,7 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # Append canary for prereleases, or --version edge-vX.Y.Z to pin
+  # Append canary for prereleases; use --version v4.2.2.1 to pin (legacy edge-v* tags also work)
   ```
 
 - **Docker update**: Pull `:latest` (or `:canary`) and recreate the container while keeping the `openflare-edge-data` volume.
@@ -70,7 +77,7 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # Append canary for prereleases, or --version dns-vX.Y.Z to pin
+  # Append canary for prereleases; use --version v4.2.2.1 to pin (legacy dns-v* tags also work)
   ```
 
 - **Docker update**: Pull `:latest` (or `:canary`) and recreate the container keeping the `openflare_dns_data` volume.
@@ -83,7 +90,7 @@ On startup, the Server applies pending goose migrations and recompiles site snap
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-relay.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflared.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # Append canary for prereleases, or --version tunnel-vX.Y.Z to pin
+  # Append canary for prereleases; use --version v4.2.2.1 to pin (legacy tunnel-v* tags also work)
   ```
 
 - **Docker update**: Pull the latest image and recreate the container with the existing volume and environment variables.

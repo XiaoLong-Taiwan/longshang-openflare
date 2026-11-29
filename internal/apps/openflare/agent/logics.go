@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
@@ -18,6 +17,7 @@ import (
 	ofgeoip "github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip"
 	"github.com/Rain-kl/Wavelet/internal/apps/openflare/node"
 	"github.com/Rain-kl/Wavelet/internal/apps/openflare/ping"
+	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
 	"github.com/Rain-kl/Wavelet/internal/model"
 	"github.com/Rain-kl/Wavelet/pkg/logger"
 	"gorm.io/gorm"
@@ -206,9 +206,10 @@ func HeartbeatNode(ctx context.Context, authNode *model.OpenFlareNode, payload p
 
 func reconcileHeartbeatEdgeUpdate(ctx context.Context, authNode *model.OpenFlareNode, payload protocol.NodePayload, settings *protocol.AgentSettings) error {
 	updateTag := authNode.UpdateTag
-	hasPendingUpdate := authNode.UpdateRequested && strings.HasPrefix(updateTag, "edge-v")
+	_, validTag := githubrelease.ParseComponentTag(updateTag, node.EdgeReleasePrefix)
+	hasPendingUpdate := authNode.Engine == enginePingora && authNode.UpdateRequested && validTag
 	if payload.EdgeUpdateSupported && payload.EdgeUpdateReady && hasPendingUpdate &&
-		updateTag == "edge-v"+strings.TrimPrefix(payload.Version, "edge-v") {
+		githubrelease.MatchesComponentTag(updateTag, payload.Version, node.EdgeReleasePrefix) {
 		if err := repository.AcknowledgeOpenFlareEdgeUpdate(ctx, authNode); err != nil {
 			return err
 		}

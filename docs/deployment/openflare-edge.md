@@ -12,6 +12,8 @@ OpenFlare Edge（`openflare-edge`）是 OpenFlare 的边缘代理与安全网关
 
 ## Linux 主机安装
 
+執行安裝腳本前，請先安裝 `jq`。
+
 ### 一键安装
 
 使用专属令牌（`--token-type node`）安装并启动 `openflare-edge.service`：
@@ -47,7 +49,7 @@ sudo bash install-openflare-edge.sh \
 | `--token TOKEN` | 节点或发现令牌（与 `--token-file` 二选一） | 无 |
 | `--token-file PATH` | 从本地文件读取令牌 | 无 |
 | `--token-type TYPE` | 令牌类型：`node` 或 `discovery` | `discovery` |
-| `--version TAG` | 指定 `edge-v*` 发布标签（如 `edge-v0.1.6`） | 最新稳定版 |
+| `--version TAG` | 指定版本標籤（如 `v4.2.2.1`）；仍支援舊 `edge-v*` 標籤 | 最新穩定版 |
 | `--repo OWNER/NAME` | GitHub 发布仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `--http-listen ADDR` | HTTP 监听地址 | `0.0.0.0:80` |
 | `--tls-listen ADDR` | HTTPS/TLS 监听地址（传 `none` 禁用 TLS） | `0.0.0.0:443` |

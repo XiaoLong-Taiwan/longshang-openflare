@@ -271,8 +271,7 @@ func buildRelayHeartbeatChanges(ctx context.Context, relay *model.TunnelRelay, p
 		changes["runtime_status"] = rs
 	}
 	applyRelayHeartbeatNetworkChanges(ctx, relay, payload, clientIP, changes)
-	if relay.UpdateRequested && strings.TrimSpace(payload.AppliedUpdateTag) != "" &&
-		strings.TrimSpace(payload.AppliedUpdateTag) == strings.TrimSpace(relay.UpdateTag) {
+	if relay.UpdateRequested && matchesTunnelUpdateTag(relay.UpdateTag, payload.AppliedUpdateTag) {
 		changes[colTunnelUpdateRequested] = false
 		relay.UpdateRequested = false
 	}

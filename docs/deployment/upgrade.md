@@ -4,6 +4,13 @@
 
 从上游切换到 longshang-openflare 时，先确认所需版本与[访问条件](./index.md)。若使用镜像部署，请按对应组件指南修改 Compose 或容器中的镜像引用，再拉取新镜像。若版本检查仍指向上游，并且希望跟踪本发行版，请核对[配置项参考](../reference/configuration.md)中的 `update_upstream_repository`、`agent_update_repo`、`smartdns_update_repo` 与 `tunnel_update_repo`。
 
+## 切換至統一版本標籤
+
+在 Linux 主機上先安裝 `jq`。新版安裝與更新腳本用它從 GitHub Release 選取標籤，並依元件、版本及架構精確比對附件名稱。`--version v4.2.2.1` 可指定統一版本；如需安裝或回退至仍有對應附件的歷史版本，仍可傳入 `edge-v*`、`dns-v*` 或 `tunnel-v*` 的實際標籤。
+
+- 舊版 Edge、Relay 與 OpenFlared 不要依賴內建更新器跨到統一標籤。先用下方對應的 `main` 分支具名更新腳本升級一次（可加 `--version v4.2.2.1`），或改用同版新映像重建容器並保留原資料卷與設定。舊版 Server 請用 Docker Compose 拉取新映像，或從 GitHub Release 手動更換執行檔。完成這次升級後，控制台才能辨識四段版本。
+- 已有 SmartDNS systemd 更新器的主機，即使 `--repo` 已正確，也須依[啟用控制台遠端更新](./openflare-dns.md#启用控制台远程更新)遷移：先下載新版 `update-openflare-dns.sh`，以 root 執行 `sudo bash update-openflare-dns.sh --enable-remote --repo XiaoLong-Taiwan/longshang-openflare` 重新註冊，再確認 `/opt/openflare-dns/update-openflare-dns.sh` 與 `openflare-dns-update.service` 的 `ExecStart` 使用新版腳本，最後才從控制台更新。此步驟不更新 DNS 執行檔。
+
 ## 从 v3.6.x 迁移至 v4.0.0
 
 v4.0.0 起使用基于 Pingora 的 `openflare-edge` 替代原 OpenResty 运行时；升级前记录原节点专属令牌，原 OpenResty 性能参数须在 **性能策略** 中重新配置。
@@ -58,7 +65,7 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # 预览版附加 canary；指定版本附加 --version edge-vX.Y.Z
+  # 預覽版附加 canary；指定新版用 --version v4.2.2.1，舊版可用 edge-v*
   ```
 
 - **Docker 更新**：保留 `openflare-edge-data` 数据卷，拉取 `:latest`（或 `:canary`）并重建容器。
@@ -70,7 +77,7 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # 预览版附加 canary；指定版本附加 --version dns-vX.Y.Z
+  # 預覽版附加 canary；指定新版用 --version v4.2.2.1，舊版可用 dns-v*
   ```
 
 - **Docker 更新**：保留 `openflare_dns_data` 数据卷，拉取 `:latest`（或 `:canary`）并重建容器。
@@ -83,7 +90,7 @@ Server 启动时自动执行未运行的 goose 迁移并重编站点快照。
   ```bash
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-relay.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflared.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # 预览版附加 canary；指定版本附加 --version tunnel-vX.Y.Z
+  # 預覽版附加 canary；指定新版用 --version v4.2.2.1，舊版可用 tunnel-v*
   ```
 
 - **Docker 更新**：保留原数据卷与环境变量，拉取最新镜像重建容器。

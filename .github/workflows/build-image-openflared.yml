@@ -186,24 +186,19 @@ jobs:
             exit 1
           fi
 
-          if [[ "${VERSION}" == "canary" ]]; then
-            docker buildx imagetools create \
-              -t "${IMAGE}:canary" \
-              "${references[@]}"
-          else
-            if [[ "${VERSION}" == *canary* ]]; then
-              FLOATING_TAG="canary"
-            elif [[ "${VERSION}" =~ (alpha|beta|rc) ]]; then
-              FLOATING_TAG="beta"
-            else
-              FLOATING_TAG="latest"
-            fi
-
-            docker buildx imagetools create \
-              -t "${IMAGE}:${VERSION}" \
-              -t "${IMAGE}:${FLOATING_TAG}" \
-              "${references[@]}"
+          # 統一版本標籤與 latest 由 Build Release 發佈。
+          if [[ "$VERSION" != canary && ! "$VERSION" =~ ^tunnel-v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
+            printf 'Invalid or reserved image tag: %s\n' "$VERSION" >&2
+            exit 1
           fi
+
+          tags=(-t "${IMAGE}:${VERSION}")
+          if [[ "$VERSION" == *canary* && "$VERSION" != canary ]]; then
+            tags+=(-t "${IMAGE}:canary")
+          elif [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
+            tags+=(-t "${IMAGE}:beta")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${references[@]}"
         env:
           IMAGE: ${{ env.IMAGE }}
 

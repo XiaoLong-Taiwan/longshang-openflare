@@ -4,6 +4,22 @@ OpenFlare splits its control plane and data plane across five components that ca
 
 These guides use [GitHub Releases](https://github.com/XiaoLong-Taiwan/longshang-openflare/releases) and scripts from the `main` branch of `XiaoLong-Taiwan/longshang-openflare`, and images under `ghcr.io/xiaolong-taiwan`. Check that the release or image tag you need has been published. The `curl` examples and installers use unauthenticated downloads and require public access to their files and Release assets. If the repository is private, obtain source files and assets with an authorized GitHub account. For private images, authenticate Docker to `ghcr.io` with pull access.
 
+## Versions and releases
+
+[Build Release](https://github.com/XiaoLong-Taiwan/longshang-openflare/actions/workflows/build-release.yml) (`.github/workflows/build-release.yml`) handles new releases. Push one `vX.Y.Z` tag per release. Distribution revisions use `vX.Y.Z.N`, for example `v4.2.2.1` and `v4.2.2.2`. Do not push separate component tags.
+
+- One GitHub Release contains 16 native archives: five each for Server and CLI (Linux and macOS on `amd64` and `arm64`, plus Windows on `amd64`), and two each for Edge, DNS, and Tunnel (Linux `amd64` and `arm64`). Each Tunnel archive contains both Relay and OpenFlared.
+- Five images under `ghcr.io/xiaolong-taiwan/` use the same version tag: `longshang-openflare`, `openflare-edge`, `openflare-dns`, `longshang-openflare-relay`, and `longshang-openflared`. Only a newer stable version whose full release succeeds advances `latest`. Manual backfills leave `latest` unchanged.
+
+Run these commands from the commit you want to release. Replace the version and tag message. If you use a remote name such as `longshang` instead of the URL, verify that it points to your release repository.
+
+```bash
+git tag -a v4.2.2.1 -m "Release v4.2.2.1"
+git push https://github.com/XiaoLong-Taiwan/longshang-openflare.git v4.2.2.1
+```
+
+The existing `v4.2.2` tag will be backfilled from its original commit SHA without retagging. In **Build Release**, select **Run workflow** and set `version` to `v4.2.2`. `v4.2.2.1` is a compatibility and release workflow revision.
+
 ## Components
 
 | Component | Role | Responsibilities | Ports and dependencies | Guide |

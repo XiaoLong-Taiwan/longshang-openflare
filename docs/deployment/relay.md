@@ -14,7 +14,7 @@
 
 ## Linux 主机部署
 
-`openflare-relay` 与 `openflared` 使用独立 `tunnel-v*` 发布通道（Linux `amd64`/`arm64`）。使用内嵌控制端地址的 `oftok1_` 令牌一键安装：
+`openflare-relay` 與 `openflared` 共用同一個 Tunnel 安裝包（Linux `amd64`／`arm64`）。先安裝 `jq`，再使用內含控制端網址的 `oftok1_` 權杖執行安裝腳本：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 - `--public-addr HOST_OR_IP` / `--gateway-addr HOST_OR_IP`：显式通告给连接器或 Edge 的地址。
 - `--zone-tag TAG` / `--colocated-edge-node-id ID`：故障域标签与同机 Edge 节点 ID。
 - `--transport-port` / `--ws-port` / `--gateway-port`：自定义监听端口（默认 `7443`、`7444`、`8443`）。
-- `--version tunnel-vX.Y.Z` / `--install-dir` / `--state-dir` / `--no-service`：指定版本、目录或跳过 systemd 注册。
+- `--version v4.2.2.1`／`--install-dir`／`--state-dir`／`--no-service`：指定版本、目錄或略過 systemd 註冊。`--version` 仍支援舊 `tunnel-v*` 標籤。
 
 ## Docker 容器部署
 

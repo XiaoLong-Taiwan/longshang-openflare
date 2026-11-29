@@ -449,7 +449,7 @@ func RotateRelayBootstrapTokenHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, response.OK(view))
 }
 
-// GetTunnelReleaseHandler returns the latest tunnel-v* release metadata.
+// GetTunnelReleaseHandler 回傳最新可用的 Tunnel Release 資訊。
 // @Summary 获取隧道组件最新版本信息
 // @Tags openflare-tunnel
 // @Produce json

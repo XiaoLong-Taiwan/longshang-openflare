@@ -38,14 +38,14 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 | `--public-addr` | 节点对外通告的公网地址 | 无 |
 | `--listen` | UDP/TCP 监听地址 | `0.0.0.0:53` |
 | `--workers` | `SO_REUSEPORT` UDP 工作线程数（`0` 为自动探测） | `0` |
-| `--version` | 指定 `dns-v*` 发布标签（与 `canary` 互斥） | 最新稳定版 |
+| `--version TAG` | 指定版本標籤（如 `v4.2.2.1`）；仍支援舊 `dns-v*` 標籤。不可與 `canary` 並用。 | 最新穩定版 |
 | `--repo OWNER/NAME` | GitHub 发布仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `--install-dir` / `--state-dir` / `--geoip-dir` | 安装、状态与 GeoIP 库目录 | `/opt/openflare-dns`、`/var/lib/openflare-dns`、`<state-dir>/geoip` |
 | `--skip-geoip` / `--no-service` | 跳过 GeoIP 下载或跳过 systemd 服务注册 | `false` |
 
 ### 启用控制台远程更新
 
-安装脚本会注册 `openflare-dns-update.path` 与 `openflare-dns-update.service`。对于尚未启用远程更新，或更新单元仍指向其他发布仓库的主机，请用本仓库的更新脚本注册：
+若尚未啟用遠端更新、原先註冊的是舊版更新器，或更新單元仍指向其他倉庫，請先安裝 `jq`，再下載新版腳本並以 `--enable-remote` 註冊。這會替換安裝目錄內的更新腳本，並設定 `openflare-dns-update.path` 與 `openflare-dns-update.service`，不會更換 DNS 執行檔：
 
 ```bash
 curl -fsSLo update-openflare-dns.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh && \

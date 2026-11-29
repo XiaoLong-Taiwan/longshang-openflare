@@ -97,7 +97,19 @@ pub async fn run_control_loop(
             }
             _ = tokio::time::sleep(hb_interval) => {
                 let ip = ip_resolver.resolve_now().await;
-                match send_heartbeat(&client, &identity, &settings, &ip, &gateway_state).await {
+                let applied_update_tag = update_tx
+                    .borrow()
+                    .as_ref()
+                    .and_then(|plan| plan.applied_tag(TUNNEL_VERSION))
+                    .map(str::to_owned);
+                match send_heartbeat(
+                    &client,
+                    &identity,
+                    &settings,
+                    &ip,
+                    &gateway_state,
+                    applied_update_tag,
+                ).await {
                     Ok(hb) => {
                         gateway_state.set_draining(hb.draining);
                         if hb.quarantined {
@@ -156,6 +168,7 @@ async fn send_heartbeat(
     settings: &RelayRuntimeSettings,
     ip: &str,
     gateway_state: &RelayGatewayState,
+    applied_update_tag: Option<String>,
 ) -> Result<RelayHeartbeatResponse> {
     let url = format!(
         "{}{PATH_RELAY_HEARTBEAT}",
@@ -195,7 +208,7 @@ async fn send_heartbeat(
         draining: gateway_state.is_draining(),
         active_connectors,
         active_streams,
-        applied_update_tag: Some(TUNNEL_VERSION.to_owned()),
+        applied_update_tag,
         verified_attachments: verified,
         ..Default::default()
     };

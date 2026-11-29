@@ -390,26 +390,49 @@ func TestRequestPingoraUpdatePinsLatestEdgeRelease(t *testing.T) {
 			{"tag_name":"edge-v0.1.9","assets":[{"name":"openflare-edge_edge-v0.1.9_linux_amd64.tar.gz"}]},
 			{"tag_name":"edge-v0.3.0","draft":true,"assets":[{"name":"openflare-edge_edge-v0.3.0_linux_amd64.tar.gz"}]},
 			{"tag_name":"edge-v0.3.0-rc.1","prerelease":true,"assets":[{"name":"openflare-edge_edge-v0.3.0-rc.1_linux_amd64.tar.gz"}]},
-			{"tag_name":"edge-v0.2.0","assets":[{"name":"openflare-edge_edge-v0.2.0_linux_amd64.tar.gz"}]}
+			{"tag_name":"edge-v0.2.0","assets":[{"name":"openflare-edge_edge-v0.2.0_linux_amd64.tar.gz"}]},
+			{"tag_name":"v0.2.0.9","assets":[{"name":"openflare-edge_v0.2.0.9_linux_amd64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v0.2.0.100","assets":[{"name":"openflare-edge_v0.2.0.100_linux_amd64.tar.gz","state":"starter"}]},
+			{"tag_name":"v0.2.0.101","assets":[{"name":"openflare-edge_v0.2.0.102_linux_amd64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v0.2.0.10","assets":[{"name":"openflare-edge_v0.2.0.10_linux_arm64.tar.gz","state":"uploaded"}]}
 		]`))}, nil
 	})})
 	t.Cleanup(func() { setReleaseHTTPClientForTest(original) })
 
 	release, err := GetAgentRelease(ctx, created.ID, "stable")
 	require.NoError(t, err)
-	assert.Equal(t, "edge-v0.2.0", release.TagName)
+	assert.Equal(t, "v0.2.0.10", release.TagName)
 	assert.True(t, release.HasUpdate)
 
 	updated, err := RequestAgentUpdate(ctx, created.ID, AgentUpdateInput{})
 	require.NoError(t, err)
 	assert.True(t, updated.UpdateRequested)
 	assert.True(t, updated.EdgeUpdateSupported)
-	assert.Equal(t, "edge-v0.2.0", updated.UpdateTag)
+	assert.Equal(t, "v0.2.0.10", updated.UpdateTag)
 
 	settings, err := UpdateNode(ctx, created.ID, Input{Name: created.Name, AutoUpdateEnabled: true})
 	require.NoError(t, err)
 	assert.True(t, settings.AutoUpdateEnabled)
 	assert.Equal(t, updated.UpdateTag, settings.UpdateTag)
+}
+
+func TestFetchEdgeReleaseByUnifiedTag(t *testing.T) {
+	const tag = "v1.2.3.10-rc.2"
+	body := `{"tag_name":"v1.2.3.10-rc.2","prerelease":true,"assets":[{"name":"openflare-edge_v1.2.3.10-rc.2_linux_arm64.tar.gz","state":"uploaded"}]}`
+	original := setReleaseHTTPClientForTest(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "/repos/Rain-kl/OpenFlare/releases/tags/"+tag, req.URL.Path)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})})
+	t.Cleanup(func() { setReleaseHTTPClientForTest(original) })
+	ctx := context.Background()
+	release, err := fetchEdgeRelease(ctx, "Rain-kl/OpenFlare", releaseChannelPreview, tag)
+	require.NoError(t, err)
+	assert.Equal(t, tag, release.TagName)
+	_, err = fetchEdgeRelease(ctx, "Rain-kl/OpenFlare", releaseChannelStable, tag)
+	require.ErrorContains(t, err, errEdgeUpdateUnavailable)
+	body = `{"tag_name":"v1.2.3.10-rc.2","prerelease":true,"assets":[{"name":"openflare-server_v1.2.3.10-rc.2_linux_arm64.tar.gz","state":"uploaded"}]}`
+	_, err = fetchEdgeRelease(ctx, "Rain-kl/OpenFlare", releaseChannelPreview, tag)
+	require.ErrorContains(t, err, errEdgeUpdateUnavailable)
 }
 
 func TestFetchLatestEdgeReleaseFindsStableAfterCanaryPage(t *testing.T) {

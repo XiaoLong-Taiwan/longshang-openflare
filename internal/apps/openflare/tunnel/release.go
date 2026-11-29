@@ -10,16 +10,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
 	"github.com/Rain-kl/Wavelet/internal/model"
 	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
 	"github.com/Rain-kl/Wavelet/internal/repository"
 	"github.com/Rain-kl/Wavelet/pkg/httppool"
 	"github.com/Rain-kl/Wavelet/pkg/logger"
-	"golang.org/x/mod/semver"
 )
 
 const (
@@ -41,7 +42,7 @@ var (
 	releaseHTTPClientFn = func() *http.Client { return httppool.NewClient(tunnelReleaseHTTPTimeout) }
 )
 
-// TunnelReleaseInfo describes the latest available tunnel binary release (tunnel-v*).
+// TunnelReleaseInfo 描述最新可用的 Tunnel 執行檔版本。
 //
 //nolint:revive // keeps explicit Tunnel prefix to distinguish from Relay and RelayPool types/handlers and preserve Swagger schema
 type TunnelReleaseInfo struct {
@@ -69,6 +70,35 @@ type githubReleaseEntry struct {
 	PublishedAt string `json:"published_at"`
 	Prerelease  bool   `json:"prerelease"`
 	Draft       bool   `json:"draft"`
+	Assets      []struct {
+		Name  string `json:"name"`
+		State string `json:"state"`
+	} `json:"assets"`
+}
+
+const (
+	relayReleaseRole     = "openflare-relay"
+	connectorReleaseRole = "openflared"
+)
+
+func (entry *githubReleaseEntry) hasTunnelAsset(role string) bool {
+	if strings.HasPrefix(entry.TagName, tunnelReleasePrefix) {
+		return true
+	}
+	for _, asset := range entry.Assets {
+		if asset.State != "uploaded" {
+			continue
+		}
+		for _, arch := range [...]string{"amd64", "arm64"} {
+			suffix := "_" + entry.TagName + "_linux_" + arch + ".tar.gz"
+			if asset.Name == "openflare-tunnel"+suffix ||
+				(role != "" && asset.Name == role+suffix) ||
+				(role == "" && (asset.Name == relayReleaseRole+suffix || asset.Name == connectorReleaseRole+suffix)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func resolveTunnelUpdateRepo(ctx context.Context) string {
@@ -117,69 +147,93 @@ func normalizeUpdateChannel(channel string) (string, error) {
 	}
 }
 
-func parseTunnelReleaseVersion(tag string) (version string, isPrerelease bool, ok bool) {
-	tag = strings.TrimSpace(tag)
-	if len(tag) > 64 || !strings.HasPrefix(tag, tunnelReleasePrefix+"v") || strings.Contains(tag, "+") {
-		return "", false, false
-	}
-	version = strings.TrimPrefix(tag, tunnelReleasePrefix)
-	if !semver.IsValid(version) || semver.Canonical(version) != version {
-		return "", false, false
-	}
-	return version, semver.Prerelease(version) != "", true
+func matchesTunnelUpdateTag(tag, applied string) bool {
+	return githubrelease.MatchesComponentTag(strings.TrimSpace(tag), strings.TrimSpace(applied), tunnelReleasePrefix)
 }
 
-// GetLatestTunnelRelease queries GitHub Releases for the latest matching tunnel-v* release.
-func GetLatestTunnelRelease(ctx context.Context, rawChannel string) (*TunnelReleaseInfo, error) {
-	channel, err := normalizeUpdateChannel(rawChannel)
-	if err != nil {
-		return nil, err
+func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (string, error) {
+	if tag == "" {
+		release, err := getLatestTunnelRelease(ctx, resolveTunnelUpdateRepo(ctx), channel, role)
+		if err != nil {
+			return "", err
+		}
+		return release.TagName, nil
 	}
-	repo := resolveTunnelUpdateRepo(ctx)
-	url := fmt.Sprintf(githubReleasesEndpointTemplate, repo, tunnelReleasePageSize)
+	version, ok := githubrelease.ParseComponentTag(tag, tunnelReleasePrefix)
+	if !ok {
+		return "", errors.New(errRelayUpdateTagRequired)
+	}
+	if strings.HasPrefix(tag, tunnelReleasePrefix) {
+		return tag, nil
+	}
+	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", resolveTunnelUpdateRepo(ctx), url.PathEscape(tag))
+	var entry githubReleaseEntry
+	if err := fetchTunnelReleaseMetadata(ctx, endpoint, &entry); err != nil {
+		return "", err
+	}
+	if entry.TagName != tag || entry.Draft || !entry.hasTunnelAsset(role) ||
+		(channel == channelStable && (entry.Prerelease || version.IsPrerelease())) {
+		return "", errors.New(errRelayReleaseNotFound)
+	}
+	return tag, nil
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func fetchTunnelReleaseMetadata(ctx context.Context, endpoint string, result any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "OpenFlare-ControlPlane")
 
 	resp, err := releaseHTTPClientFn().Do(req)
 	if err != nil {
-		logger.WarnF(ctx, "fetch tunnel releases failed: repo=%s err=%v", repo, err)
-		return nil, err
+		logger.WarnF(ctx, "fetch tunnel release metadata failed: %v", err)
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("github releases API returned status %d", resp.StatusCode)
+		return fmt.Errorf("github releases API returned status %d", resp.StatusCode)
 	}
-
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxTunnelReleaseMetadataBytes))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(rawBody, result)
+}
+
+// GetLatestTunnelRelease 查詢同一 channel 中最新可用的 Tunnel Release。
+func GetLatestTunnelRelease(ctx context.Context, rawChannel string) (*TunnelReleaseInfo, error) {
+	channel, err := normalizeUpdateChannel(rawChannel)
 	if err != nil {
 		return nil, err
 	}
+	return getLatestTunnelRelease(ctx, resolveTunnelUpdateRepo(ctx), channel, "")
+}
+
+func getLatestTunnelRelease(ctx context.Context, repo, channel, role string) (*TunnelReleaseInfo, error) {
+	endpoint := fmt.Sprintf(githubReleasesEndpointTemplate, repo, tunnelReleasePageSize)
 	var releases []githubReleaseEntry
-	if err := json.Unmarshal(rawBody, &releases); err != nil {
+	if err := fetchTunnelReleaseMetadata(ctx, endpoint, &releases); err != nil {
 		return nil, err
 	}
 
 	var best *githubReleaseEntry
-	var bestVersion string
+	var bestVersion githubrelease.Version
 	for i := range releases {
 		entry := &releases[i]
 		if entry.Draft {
 			continue
 		}
-		ver, pre, ok := parseTunnelReleaseVersion(entry.TagName)
-		if !ok {
+		ver, ok := githubrelease.ParseComponentTag(entry.TagName, tunnelReleasePrefix)
+		if !ok || !entry.hasTunnelAsset(role) {
 			continue
 		}
-		if channel == channelStable && (entry.Prerelease || pre) {
+		if channel == channelStable && (entry.Prerelease || ver.IsPrerelease()) {
 			continue
 		}
-		if best == nil || semver.Compare(ver, bestVersion) > 0 {
+		if best == nil || ver.Compare(bestVersion) > 0 {
 			best = entry
 			bestVersion = ver
 		}
@@ -195,7 +249,7 @@ func GetLatestTunnelRelease(ctx context.Context, rawChannel string) (*TunnelRele
 		Body:        best.Body,
 		HTMLURL:     best.HTMLURL,
 		PublishedAt: best.PublishedAt,
-		Prerelease:  best.Prerelease || semver.Prerelease(bestVersion) != "",
+		Prerelease:  best.Prerelease || bestVersion.IsPrerelease(),
 	}, nil
 }
 

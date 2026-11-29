@@ -4,11 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Image version/tag to publish (e.g. v1.0.0-beta). Leave empty to publish as canary."
+        description: "獨立預覽映像標籤，如 canary。版本化標籤請使用 Build Release。"
         required: false
         type: string
   push:
-    tags: ["v*"]
     branches: ["canary"]
 
 # One active run per ref (e.g. canary); newer runs cancel older in-progress builds.
@@ -38,7 +37,6 @@ jobs:
       image_names: ${{ steps.prep.outputs.image_names }}
       images: ${{ steps.prep.outputs.images }}
       push_dockerhub: ${{ steps.prep.outputs.push_dockerhub }}
-      is_stable: ${{ steps.prep.outputs.is_stable }}
       is_prerelease: ${{ steps.prep.outputs.is_prerelease }}
     steps:
       - name: Resolve version and images
@@ -55,28 +53,30 @@ jobs:
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
-          if [[ "${GITHUB_REF}" == refs/heads/canary ]]; then
-            VERSION="canary"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF_NAME}"
-          elif [[ -n "$INPUT_VERSION" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$INPUT_VERSION" ]]; then
             VERSION="$INPUT_VERSION"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_REF" == refs/heads/canary || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             VERSION="canary"
           else
             echo "unable to determine image version/tag" >&2
             exit 1
           fi
 
-          if [[ "$VERSION" == "canary" ]]; then
-            IS_STABLE="false"
-            IS_PRERELEASE="false"
-          elif [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
-            IS_STABLE="false"
+          # 版本化標籤與 latest 由統一發版流程發佈。
+          if [[ "$VERSION" == latest || "$VERSION" =~ ^[vV]?[0-9]+(\.[0-9]+){2,3}($|-) ]]; then
+            printf 'Use the unified Build Release workflow for %s.\n' "$VERSION" >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9A-Za-z_][0-9A-Za-z_.-]{0,127}$ ]]; then
+            printf 'Invalid preview image tag: %s\n' "$VERSION" >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
             IS_PRERELEASE="true"
-          else
-            IS_STABLE="true"
-            IS_PRERELEASE="false"
           fi
 
           IMAGE="ghcr.io/${OWNER}/${IMAGE_NAME}"
@@ -104,14 +104,13 @@ jobs:
             echo "image=${IMAGE}"
             echo "image_names=${IMAGE_NAMES}"
             echo "push_dockerhub=${PUSH_DOCKERHUB}"
-            echo "is_stable=${IS_STABLE}"
             echo "is_prerelease=${IS_PRERELEASE}"
             echo "images<<EOF"
             printf '%s\n' "${IMAGES}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Resolved version=${VERSION} build_date=${BUILD_DATE} stable=${IS_STABLE} prerelease=${IS_PRERELEASE}"
+          echo "Resolved version=${VERSION} build_date=${BUILD_DATE} prerelease=${IS_PRERELEASE}"
 
   build:
     name: Build (${{ matrix.arch }})
@@ -206,7 +205,6 @@ jobs:
             latest=false
           tags: |
             type=raw,value=${{ needs.prepare.outputs.version }}
-            type=raw,value=latest,enable=${{ needs.prepare.outputs.is_stable == 'true' }}
             type=raw,value=beta,enable=${{ needs.prepare.outputs.is_prerelease == 'true' }}
 
       - name: Download digests

@@ -20,6 +20,11 @@ sidebar: false
 
 ## [Unreleased]
 
+## [v4.2.2.1] - 2026-11-29
+
+- 原生安裝包集中在同一個 GitHub Release，五個容器映像可用同一版本標籤部署。`latest` 只在較新的穩定版整套發佈成功後更新。
+- Edge、SmartDNS、Relay 與 OpenFlared 的安裝及更新腳本使用 `jq` 選取版本標籤與精確對應的附件，仍可指定舊元件標籤。既有節點切換前，請依[升級指南](../deployment/upgrade.md)遷移；已啟用遠端更新的 SmartDNS 主機須重新註冊更新腳本。
+
 ## [v4.2.2] - 2026-11-29
 
 ### 修復

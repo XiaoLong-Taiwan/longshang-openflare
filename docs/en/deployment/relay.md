@@ -14,7 +14,9 @@
 
 ## Linux host deployment
 
-`openflare-relay` and `openflared` share the `tunnel-v*` release line (`amd64`/`arm64`). Install using an `oftok1_` token (which embeds the control plane URL):
+Install `jq` before running the installer.
+
+`openflare-relay` and `openflared` share a Tunnel archive (Linux `amd64` or `arm64`). Install `jq` first, then run the installer with an `oftok1_` token, which contains the control plane URL:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
@@ -27,7 +29,7 @@ Common installer options (full flags and environment variables are in [Configura
 - `--public-addr HOST_OR_IP` / `--gateway-addr HOST_OR_IP`: Explicit public or Edge-facing gateway address.
 - `--zone-tag TAG` / `--colocated-edge-node-id ID`: Failure domain tag and colocated Edge node ID.
 - `--transport-port` / `--ws-port` / `--gateway-port`: Custom listen ports (defaults `7443`, `7444`, `8443`).
-- `--version tunnel-vX.Y.Z` / `--install-dir` / `--state-dir` / `--no-service`: Override release tag, directories, or systemd setup.
+- `--version v4.2.2.1` / `--install-dir` / `--state-dir` / `--no-service`: Select a release tag, override directories, or skip systemd setup. `--version` still accepts legacy `tunnel-v*` tags.
 
 ## Docker container deployment
 

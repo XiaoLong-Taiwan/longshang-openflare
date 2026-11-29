@@ -13,7 +13,6 @@ CREATE_SERVICE=true
 
 log() { printf '[openflared] %s\n' "$*"; }
 die() { printf '[openflared] ERROR: %s\n' "$*" >&2; exit 1; }
-is_release_tag() { [[ "$1" =~ ^tunnel-v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; }
 
 usage() {
   cat <<'EOF'
@@ -28,7 +27,7 @@ Required:
 
 Options:
   --server-url URL           OpenFlare Server URL (optional when token starts with oftok1_)
-  --version TAG              Install a tunnel release tag (default: latest stable)
+  --version TAG              Pin vX.Y.Z[.N] or a legacy tunnel-v* tag (requires jq)
   --repo OWNER/NAME          Release repository (default: XiaoLong-Taiwan/longshang-openflare)
   --install-dir DIR          Default: /opt/openflared
   --state-dir DIR            Default: /var/lib/openflared
@@ -85,33 +84,63 @@ if [[ "$CREATE_SERVICE" == true && "$SYSTEMCTL_AVAILABLE" != true ]]; then
   die "--no-service is required when systemd is unavailable"
 fi
 
-if [[ -z "$VERSION" ]]; then
-  log "resolving latest stable Tunnel release from ${REPO}"
+# 保留單檔執行；release 選擇邏輯與其他元件腳本同步。
+resolve_release() {
+  local legacy="$1" packages="$2" channel=stable
+  local number='(0|[1-9][0-9]*)'
+  local identifier="(${number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+  local pattern="^(v${number}(\.${number}){2,3}|${legacy}-v${number}(\.${number}){2})(-${identifier}(\.${identifier})*)?$"
+  local api="https://api.github.com/repos/${REPO}/releases"
+  local page json rows candidates="" best
+  local version_key=2Vr
+  if [[ "$channel" == canary ]]; then version_key=2r; fi
+  [[ -z "$VERSION" || "$VERSION" =~ $pattern ]] || die "invalid release tag: $VERSION"
+  command -v jq >/dev/null 2>&1 || die "jq is required to parse GitHub releases; install jq and retry"
+  if [[ -z "$VERSION" ]]; then log "resolving latest ${channel} release from ${REPO}"; fi
   for ((page = 1; ; page++)); do
-    releases_json="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=100&page=${page}")"
-    mapfile -t release_tags < <(printf '%s' "$releases_json" | sed -nE 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
-    VERSION="$(printf '%s\n' "${release_tags[@]}" | grep -E '^tunnel-v[0-9]+(\.[0-9]+){2}$' | sort -Vr | sed -n '1p' || true)"
-    if [[ -n "$VERSION" || ${#release_tags[@]} -lt 100 ]]; then break; fi
+    if [[ -n "$VERSION" ]]; then
+      json="$(curl -fsSL "${api}/tags/${VERSION}")" || die "could not fetch release ${VERSION}"
+    else
+      json="$(curl -fsSL "${api}?per_page=100&page=${page}")" || die "could not fetch releases (page ${page})"
+    fi
+    rows="$(jq -r --arg pattern "$pattern" --arg version "$VERSION" --arg channel "$channel" \
+      --arg packages "$packages" --arg arch "$ARCH" '
+      (if $version != "" then
+         if .tag_name == $version then [.] else error("release tag mismatch") end
+       elif type == "array" then . else error("expected a release array") end)
+      | length, (.[] | select(.draft == false) | .tag_name as $tag
+        | select($tag | strings | test($pattern[0:-1] + "\\z"))
+        | ($tag | sub("^([a-z]+-)?v"; "")) as $bare
+        | select($version != "" or (if $channel == "canary" then
+            .prerelease == true and (.published_at | strings | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
+          else .prerelease == false and ($bare | contains("-") | not) end))
+        | . as $release
+        | first(($packages | split(" ")[]) as $package
+          | "\($package)_\($tag)_linux_\($arch).tar.gz" as $name
+          | $release.assets[]? | select(.name == $name and .state == "uploaded")
+          | .browser_download_url as $url
+          | select($url | strings | test("^https://[^[:space:][:cntrl:]]+\\z"))
+          | [$name, $url]) as $asset
+        | (if $channel == "canary" then [0, .published_at]
+           else [(if $tag | startswith("v") then 1 else 0 end),
+                 (if ($bare | split(".") | length) == 3 then $bare + ".0" else $bare end)] end)
+          + [$tag] + $asset | @tsv)
+    ' <<< "$json")" || die "invalid GitHub release response"
+    [[ -n "$rows" ]] || die "empty GitHub release response"
+    if [[ "$rows" == *$'\n'* ]]; then candidates+="${rows#*$'\n'}"$'\n'; fi
+    [[ -z "$VERSION" && "${rows%%$'\n'*}" == 100 ]] || break
   done
-  [[ -n "$VERSION" ]] || die "no stable Tunnel release found in ${REPO}"
-fi
-is_release_tag "$VERSION" || die "invalid Tunnel release version: $VERSION"
-RELEASE_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/tags/${VERSION}")"
-VERSION="$(printf '%s' "$RELEASE_JSON" | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
-is_release_tag "$VERSION" || die "invalid Tunnel release version: $VERSION"
-
-COMBINED_ASSET="openflare-tunnel_${VERSION}_linux_${ARCH}.tar.gz"
-SPECIFIC_ASSET="openflared_${VERSION}_linux_${ARCH}.tar.gz"
-DOWNLOAD_URL=""
-ASSET=""
-for candidate_asset in "$COMBINED_ASSET" "$SPECIFIC_ASSET"; do
-  DOWNLOAD_URL="$(printf '%s' "$RELEASE_JSON" | grep '"browser_download_url"' | grep "/${candidate_asset}\"" | sed -E 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | head -n1 || true)"
-  if [[ -n "$DOWNLOAD_URL" ]]; then
-    ASSET="$candidate_asset"
-    break
+  if [[ -z "$candidates" ]]; then
+    [[ -z "$VERSION" ]] || die "release asset not found for ${VERSION} (linux/${ARCH}; ${packages})"
+    die "no ${channel} release with a matching uploaded asset in ${REPO} (linux/${ARCH}; ${packages})"
   fi
-done
-[[ -n "$DOWNLOAD_URL" ]] || die "release asset not found: $COMBINED_ASSET or $SPECIFIC_ASSET"
+  # 穩定版以四段數字排序，舊前綴只作備援；canary 仍按發布時間排序。
+  best="$(printf '%s' "$candidates" | LC_ALL=C sort -t $'\t' -k1,1nr -k"$version_key" -k3,3r)"
+  IFS=$'\t' read -r _ _ VERSION ASSET DOWNLOAD_URL <<< "$best"
+  BARE_VERSION="${VERSION#"${legacy}-"}"
+  BARE_VERSION="${BARE_VERSION#v}"
+}
+resolve_release tunnel "openflare-tunnel openflared"
 
 TMP_DIR="$(mktemp -d "/tmp/openflared.XXXXXX")"
 STAGED_BIN=""
@@ -131,8 +160,7 @@ PACKAGE_DIR="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d -name "${ASSET%.t
 CHECKSUM_LINE="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+\*?openflared$" "$PACKAGE_DIR/SHA256SUMS" | head -n1 || true)"
 [[ -n "$CHECKSUM_LINE" ]] || die "SHA256SUMS missing entry for openflared"
 (cd "$PACKAGE_DIR" && printf '%s\n' "$CHECKSUM_LINE" | sha256sum -c -)
-VER_OUT="$("$PACKAGE_DIR/openflared" --version 2>/dev/null || true)"
-[[ "$VER_OUT" == *"openflared"* && "$VER_OUT" == *"${VERSION#tunnel-v}"* ]] ||
+VER_OUT="$("$PACKAGE_DIR/openflared" --version 2>/dev/null)" && [[ "$VER_OUT" == "openflared $BARE_VERSION" ]] ||
   die "unexpected openflared --version output: $VER_OUT"
 
 mkdir -p "$INSTALL_DIR" "$STATE_DIR"

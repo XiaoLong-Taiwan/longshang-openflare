@@ -38,14 +38,14 @@ For a pre-registered instance, pass `--token-type instance --token '<ACCESS_TOKE
 | `--public-addr` | Public IP or hostname announced by the node | None |
 | `--listen` | UDP and TCP listen address | `0.0.0.0:53` |
 | `--workers` | `SO_REUSEPORT` UDP worker thread count (`0` for auto-detect) | `0` |
-| `--version` | Specific `dns-v*` release tag (exclusive with `canary`) | Latest stable |
+| `--version TAG` | Version tag (e.g. `v4.2.2.1`); legacy `dns-v*` tags still work. Cannot be combined with `canary`. | Latest stable |
 | `--repo OWNER/NAME` | GitHub release repository | `XiaoLong-Taiwan/longshang-openflare` |
 | `--install-dir` / `--state-dir` / `--geoip-dir` | Binary, state, and GeoIP MMDB directories | `/opt/openflare-dns`, `/var/lib/openflare-dns`, `<state-dir>/geoip` |
 | `--skip-geoip` / `--no-service` | Skip GeoIP download or systemd unit creation | `false` |
 
 ### Enable remote console updates
 
-The installer registers `openflare-dns-update.path` and `openflare-dns-update.service`. If remote updates are disabled or the update unit still points to another release repository, register it using this repository's updater:
+If remote updates are disabled, the registered updater predates unified tags, or the unit still points to another repository, install `jq`, download the new updater, and register it with `--enable-remote`. This replaces the updater in the install directory and configures `openflare-dns-update.path` and `openflare-dns-update.service` without replacing the DNS binary:
 
 ```bash
 curl -fsSLo update-openflare-dns.sh https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-dns.sh && \

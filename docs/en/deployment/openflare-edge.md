@@ -12,6 +12,8 @@ OpenFlare Edge (`openflare-edge`) is OpenFlare's edge proxy and security gateway
 
 ## Linux host installation
 
+Install `jq` before running the installer.
+
 ### Installer commands
 
 Install with a dedicated node token (`--token-type node`) to start `openflare-edge.service`:
@@ -47,7 +49,7 @@ From a cloned repository or extracted archive, run `sudo bash scripts/install-op
 | `--token TOKEN` | Node or discovery token (alternative to `--token-file`) | None |
 | `--token-file PATH` | Read token from a local file | None |
 | `--token-type TYPE` | Token type: `node` or `discovery` | `discovery` |
-| `--version TAG` | Specific `edge-v*` release tag (e.g. `edge-v0.1.6`) | Latest stable |
+| `--version TAG` | Version tag (e.g. `v4.2.2.1`); legacy `edge-v*` tags still work | Latest stable |
 | `--repo OWNER/NAME` | GitHub release repository | `XiaoLong-Taiwan/longshang-openflare` |
 | `--http-listen ADDR` | HTTP listen address | `0.0.0.0:80` |
 | `--tls-listen ADDR` | HTTPS/TLS listen address (`none` disables TLS) | `0.0.0.0:443` |

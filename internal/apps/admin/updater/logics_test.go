@@ -290,16 +290,17 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 		t.Fatalf("error body leaked upstream response: %s", w.Body.String())
 	}
 
-	// Valid release metadata returns 200 and accurate UpdateAvailable comparison.
-	buildinfo.Version = "v1.0.0"
-	assetName := "openflare-server_v2.0.0_" + runtime.GOOS + "_" + runtime.GOARCH + "." + archiveExtension()
+	// 第四段以數值比較，回應及附件名稱保留原始 tag。
+	buildinfo.Version = "v2.0.0.9"
+	const tag = "v2.0.0.10"
+	assetName := "openflare-server_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + "." + archiveExtension()
 	payload, _ := json.Marshal([]githubRelease{{
-		TagName:   "v2.0.0",
-		Name:      "Release v2.0.0",
+		TagName:   tag,
+		Name:      "Release " + tag,
 		Published: time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC),
 		Assets: []releaseAsset{{
 			Name:               assetName,
-			BrowserDownloadURL: "https://github.com/" + forkRepo + "/releases/download/v2.0.0/" + assetName,
+			BrowserDownloadURL: "https://github.com/" + forkRepo + "/releases/download/" + tag + "/" + assetName,
 			Size:               128,
 			State:              "uploaded",
 		}},
@@ -326,7 +327,7 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &statusResp); err != nil {
 		t.Fatalf("decode update status: %v", err)
 	}
-	if !statusResp.Data.UpdateAvailable || statusResp.Data.LatestVersion != "v2.0.0" {
+	if !statusResp.Data.UpdateAvailable || statusResp.Data.LatestVersion != tag {
 		t.Fatalf("unexpected status data: %+v", statusResp.Data)
 	}
 	if statusResp.Data.AssetName != assetName || statusResp.Data.UpstreamRepository != forkRepo {

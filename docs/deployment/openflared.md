@@ -9,6 +9,8 @@
 
 ## Linux 主机部署
 
+執行安裝腳本前，請先安裝 `jq`。
+
 运行安装脚本部署静态二进制与 `openflared.service`：
 
 ```bash
@@ -21,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 - `--server-url URL`：使用非 `oftok1_` 令牌时指定控制端地址。
 - `--token-file PATH`：从文件读取令牌。
 - `--connector-id ID`：显式指定持久化连接器 ID（默认自动生成 UUID）。
-- `--version tunnel-vX.Y.Z` / `--install-dir` / `--state-dir` / `--no-service`：指定版本、目录或跳过 systemd 注册。
+- `--version v4.2.2.1`／`--install-dir`／`--state-dir`／`--no-service`：指定版本、目錄或略過 systemd 註冊。`--version` 仍支援舊 `tunnel-v*` 標籤。
 
 ## Docker 容器部署
 

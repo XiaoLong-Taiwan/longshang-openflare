@@ -496,16 +496,9 @@ func RequestRelayBinaryUpdate(ctx context.Context, id uint, input BinaryUpdateIn
 	if err != nil {
 		return nil, err
 	}
-	tag := strings.TrimSpace(input.Tag)
-	if tag == "" {
-		release, err := GetLatestTunnelRelease(ctx, channel)
-		if err != nil {
-			return nil, err
-		}
-		tag = release.TagName
-	}
-	if _, _, ok := parseTunnelReleaseVersion(tag); !ok {
-		return nil, errors.New(errRelayUpdateTagRequired)
+	tag, err := resolveTunnelUpdateTag(ctx, channel, strings.TrimSpace(input.Tag), relayReleaseRole)
+	if err != nil {
+		return nil, err
 	}
 	changes := map[string]any{
 		colTunnelUpdateRequested: true,

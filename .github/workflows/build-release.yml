@@ -1,14 +1,19 @@
 name: Build Release
+run-name: 發佈 ${{ inputs.version || github.ref_name }}
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version/tag (e.g. v1.0.0-beta); leave empty for canary prerelease"
-        required: false
+        description: "既有標籤，如 v4.2.2；手動補建不更新浮動標籤"
+        required: true
         type: string
+
+concurrency:
+  group: unified-release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 env:
   APP_NAME: openflare-server
@@ -29,103 +34,77 @@ env:
     config.example.yaml
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  prepare-message:
-    runs-on: ubuntu-latest
-    outputs:
-      commit_msg: ${{ steps.message.outputs.commit_msg }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Read release commit message
-        id: message
-        shell: bash
-        run: |
-          msg=$(git log -1 --pretty=%B)
-          echo "commit_msg<<EOF" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "$msg" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
-  create-release:
-    name: Create Release
-    needs: prepare-message
+  prepare:
+    name: Resolve release tag and source
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.metadata.outputs.version }}
-      version_without_v: ${{ steps.metadata.outputs.version_without_v }}
+      source_sha: ${{ steps.metadata.outputs.source_sha }}
+      tag_sha: ${{ steps.metadata.outputs.tag_sha }}
       build_date: ${{ steps.metadata.outputs.build_date }}
+      prerelease: ${{ steps.metadata.outputs.prerelease }}
+      release_notes: ${{ steps.metadata.outputs.release_notes }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          fetch-tags: true
+          persist-credentials: false
 
-      - name: Set release metadata
+      - name: Validate tag and pin the release commit
         id: metadata
         shell: bash
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
+          VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           set -euo pipefail
-
-          input_version="${INPUT_VERSION//[[:space:]]/}"
-          stable_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            version="$GITHUB_REF_NAME"
-          elif [[ -n "$input_version" ]]; then
-            version="$input_version"
-          else
-            version="$(git tag --points-at HEAD --list "v*-canary.${GITHUB_RUN_NUMBER}")"
-            if [[ -z "$version" ]]; then
-              stable="$(git tag --merged HEAD --sort=-version:refname --list 'v*' |
-                awk -v pattern="$stable_pattern" '$0 ~ pattern && !found++')"
-              if [[ "$stable" =~ $stable_pattern ]]; then
-                base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-              else
-                base="0.1.0"
-              fi
-              version="v${base}-canary.${GITHUB_RUN_NUMBER}"
-            fi
-          fi
-
-          if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "expected a Server version tag such as v1.0.0 or v1.0.0-beta" >&2
+          number='(0|[1-9][0-9]*)'
+          pattern="^v${number}(\\.${number}){2,3}(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+          if [[ ! "$VERSION" =~ $pattern || ${#VERSION} -gt 64 ]]; then
+            echo '版本標籤必須使用 vX.Y.Z 或 vX.Y.Z.N，可加預發行後綴。' >&2
             exit 1
           fi
-          prerelease=false
-          if [[ "$version" == *-* ]]; then
-            prerelease=true
+          if [[ "$VERSION" == *-* ]]; then
+            IFS=. read -ra identifiers <<< "${VERSION#*-}"
+            for identifier in "${identifiers[@]}"; do
+              if [[ "$identifier" =~ ^0[0-9]+$ ]]; then
+                echo '預發行的數字識別碼不可有前導零。' >&2
+                exit 1
+              fi
+            done
           fi
 
+          ref="refs/tags/$VERSION"
+          tag_sha=$(git rev-parse --verify "$ref")
+          source_sha=$(git rev-parse --verify "$ref^{commit}")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$source_sha" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]; then
+            echo '推送事件的提交與發版標籤不符。' >&2
+            exit 1
+          fi
+          build_date=$(date -u -d "@$(git show -s --format=%ct "$source_sha")" '+%Y-%m-%dT%H:%M:%SZ')
+          prerelease=false
+          [[ "$VERSION" != *-* ]] || prerelease=true
+          delimiter="notes-$(openssl rand -hex 16)"
           {
-            echo "version=$version"
-            echo "version_without_v=${version#v}"
-            echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-            echo "prerelease=$prerelease"
+            printf 'version=%s\ntag_sha=%s\nsource_sha=%s\nbuild_date=%s\nprerelease=%s\n' \
+              "$VERSION" "$tag_sha" "$source_sha" "$build_date" "$prerelease"
+            printf 'release_notes<<%s\n' "$delimiter"
+            git show -s --format=%b "$source_sha"
+            printf '%s\n' "$delimiter"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.metadata.outputs.version }}
-          name: ${{ steps.metadata.outputs.version }}
-          body: ${{ needs.prepare-message.outputs.commit_msg }}
-          prerelease: ${{ steps.metadata.outputs.prerelease }}
-          make_latest: ${{ steps.metadata.outputs.prerelease == 'false' }}
 
   build-frontend:
     name: Build Embedded Frontend
     runs-on: ubuntu-latest
-    needs: create-release
+    needs: prepare
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -146,8 +125,8 @@ jobs:
 
       - name: Build frontend
         env:
-          NEXT_PUBLIC_APP_VERSION: ${{ needs.create-release.outputs.version }}
-          NEXT_PUBLIC_APP_BUILD_DATE: ${{ needs.create-release.outputs.build_date }}
+          NEXT_PUBLIC_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          NEXT_PUBLIC_APP_BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
         run: ${{ env.FRONTEND_BUILD_COMMAND }}
         working-directory: ${{ env.FRONTEND_DIR }}
 
@@ -165,16 +144,19 @@ jobs:
           name: embedded-frontend
           path: ${{ env.EMBED_DIST_DIR }}
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
 
   fetch-netintel:
     name: Fetch NetIntel Databases
     runs-on: ubuntu-latest
-    needs: create-release
+    needs: prepare
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
           sparse-checkout: |
             scripts/fetch-netintel-dbs.sh
           sparse-checkout-cone-mode: false
@@ -191,15 +173,33 @@ jobs:
           name: netintel-dbs
           path: dist/netintel
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
+
+  build-components:
+    needs: prepare
+    uses: ./.github/workflows/build-release-component-archives.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+
+  build-images:
+    needs: prepare
+    uses: ./.github/workflows/build-release-images.yml
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+      build_date: ${{ needs.prepare.outputs.build_date }}
 
   build-binaries:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
-    needs:
-      - create-release
-      - build-frontend
-      - fetch-netintel
+    needs: [prepare, build-frontend, fetch-netintel]
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +222,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
 
       - name: Download embedded frontend
         uses: actions/download-artifact@v4
@@ -247,8 +250,8 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
-          VERSION: ${{ needs.create-release.outputs.version }}
-          BUILD_DATE: ${{ needs.create-release.outputs.build_date }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
         run: |
           set -euo pipefail
 
@@ -258,7 +261,8 @@ jobs:
             binary_name="${binary_name}.exe"
           fi
 
-          ldflags="$GO_LDFLAGS -X github.com/Rain-kl/Wavelet/internal/platform/buildinfo.Version=$VERSION -X github.com/Rain-kl/Wavelet/internal/platform/buildinfo.BuildTime=$BUILD_DATE"
+          module=$(go list -m)
+          ldflags="$GO_LDFLAGS -X $module/internal/platform/buildinfo.Version=$VERSION -X $module/internal/platform/buildinfo.BuildTime=$BUILD_DATE"
           build_args=(
             -trimpath
             -ldflags "$ldflags"
@@ -281,7 +285,7 @@ jobs:
         id: package
         shell: bash
         env:
-          VERSION: ${{ needs.create-release.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           ARCHIVE_FORMAT: ${{ matrix.archive }}
@@ -334,10 +338,202 @@ jobs:
           fi
           echo "cli_artifact=$cli_artifact" >> "$GITHUB_OUTPUT"
 
-      - name: Upload release artifact
+      - name: Upload packaged archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            ${{ steps.package.outputs.artifact }}
+            ${{ steps.package.outputs.cli_artifact }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Publish verified archives and images
+    runs-on: ubuntu-latest
+    needs: [prepare, build-binaries, build-components, build-images]
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: unified-release-publication
+      # GitHub supports this queue. Older actionlint releases do not recognize the key.
+      queue: max
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+      TAG_SHA: ${{ needs.prepare.outputs.tag_sha }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-archives
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-digests-*
+          path: image-digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+        with:
+          version: v0.39.1
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish all release outputs
+        id: publish
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.create-release.outputs.version }}
-          ARTIFACT: ${{ steps.package.outputs.artifact }}
-          CLI_ARTIFACT: ${{ steps.package.outputs.cli_artifact }}
-        run: gh release upload "$RELEASE_TAG" "$ARTIFACT" "$CLI_ARTIFACT" --clobber
+          RELEASE_NOTES: ${{ needs.prepare.outputs.release_notes }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+
+          archives=()
+          for platform in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64; do
+            extension=tar.gz
+            [[ "$platform" != windows_* ]] || extension=zip
+            for component in openflare-server openflare_cli; do
+              archives+=("release-archives/${component}_${VERSION}_${platform}.${extension}")
+            done
+          done
+          for component in edge dns tunnel; do
+            for arch in amd64 arm64; do
+              archives+=("release-archives/openflare-${component}_${VERSION}_linux_${arch}.tar.gz")
+            done
+          done
+          for archive in "${archives[@]}"; do
+            if [[ ! -s "$archive" || -L "$archive" ]]; then
+              echo "缺少發佈附件：$archive" >&2
+              exit 1
+            fi
+          done
+
+          repo_api="repos/$GITHUB_REPOSITORY"
+          [[ $(gh api "$repo_api/git/ref/tags/$VERSION" --jq .object.sha) == "$TAG_SHA" ]] || {
+            echo '發佈標籤在建置期間發生變更。' >&2
+            exit 1
+          }
+          releases=$(gh api --paginate "$repo_api/releases?per_page=100" | jq -cs 'add // []')
+          release=$(jq -ce --arg version "$VERSION" '
+            [.[] | select(.tag_name == $version)] |
+            if length == 0 then {} elif length == 1 then .[0] else error("multiple releases for tag") end
+          ' <<< "$releases")
+          if [[ $(jq -r '.id // empty' <<< "$release") == '' ]]; then
+            release=$(gh api --method POST "$repo_api/releases" \
+              -f tag_name="$VERSION" -f target_commitish="$SOURCE_SHA" -f name="$VERSION" \
+              -f body="$RELEASE_NOTES" -F draft=true -F prerelease="$PRERELEASE" -f make_latest=false)
+          fi
+          release_id=$(jq -er '.id' <<< "$release")
+          draft=$(jq -r '.draft' <<< "$release")
+          [[ $(jq -r '.prerelease' <<< "$release") == "$PRERELEASE" ]]
+          missing=()
+          for archive in "${archives[@]}"; do
+            status=$(jq -er --arg name "${archive##*/}" '
+              [.assets[] | select(.name == $name)] |
+              if length == 0 then "missing"
+              elif length == 1 and .[0].state == "uploaded" and .[0].size > 0 then "uploaded"
+              else error("incomplete or duplicate asset: " + $name) end
+            ' <<< "$release")
+            if [[ "$status" == missing ]]; then
+              missing+=("$archive")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+          fi
+          release=$(gh api "$repo_api/releases/$release_id")
+          for archive in "${archives[@]}"; do
+            jq -e --arg name "${archive##*/}" '
+              any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)
+            ' <<< "$release" > /dev/null
+          done
+
+          bash .github/scripts/release-images.sh publish "$GITHUB_REPOSITORY_OWNER" "$VERSION" "$SOURCE_SHA" image-digests
+
+          alias=''
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$PRERELEASE" == false ]]; then
+              newest=$({
+                printf '%s\n' "$VERSION"
+                jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name |
+                  select(test("^v[0-9]+(\\.[0-9]+){2,3}$"))' <<< "$releases"
+              } | sort -V | tail -n 1)
+              [[ "$newest" != "$VERSION" ]] || alias=latest
+            elif [[ "$VERSION" == *-canary* ]]; then
+              alias=canary
+            else
+              alias=beta
+            fi
+          fi
+          if [[ -n "$alias" ]]; then
+            bash .github/scripts/release-images.sh promote "$GITHUB_REPOSITORY_OWNER" "$VERSION" "$alias"
+          fi
+          if [[ "$draft" == true || "$alias" == latest ]]; then
+            latest=false
+            [[ "$alias" != latest ]] || latest=true
+            gh api --method PATCH "$repo_api/releases/$release_id" \
+              -F draft=false -f make_latest="$latest" --jq .html_url
+          fi
+          printf 'alias=%s\n' "$alias" >> "$GITHUB_OUTPUT"
+
+      - name: Check optional Docker Hub settings
+        if: github.event_name == 'push'
+        id: dockerhub
+        shell: bash
+        env:
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -n "$DOCKERHUB_NAMESPACE" && -n "$DOCKERHUB_USERNAME" && -n "$DOCKERHUB_TOKEN" ]]; then
+            namespace=${DOCKERHUB_NAMESPACE,,}
+            [[ "$namespace" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/login-action@v3
+        if: steps.dockerhub.outputs.enabled == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish optional Server image to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        shell: bash
+        env:
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          ALIAS: ${{ steps.publish.outputs.alias }}
+        run: |
+          set -euo pipefail
+          image="docker.io/${DOCKERHUB_NAMESPACE,,}/longshang-openflare"
+          tags=(--tag "$image:$VERSION")
+          [[ -z "$ALIAS" ]] || tags+=(--tag "$image:$ALIAS")
+          docker buildx imagetools create "${tags[@]}" \
+            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/longshang-openflare:$VERSION"
+
+      - name: Notify deployment webhook
+        if: github.event_name == 'push' && steps.publish.outputs.alias != ''
+        shell: bash
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: |
+          if [[ -n "$WEBHOOK_URL" ]]; then
+            curl -fsSL --max-time 30 "$WEBHOOK_URL" >/dev/null
+          fi

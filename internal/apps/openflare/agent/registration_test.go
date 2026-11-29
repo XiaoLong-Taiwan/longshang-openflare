@@ -213,6 +213,30 @@ func TestEdgeHeartbeatDeliversAndAcknowledgesUpdates(t *testing.T) {
 			t.Fatalf("version %s, ready %t: unexpected settings %+v", step.version, step.ready, settings)
 		}
 	}
+	if err := repository.UpdateOpenFlareNodeColumns(ctx, record, map[string]any{
+		"update_requested": true, "update_tag": "v0.2.0.10",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		version string
+		ready   bool
+		tag     string
+	}{
+		{"0.2.0.9", true, "v0.2.0.10"},
+		{"0.2.0.10", false, "v0.2.0.10"},
+		{"0.2.0.10", true, ""},
+	} {
+		payload.Version = step.version
+		payload.EdgeUpdateReady = step.ready
+		result, err := HeartbeatNode(ctx, &stale, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if settings := result.AgentSettings.EdgeUpdate; settings == nil || settings.Tag != step.tag {
+			t.Fatalf("version %s, ready %t: unexpected settings %+v", step.version, step.ready, settings)
+		}
+	}
 	stored, err := repository.GetOpenFlareNodeByID(ctx, record.ID)
 	if err != nil {
 		t.Fatal(err)
