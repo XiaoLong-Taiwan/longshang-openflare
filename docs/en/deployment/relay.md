@@ -31,7 +31,7 @@ Common installer options (full flags and environment variables are in [Configura
 
 ## Docker container deployment
 
-Use `ghcr.io/xiaolong-taiwan/openflare-relay` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
+Use `ghcr.io/xiaolong-taiwan/longshang-openflare-relay` (non-root UID/GID `10001`) if the required tag has been published. See the [deployment overview](./index.md) for private image access.
 
 ```bash
 docker run -d --name openflare-relay --restart unless-stopped \
@@ -40,7 +40,7 @@ docker run -d --name openflare-relay --restart unless-stopped \
   -p 8443:8443 \
   -e OPENFLARE_RELAY_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflare-relay-data:/var/lib/openflare-relay \
-  ghcr.io/xiaolong-taiwan/openflare-relay:latest
+  ghcr.io/xiaolong-taiwan/longshang-openflare-relay:latest
 ```
 
 Publish additional `-p` mappings (or use `--network host`) when exposing L4 TCP/UDP services.

@@ -20,6 +20,12 @@ sidebar: false
 
 ## [Unreleased]
 
+## [v4.2.2] - 2026-11-29
+
+### 修復
+
+- Relay 與 OpenFlared 的容器映像改用 `longshang-openflare-relay` 與 `longshang-openflared`，避免與帳號下已有的套件名稱衝突。控制台的部署命令已同步更新。
+
 ## [v4.2.1] - 2026-11-29
 
 - 默认更新仓库切换为 `XiaoLong-Taiwan/longshang-openflare`，部署示例改用 `ghcr.io/xiaolong-taiwan`。已有 SmartDNS systemd 节点可按[升级指南](../deployment/upgrade.md)切换已注册的更新仓库。

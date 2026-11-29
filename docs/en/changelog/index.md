@@ -4,6 +4,10 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+## [v4.2.2] - 2026-11-29
+
+- Renamed the Relay and OpenFlared container images to `longshang-openflare-relay` and `longshang-openflared` to avoid existing package names in the account. Deployment commands in the console now use those images.
+
 ## [v4.2.1] - 2026-11-29
 
 - The default update repository is now `XiaoLong-Taiwan/longshang-openflare`, and deployment examples use `ghcr.io/xiaolong-taiwan`. Existing SmartDNS systemd installations can switch their registered update repository by following [Upgrades & maintenance](../deployment/upgrade.md).

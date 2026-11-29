@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 
 ## Docker 容器部署
 
-所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/openflare-relay`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
+所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/longshang-openflare-relay`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
 
 ```bash
 docker run -d --name openflare-relay --restart unless-stopped \
@@ -40,7 +40,7 @@ docker run -d --name openflare-relay --restart unless-stopped \
   -p 8443:8443 \
   -e OPENFLARE_RELAY_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
   -v openflare-relay-data:/var/lib/openflare-relay \
-  ghcr.io/xiaolong-taiwan/openflare-relay:latest
+  ghcr.io/xiaolong-taiwan/longshang-openflare-relay:latest
 ```
 
 承担 L4 TCP/UDP 转发时，补充对应 `-p` 端口映射或使用 `--network host`。

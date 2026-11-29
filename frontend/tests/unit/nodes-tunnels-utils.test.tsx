@@ -62,7 +62,7 @@ describe('F16 nodes and tunnels status badges & utilities', () => {
     (component, buildInstall, buildDocker) => {
       const server = 'https://panel.example.com';
       const token = 'oftok1_abc';
-      const image = `ghcr.io/xiaolong-taiwan/${component}:latest`;
+      const image = `ghcr.io/xiaolong-taiwan/longshang-${component}:latest`;
 
       expect(buildInstall(server, token)).toContain(
         `https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-${component}.sh`,
