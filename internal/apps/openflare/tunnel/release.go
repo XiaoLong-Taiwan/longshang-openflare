@@ -6,7 +6,6 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,7 +142,7 @@ func normalizeUpdateChannel(channel string) (string, error) {
 	case channelPreview:
 		return channelPreview, nil
 	default:
-		return "", errors.New(errInvalidUpdateChannel)
+		return "", newValidationError(errInvalidUpdateChannel)
 	}
 }
 
@@ -161,7 +160,7 @@ func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (str
 	}
 	version, ok := githubrelease.ParseComponentTag(tag, tunnelReleasePrefix)
 	if !ok {
-		return "", errors.New(errRelayUpdateTagRequired)
+		return "", newValidationError(errRelayUpdateTagRequired)
 	}
 	if strings.HasPrefix(tag, tunnelReleasePrefix) {
 		return tag, nil
@@ -173,7 +172,7 @@ func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (str
 	}
 	if entry.TagName != tag || entry.Draft || !entry.hasTunnelAsset(role) ||
 		(channel == channelStable && (entry.Prerelease || version.IsPrerelease())) {
-		return "", errors.New(errRelayReleaseNotFound)
+		return "", newValidationError(errRelayReleaseNotFound)
 	}
 	return tag, nil
 }
@@ -239,7 +238,7 @@ func getLatestTunnelRelease(ctx context.Context, repo, channel, role string) (*T
 		}
 	}
 	if best == nil {
-		return nil, errors.New(errRelayReleaseNotFound)
+		return nil, newValidationError(errRelayReleaseNotFound)
 	}
 	return &TunnelReleaseInfo{
 		Channel:     channel,
