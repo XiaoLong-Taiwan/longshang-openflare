@@ -80,6 +80,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .dockerignore
+            LICENSE
+            NOTICE
             docker/Dockerfile.dns
             docker/entrypoints/dns-entrypoint.sh
             dns

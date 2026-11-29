@@ -36,6 +36,7 @@ RUN apk add --no-cache ca-certificates tzdata postgresql-client && \
 WORKDIR /app
 
 COPY --from=builder /out/openflare-server ./openflare-server
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 
 ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
 LABEL org.opencontainers.image.source="$SOURCE_URL" \

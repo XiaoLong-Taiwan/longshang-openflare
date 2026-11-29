@@ -46,6 +46,7 @@ ENV NODE_ENV=production
 WORKDIR /app
 
 COPY --from=builder /app ./
+COPY LICENSE NOTICE /usr/share/licenses/openflare/
 
 ARG SOURCE_URL=https://github.com/XiaoLong-Taiwan/longshang-openflare
 LABEL org.opencontainers.image.source="$SOURCE_URL" \

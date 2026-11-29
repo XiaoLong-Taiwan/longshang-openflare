@@ -55,6 +55,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             LICENSE
+            NOTICE
             scripts/install-openflare-dns.sh
             scripts/update-openflare-dns.sh
             scripts/uninstall-openflare-dns.sh
@@ -83,7 +84,7 @@ jobs:
             staging="dist/$name"
             mkdir -p "$staging/scripts"
             install -m 0755 "artifacts/dns-binary-${arch}/openflare-dns" "$staging/openflare-dns"
-            cp dns-source/LICENSE "$staging/"
+            cp dns-source/{LICENSE,NOTICE} "$staging/"
             cp dns-source/scripts/{install,update,uninstall}-openflare-dns.sh \
               dns-source/scripts/fetch-netintel-dbs.sh "$staging/scripts/"
             printf '%s\n' "$VERSION" > "$staging/VERSION"
