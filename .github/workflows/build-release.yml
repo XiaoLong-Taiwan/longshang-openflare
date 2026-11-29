@@ -10,6 +10,10 @@ on:
         description: "既有標籤，如 v4.2.2；手動補建不更新浮動標籤"
         required: true
         type: string
+      promote_latest:
+        description: "重試正式版發佈時，允許更新 latest（只在此版本為最新穩定版時）"
+        type: boolean
+        default: false
 
 concurrency:
   group: unified-release-${{ inputs.version || github.ref_name }}
@@ -58,6 +62,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           number='(0|[1-9][0-9]*)'
@@ -77,8 +82,16 @@ jobs:
           fi
 
           ref="refs/tags/$VERSION"
-          tag_sha=$(git rev-parse --verify "$ref")
-          source_sha=$(git rev-parse --verify "$ref^{commit}")
+          # A tag-triggered checkout can use the peeled commit for its local ref.
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --jq .object.sha)
+          if ! git cat-file -e "$tag_sha^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$ref"
+          fi
+          source_sha=$(git rev-parse --verify "$tag_sha^{commit}")
+          [[ "$source_sha" == "$(git rev-parse --verify "$ref^{commit}")" ]] || {
+            echo '遠端標籤與本機簽出的提交不符。' >&2
+            exit 1
+          }
           if [[ "$GITHUB_EVENT_NAME" == push && "$source_sha" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]; then
             echo '推送事件的提交與發版標籤不符。' >&2
             exit 1
@@ -401,6 +414,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: ${{ needs.prepare.outputs.release_notes }}
+          PROMOTE_LATEST: ${{ inputs.promote_latest }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -468,7 +482,7 @@ jobs:
           bash .github/scripts/release-images.sh publish "$GITHUB_REPOSITORY_OWNER" "$VERSION" "$SOURCE_SHA" image-digests
 
           alias=''
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push || ( "$PROMOTE_LATEST" == true && "$PRERELEASE" == false ) ]]; then
             if [[ "$PRERELEASE" == false ]]; then
               newest=$({
                 printf '%s\n' "$VERSION"
