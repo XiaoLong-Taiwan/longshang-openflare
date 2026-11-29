@@ -19,7 +19,11 @@ func WithOriginTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
 
 // HasProxyRoutesTable 判断代理规则表是否已迁移。
 func HasProxyRoutesTable(ctx context.Context) bool {
-	return db.DB(ctx).Migrator().HasTable(&model.OriginProxyRoute{})
+	conn := db.DB(ctx)
+	if conn == nil {
+		return false
+	}
+	return conn.Migrator().HasTable(&model.OriginProxyRoute{})
 }
 
 // ListOrigins 列出全部源站。
@@ -97,6 +101,9 @@ func ListProxyRoutesByOriginID(ctx context.Context, originID uint) ([]model.Orig
 
 // ListProxyRoutesByOriginIDAscTx lists origin-linked proxy routes ordered by id asc within a transaction.
 func ListProxyRoutesByOriginIDAscTx(tx *gorm.DB, originID uint) ([]model.OriginProxyRoute, error) {
+	if !tx.Migrator().HasTable(&model.OriginProxyRoute{}) {
+		return nil, nil
+	}
 	var routes []model.OriginProxyRoute
 	if err := tx.Where("origin_id = ?", originID).Order("id asc").Find(&routes).Error; err != nil {
 		return nil, err

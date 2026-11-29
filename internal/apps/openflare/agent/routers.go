@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -16,8 +17,43 @@ import (
 	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
 	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
 	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/Wavelet/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
+
+func abortAgentError(c *gin.Context, err error) bool {
+	return abortAgentErrorWithContext(c.Request.Context(), c, err)
+}
+
+func abortAgentErrorWithContext(ctx context.Context, c *gin.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *agentError
+	if errors.As(err, &ae) {
+		if ae.status == http.StatusForbidden && ae.msg == errNodeQuarantined {
+			c.Header(agentQuarantinedHeader, agentQuarantinedHeaderTrue)
+		}
+		switch ae.status {
+		case http.StatusBadRequest:
+			response.AbortBadRequest(c, ae.msg)
+		case http.StatusUnauthorized:
+			response.AbortUnauthorized(c, ae.msg)
+		case http.StatusForbidden:
+			response.AbortForbidden(c, ae.msg)
+		case http.StatusNotFound:
+			response.AbortNotFound(c, ae.msg)
+		case http.StatusConflict:
+			response.AbortConflict(c, ae.msg)
+		default:
+			response.AbortInternal(c, errAgentOperationFailed)
+		}
+		return true
+	}
+	logger.ErrorF(ctx, "[Agent] API failed: %v", err)
+	response.AbortInternal(c, errAgentOperationFailed)
+	return true
+}
 
 // RegisterHandler registers or discovers an agent node.
 // @Summary 注册或发现 Agent 节点
@@ -31,6 +67,7 @@ import (
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 403 {object} response.Any "节点已隔离"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/nodes/register [post]
 func RegisterHandler(c *gin.Context) {
 	var request protocol.RegisterNodeRequest
@@ -49,12 +86,7 @@ func RegisterHandler(c *gin.Context) {
 	} else {
 		result, err = RegisterWithDiscovery(c.Request.Context(), payload, request.RegistrationKey)
 	}
-	if err != nil && err.Error() == errNodeQuarantined {
-		c.Header(agentQuarantinedHeader, agentQuarantinedHeaderTrue)
-		response.AbortForbidden(c, errNodeQuarantined)
-		return
-	}
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(result))
@@ -72,6 +104,7 @@ func RegisterHandler(c *gin.Context) {
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 403 {object} response.Any "节点已隔离"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/nodes/heartbeat [post]
 func HeartbeatHandler(c *gin.Context) {
 	var payload protocol.NodePayload
@@ -87,12 +120,7 @@ func HeartbeatHandler(c *gin.Context) {
 	}
 
 	heartbeat, err := HeartbeatNode(c.Request.Context(), authNode, payload)
-	if err != nil && err.Error() == errNodeQuarantined {
-		c.Header(agentQuarantinedHeader, agentQuarantinedHeaderTrue)
-		response.AbortForbidden(c, errNodeQuarantined)
-		return
-	}
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(heartbeat))
@@ -109,6 +137,7 @@ func HeartbeatHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=model.OpenFlareApplyLog} "日志记录"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/apply-logs [post]
 func ReportApplyLogHandler(c *gin.Context) {
 	var payload protocol.ApplyLogPayload
@@ -120,7 +149,7 @@ func ReportApplyLogHandler(c *gin.Context) {
 		payload.Engine = authNode.Engine
 	}
 	log, err := ReportApplyLog(c.Request.Context(), payload)
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(log))
@@ -137,6 +166,7 @@ func ReportApplyLogHandler(c *gin.Context) {
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 403 {object} response.Any "资源不在节点发布范围内"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/pages/projects/{project_id}/latest/hash [get]
 func GetPagesProjectLatestHashHandler(c *gin.Context) {
 	projectID, ok := pagesUintParam(c, "project_id")
@@ -149,7 +179,7 @@ func GetPagesProjectLatestHashHandler(c *gin.Context) {
 		return
 	}
 	metadata, err := pages.GetProjectLatestPackageMetadata(ctx, projectID)
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(protocol.PagesProjectLatestHashResponse{
@@ -169,10 +199,17 @@ func GetPagesProjectLatestHashHandler(c *gin.Context) {
 // @Produce application/octet-stream
 // @Security AgentTokenAuth
 // @Param project_id path int true "Pages 项目 ID"
+// @Param If-Match header string false "部署包 SHA-256 强 ETag，读取区间时必填"
+// @Param Range header string false "单个明确的字节区间，例如 bytes=0-65535，最大 8 MiB"
 // @Success 200 {file} binary "部署包文件"
+// @Success 206 {file} binary "指定区间的原始包字节"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 403 {object} response.Any "资源不在节点发布范围内"
+// @Failure 412 {object} response.Any "部署包版本校验失败"
+// @Failure 416 {object} response.Any "字节区间不符合约束"
+// @Failure 500 {object} response.Any "内部错误"
+// @Failure 501 {object} response.Any "存储后端不支持区间读取"
 // @Router /api/v1/agent/pages/projects/{project_id}/latest/package [get]
 func DownloadPagesProjectLatestPackageHandler(c *gin.Context) {
 	projectID, ok := pagesUintParam(c, "project_id")
@@ -184,8 +221,13 @@ func DownloadPagesProjectLatestPackageHandler(c *gin.Context) {
 	if !allowPagesProject(ctx, c, projectID) {
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
+	if guard, span := c.GetHeader("If-Match"), c.GetHeader("Range"); guard != "" || span != "" {
+		downloadPinnedPagesPackage(ctx, c, projectID, guard, span)
+		return
+	}
 	packageObj, err := pages.OpenProjectLatestPackage(ctx, projectID)
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentError(c, err) {
 		return
 	}
 	defer func() { _ = packageObj.Body.Close() }()
@@ -196,13 +238,42 @@ func DownloadPagesProjectLatestPackageHandler(c *gin.Context) {
 	c.DataFromReader(http.StatusOK, packageObj.ContentLength, packageObj.ContentType, packageObj.Body, nil)
 }
 
+func downloadPinnedPagesPackage(ctx context.Context, c *gin.Context, projectID uint, validator, span string) {
+	pkg, err := pages.OpenPinnedProjectPackage(ctx, projectID, validator, span)
+	switch {
+	case errors.Is(err, pages.ErrPackageVersionMismatch):
+		response.AbortWithError(c, http.StatusPreconditionFailed, errPagesPackageVersionMismatch)
+		return
+	case errors.Is(err, pages.ErrPackageRangeInvalid):
+		c.Header("Content-Range", pkg.ContentRange)
+		response.AbortWithError(c, http.StatusRequestedRangeNotSatisfiable, errPagesPackageRangeInvalid)
+		return
+	case errors.Is(err, pages.ErrPackageRangeUnsupported):
+		response.AbortWithError(c, http.StatusNotImplemented, errPagesPackageRangeUnsupported)
+		return
+	}
+	if abortAgentErrorWithContext(ctx, c, err) {
+		return
+	}
+	defer func() { _ = pkg.Body.Close() }()
+	status := http.StatusOK
+	c.Header("ETag", pkg.ETag)
+	c.Header("Content-Disposition", "attachment; filename="+pkg.FileName)
+	if pkg.ContentRange != "" {
+		c.Header("Content-Range", pkg.ContentRange)
+		c.Header("Accept-Ranges", "bytes")
+		status = http.StatusPartialContent
+	}
+	c.DataFromReader(status, pkg.ContentLength, pkg.ContentType, pkg.Body, nil)
+}
+
 func allowPagesProject(ctx context.Context, c *gin.Context, projectID uint) bool {
 	node, ok := NodeFromContext(c)
 	if !ok || node.Engine != enginePingora {
 		return true
 	}
 	allowed, err := pingoraPagesProjectAllowed(ctx, projectID)
-	if httpx.AbortBadRequestOnError(c, err) {
+	if abortAgentErrorWithContext(ctx, c, err) {
 		return false
 	}
 	if !allowed {
@@ -227,6 +298,7 @@ func pagesUintParam(c *gin.Context, name string) (uint, bool) {
 // @Success 200 {object} response.Any "上报成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/ping/result [post]
 func ReportPingResultHandler(c *gin.Context) {
 	authNode, ok := NodeFromContext(c)
@@ -238,7 +310,13 @@ func ReportPingResultHandler(c *gin.Context) {
 	if !httpx.BindJSON(c, &payload) {
 		return
 	}
-	if err := ping.RecordResultWithError(c.Request.Context(), authNode.NodeID, payload); httpx.AbortBadRequestOnError(c, err) {
+	if err := ping.RecordResultWithError(c.Request.Context(), authNode.NodeID, payload); err != nil {
+		if ping.IsValidationError(err) {
+			response.AbortBadRequest(c, err.Error())
+			return
+		}
+		logger.ErrorF(c.Request.Context(), "[Agent] record ping result for node %s failed: %v", authNode.NodeID, err)
+		response.AbortInternal(c, "failed to record ping result")
 		return
 	}
 	c.JSON(http.StatusOK, response.OKNil())
@@ -255,6 +333,7 @@ func ReportPingResultHandler(c *gin.Context) {
 // @Success 200 {object} response.Any "上报成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/net-probe/result [post]
 func ReportNetProbeResultHandler(c *gin.Context) {
 	authNode, ok := NodeFromContext(c)
@@ -286,6 +365,7 @@ func ReportNetProbeResultHandler(c *gin.Context) {
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 404 {object} response.Any "任务不存在"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/exec/result [post]
 func ReportExecResultHandler(c *gin.Context) {
 	authNode, ok := NodeFromContext(c)
@@ -309,6 +389,7 @@ func ReportExecResultHandler(c *gin.Context) {
 // @Tags openflare-agent
 // @Security AgentTokenAuth
 // @Failure 401 {object} response.Any "Token 无效"
+// @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/ws [get]
 func WebSocketHandler(c *gin.Context) {
 	authNode, ok := NodeFromContext(c)
