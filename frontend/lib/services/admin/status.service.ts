@@ -16,6 +16,7 @@ export class AdminStatusService extends BaseService {
     return this.get<AppUpdateStatus>('/update');
   }
 
+  // A successful response acknowledges the request. Read /update for the outcome.
   static async applyUpdate(): Promise<void> {
     return this.post<void>('/update/apply');
   }

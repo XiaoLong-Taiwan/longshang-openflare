@@ -23,6 +23,7 @@ app:
   app_name: "FromYAML"
   addr: "127.0.0.1:4000"
   session_age: 3600
+  auto_update: false
 database:
   enabled: true
   host: "db.internal"
@@ -35,10 +36,11 @@ database:
 	cfg, err := Load(LoadOptions{
 		ConfigPath: yamlPath,
 		LookupEnv: mapLookup(map[string]string{
-			"APP_ADDR":    "0.0.0.0:8080",
-			"DB_PORT":     "15432",
-			"REDIS_ADDR":  "redis.internal:6379",
-			"APP_NODE_ID": "42",
+			"APP_ADDR":        "0.0.0.0:8080",
+			"DB_PORT":         "15432",
+			"REDIS_ADDR":      "redis.internal:6379",
+			"APP_NODE_ID":     "42",
+			"APP_AUTO_UPDATE": "true",
 		}),
 		TestMode: false,
 	})
@@ -54,6 +56,9 @@ database:
 	}
 	if cfg.App.NodeID != 42 {
 		t.Fatalf("NodeID = %d, want 42", cfg.App.NodeID)
+	}
+	if !cfg.App.AutoUpdate {
+		t.Fatal("APP_AUTO_UPDATE must override YAML")
 	}
 	if !cfg.Database.Enabled || cfg.Database.Port != 15432 {
 		t.Fatalf("Database = %+v, want enabled=true port=15432", cfg.Database)

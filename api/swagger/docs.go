@@ -3732,7 +3732,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "下载当前平台对应的 GitHub Actions Release 资产，替换当前二进制并重启进程",
+                "description": "确认有兼容版本后受理升级，后台下载、替换并重启；通过更新状态查询进度与错误",
                 "produces": [
                     "application/json"
                 ],
@@ -3742,7 +3742,7 @@ const docTemplate = `{
                 "summary": "下载并应用应用更新",
                 "responses": {
                     "200": {
-                        "description": "升级已准备并即将重启",
+                        "description": "升级已受理",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_Wavelet_internal_shared_response.Any"
                         }
@@ -29248,6 +29248,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "update_available": {
+                    "type": "boolean"
+                },
+                "upgrade_error": {
+                    "type": "string"
+                },
+                "upgrade_in_progress": {
                     "type": "boolean"
                 },
                 "upstream_repository": {

@@ -7,6 +7,7 @@ package updater
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,20 +31,27 @@ func replaceAndRestart(ctx context.Context, executable, stagedBinary string) err
 	}
 
 	if err := os.Rename(stagedBinary, executable); err != nil {
-		_ = os.Rename(backup, executable)
-		return fmt.Errorf("failed to replace current executable: %w", err)
+		return rollbackExecutable(executable, backup, fmt.Errorf("failed to replace current executable: %w", err))
 	}
 
 	if err := os.Chmod(executable, installedBinaryMode); err != nil { //nolint:gosec // the installed application binary must be executable.
-		_ = os.Remove(executable)
-		_ = os.Rename(backup, executable)
-		return fmt.Errorf("failed to set executable permissions: %w", err)
+		return rollbackExecutable(executable, backup, fmt.Errorf("failed to set executable permissions: %w", err))
 	}
 
 	stagingDir := filepath.Dir(stagedBinary)
 	// Cleanup is best effort; a leftover staging directory must not block restart.
 	_ = os.RemoveAll(stagingDir)
 
-	logger.InfoF(ctx, "[Updater] Executing syscall.Exec to restart service: %s %v", executable, os.Args)
-	return syscall.Exec(executable, os.Args, os.Environ()) //nolint:gosec // executable is resolved from os.Executable and never supplied by a request.
+	logger.InfoF(ctx, "[Updater] Executing syscall.Exec to restart service: %s", executable)
+	if err := syscall.Exec(executable, os.Args, os.Environ()); err != nil { //nolint:gosec // executable is resolved from os.Executable and never supplied by a request.
+		return rollbackExecutable(executable, backup, fmt.Errorf("execute updated binary: %w", err))
+	}
+	return nil
+}
+
+func rollbackExecutable(executable, backup string, cause error) error {
+	if err := os.Rename(backup, executable); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore original executable: %w", err))
+	}
+	return cause
 }

@@ -460,7 +460,15 @@
       "saveConfig": "保存配置"
     },
     "info": {
-      "upgradeVerified": "升级包已校验完成，服务正在重启",
+      "upgradeAccepted": "已接受升级请求，正在等待目标版本启动。",
+      "upgradeInProgress": "正在升级，服务可能暂时不可用。",
+      "upgradeReconnecting": "正在等待服务重新连接，以确认运行版本。",
+      "upgradeCompleted": "升级完成，服务正在运行 {version}。",
+      "upgradeUnconfirmed": "暂未确认服务已运行 {version}，系统将继续检查版本。",
+      "upgradeBackgroundError": "升级失败：{reason}",
+      "upgradePrepareFailed": "无法准备应用更新。",
+      "upgradeRestartFailed": "无法替换应用程序并重启服务。",
+      "upgradeUnavailable": "当前无法自动升级。",
       "applyUpgradeFailed": "应用升级失败",
       "appUpdate": "应用更新",
       "appUpdateDesc": "检查上游 GitHub Actions Release 并升级当前服务",

@@ -12,6 +12,7 @@ app:
   addr: ":3000"
   node_id: 1                  # Snowflake node ID (0-1023). Must be unique per instance.
   graceful_shutdown_timeout: 30
+  auto_update: false             # APP_AUTO_UPDATE; native installs only, checks stable releases every 5 min
   session_cookie_name: "openflare_session_id"  # Change to something unique before deploy
   session_secret: "<uniq-random-string>"         # Cannot be changed after first start
   session_domain: ""                             # e.g. ".yourdomain.com"

@@ -1,24 +1,32 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { InfoTab } from '@/app/(main)/admin/settings/components/info-tab';
 import { OtherTab } from '@/app/(main)/admin/settings/components/other-tab';
 import { TemplatesManager } from '@/app/(main)/admin/settings/components/templates';
 import {
   ManageDetailPanel,
   ManagePage,
 } from '@/app/(main)/admin/system/components/manage-panel';
-import type { SystemConfig } from '@/lib/services/admin';
+import type { AppUpdateStatus, SystemConfig } from '@/lib/services/admin';
+import adminMessages from '@/messages/fragments/admin.en.json';
 
+const mockGetUpdateStatus = vi.fn<() => Promise<AppUpdateStatus>>();
+const mockApplyUpdate = vi.fn<() => Promise<void>>();
 const mockListTemplates = vi.fn();
 const mockDeleteTemplate = vi.fn();
 const mockUpdateSystemConfig = vi.fn();
 
 vi.mock('@/lib/services', () => ({
   default: {
+    adminStatus: {
+      getUpdateStatus: () => mockGetUpdateStatus(),
+      applyUpdate: () => mockApplyUpdate(),
+    },
     adminTemplate: {
       listTemplates: (...args: unknown[]) => mockListTemplates(...args),
       deleteTemplate: (...args: unknown[]) => mockDeleteTemplate(...args),
@@ -102,6 +110,7 @@ const messages = {
     },
   },
   settings: {
+    info: adminMessages.settings.info,
     other: {
       menuDisplayManagement: 'Menu Display',
       menuDisplayManagementDesc: 'Toggle menu items',
@@ -179,16 +188,170 @@ const messages = {
   },
 };
 
-function renderWithProviders(ui: ReactNode) {
-  const queryClient = new QueryClient({
+function renderWithProviders(
+  ui: ReactNode,
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  });
+  }),
+) {
   return render(
     <NextIntlClientProvider locale='en' timeZone='UTC' messages={messages}>
       <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>
     </NextIntlClientProvider>,
   );
 }
+
+const updateStatus: AppUpdateStatus = {
+  current_version: 'v4.2.2.2',
+  build_time: '',
+  latest_version: 'v4.2.2.3',
+  update_available: true,
+  can_upgrade: true,
+  prerelease: false,
+  release_name: '',
+  release_notes: '',
+  release_url: '',
+  published_at: '',
+  upstream_repository: 'example/openflare',
+  asset_name: 'openflare-linux-amd64.tar.gz',
+  platform: 'linux/amd64',
+};
+
+describe('manual server update status', () => {
+  afterEach(() => {
+    mockGetUpdateStatus.mockReset();
+    mockApplyUpdate.mockReset();
+    vi.useRealTimers();
+  });
+
+  async function advanceTime(ms: number) {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+  }
+
+  it('refreshes cached eligibility as soon as the information tab opens', async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(['admin', 'update'], {
+      ...updateStatus,
+      can_upgrade: false,
+    });
+    mockGetUpdateStatus.mockResolvedValue(updateStatus);
+
+    renderWithProviders(<InfoTab />, queryClient);
+
+    const upgrade = screen.getByRole('button', { name: 'Upgrade now' });
+    expect(screen.getByText('New version available')).toBeInTheDocument();
+    await waitFor(() => expect(upgrade).toBeEnabled());
+    expect(mockGetUpdateStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes eligibility immediately after an upgrade request fails', async () => {
+    const user = userEvent.setup();
+    mockGetUpdateStatus
+      .mockResolvedValueOnce(updateStatus)
+      .mockResolvedValueOnce({ ...updateStatus, can_upgrade: false });
+    mockApplyUpdate.mockRejectedValue(new Error('Upgrade unavailable'));
+    renderWithProviders(<InfoTab />);
+
+    await user.click(await screen.findByRole('button', { name: 'Upgrade now' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm upgrade' }));
+
+    expect(
+      await screen.findByText(adminMessages.settings.info.upgradeUnavailable),
+    ).toBeInTheDocument();
+    expect(mockGetUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('New version available')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upgrade now' })).toBeDisabled();
+    expect(mockApplyUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls through a restart and confirms only the requested running version', async () => {
+    vi.useFakeTimers();
+    const copy = adminMessages.settings.info;
+    const completed = copy.upgradeCompleted.replace(
+      '{version}',
+      updateStatus.latest_version,
+    );
+    mockApplyUpdate.mockResolvedValue(undefined);
+    mockGetUpdateStatus
+      .mockResolvedValueOnce(updateStatus)
+      .mockResolvedValueOnce({
+        ...updateStatus,
+        can_upgrade: false,
+        upgrade_in_progress: true,
+      })
+      .mockRejectedValueOnce(new Error('Service unavailable'))
+      .mockResolvedValueOnce({
+        ...updateStatus,
+        current_version: 'v4.2.2.4',
+        latest_version: 'v4.2.2.4',
+        update_available: false,
+        can_upgrade: false,
+        upgrade_in_progress: false,
+      })
+      .mockResolvedValue({
+        ...updateStatus,
+        current_version: '4.2.2.3',
+        update_available: false,
+        can_upgrade: false,
+      });
+
+    renderWithProviders(<InfoTab />);
+    await advanceTime(0);
+    const upgrade = screen.getByRole('button', { name: copy.upgradeNow });
+    fireEvent.click(upgrade);
+    fireEvent.click(screen.getByRole('button', { name: copy.confirmUpgrade }));
+    await advanceTime(0);
+    expect(screen.getByText(copy.upgradeAccepted)).toBeInTheDocument();
+    expect(upgrade).toBeDisabled();
+    expect(screen.queryByText(completed)).not.toBeInTheDocument();
+
+    await advanceTime(3000);
+    expect(screen.getByText(copy.upgradeInProgress)).toBeInTheDocument();
+    expect(screen.queryByText(copy.platformNotSupported)).not.toBeInTheDocument();
+    await advanceTime(3000);
+    expect(screen.getByText(copy.upgradeReconnecting)).toBeInTheDocument();
+    expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument();
+    expect(upgrade).toBeDisabled();
+    await advanceTime(3000);
+    expect(screen.getByText(copy.upgradeAccepted)).toBeInTheDocument();
+    expect(screen.queryByText(completed)).not.toBeInTheDocument();
+    await advanceTime(3000);
+    expect(screen.getByText(completed)).toBeInTheDocument();
+    expect(mockGetUpdateStatus).toHaveBeenCalledTimes(5);
+    await advanceTime(3000);
+    expect(mockGetUpdateStatus).toHaveBeenCalledTimes(5);
+  });
+
+  it('detects background activity within five minutes and reports its failure', async () => {
+    vi.useFakeTimers();
+    const copy = adminMessages.settings.info;
+    mockGetUpdateStatus
+      .mockResolvedValueOnce(updateStatus)
+      .mockResolvedValueOnce({
+        ...updateStatus,
+        can_upgrade: false,
+        upgrade_in_progress: true,
+      })
+      .mockResolvedValue({
+        ...updateStatus,
+        can_upgrade: false,
+        upgrade_in_progress: false,
+        upgrade_error: 'failed to prepare application update',
+      });
+
+    renderWithProviders(<InfoTab />);
+    await advanceTime(0);
+    await advanceTime(5 * 60 * 1000);
+    expect(screen.getByText(copy.upgradeInProgress)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: copy.upgradeNow })).toBeDisabled();
+    await advanceTime(3000);
+    expect(screen.getByRole('alert')).toHaveTextContent(copy.upgradePrepareFailed);
+    expect(screen.queryByText(copy.platformNotSupported)).not.toBeInTheDocument();
+    await advanceTime(3000);
+    expect(mockGetUpdateStatus).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe('F10 admin system configs, templates, and menu management', () => {
   afterEach(() => {

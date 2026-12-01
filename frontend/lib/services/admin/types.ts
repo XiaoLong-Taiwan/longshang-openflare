@@ -514,6 +514,8 @@ export interface AppUpdateStatus {
   upstream_repository: string;
   asset_name: string;
   platform: string;
+  upgrade_in_progress?: boolean;
+  upgrade_error?: string;
 }
 
 // ==================== 缓存管理 ====================

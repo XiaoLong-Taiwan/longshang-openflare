@@ -271,6 +271,7 @@ func applyEnvOverrides(c *Model, lookup func(string) (string, bool)) {
 	c.App.NodeID = env.int64Val("APP_NODE_ID", c.App.NodeID)
 	c.App.APIPrefix = env.str("APP_API_PREFIX", c.App.APIPrefix)
 	c.App.GracefulShutdownTimeout = env.intVal("APP_GRACEFUL_SHUTDOWN_TIMEOUT", c.App.GracefulShutdownTimeout)
+	c.App.AutoUpdate = env.boolVal("APP_AUTO_UPDATE", c.App.AutoUpdate)
 	c.App.SessionCookieName = env.str("APP_SESSION_COOKIE_NAME", c.App.SessionCookieName)
 	c.App.SessionSecret = env.str("APP_SESSION_SECRET", c.App.SessionSecret)
 	c.App.SessionDomain = env.str("APP_SESSION_DOMAIN", c.App.SessionDomain)
