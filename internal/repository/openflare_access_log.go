@@ -90,6 +90,15 @@ func TrafficSummaryOpenFlareAccessLogs(ctx context.Context, query model.OpenFlar
 	return s.AccessLogs.TrafficSummary(ctx, query)
 }
 
+// ArchivedOpenFlareAccessLogDays returns compacted traffic on whole UTC dates.
+func ArchivedOpenFlareAccessLogDays(ctx context.Context, query model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error) {
+	s, err := logstore.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.AccessLogs.ArchiveDays(ctx, query)
+}
+
 // SiteTrafficOpenFlareAccessLogs groups a window by the current site bindings.
 func SiteTrafficOpenFlareAccessLogs(ctx context.Context, query model.OpenFlareAccessLogQuery, bindings []model.OpenFlareAccessLogSiteBinding) ([]model.OpenFlareAccessLogSiteTraffic, error) {
 	s, err := logstore.Active(ctx)

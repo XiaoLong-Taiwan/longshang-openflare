@@ -49,3 +49,38 @@ func (NodeAccessLog) InsertColumns() string {
 func (NodeAccessLog) BatchInsertSQL() string {
 	return fmt.Sprintf("INSERT INTO %s (%s)", nodeAccessLogTableName, nodeAccessLogInsertColumns)
 }
+
+// NodeAccessLogDailyKey identifies a group of ordinary requests on one UTC day.
+type NodeAccessLogDailyKey struct {
+	DayStart    int64  `gorm:"column:day_start;primaryKey;autoIncrement:false"`
+	NodeID      string `gorm:"column:node_id;primaryKey"`
+	RemoteAddr  string `gorm:"column:remote_addr;primaryKey"`
+	Host        string `gorm:"column:host;primaryKey"`
+	StatusCode  int32  `gorm:"column:status_code;primaryKey;autoIncrement:false"`
+	Region      string `gorm:"column:region;primaryKey"`
+	CacheStatus string `gorm:"column:cache_status;primaryKey"`
+}
+
+// NodeAccessLogDailySummary stores compacted PostgreSQL/SQLite access logs.
+// DayStart is a UTC midnight Unix timestamp. LastLoggedAt is used for expiry.
+type NodeAccessLogDailySummary struct {
+	NodeAccessLogDailyKey
+	LastLoggedAt  time.Time `gorm:"column:last_logged_at"`
+	RequestCount  int64     `gorm:"column:request_count"`
+	BytesSent     int64     `gorm:"column:bytes_sent"`
+	RequestLength int64     `gorm:"column:request_length"`
+}
+
+// TableName returns the relational archive table name.
+func (NodeAccessLogDailySummary) TableName() string {
+	return "of_node_access_log_daily_summaries"
+}
+
+// NodeAccessLogArchiveDay is the traffic archived for a single UTC date.
+type NodeAccessLogArchiveDay struct {
+	DayStart      time.Time `json:"day_start"`
+	RequestCount  int64     `json:"request_count"`
+	UniqueIPCount int64     `json:"unique_ip_count"`
+	BytesSent     int64     `json:"bytes_sent"`
+	RequestLength int64     `json:"request_length"`
+}

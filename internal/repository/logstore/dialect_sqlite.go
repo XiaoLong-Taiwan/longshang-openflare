@@ -5,6 +5,7 @@ package logstore
 
 import (
 	"strconv"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -13,6 +14,27 @@ import (
 // Dialector 经 gorm.Config 内嵌提升，Name() 可直接在 DB 上调用。
 func isPostgresDialect(db *gorm.DB) bool {
 	return db != nil && db.Dialector != nil && db.Name() == "postgres"
+}
+
+// rawAccessLogTimeBound compares event instants, including legacy SQLite rows
+// stored with a non-UTC offset. A coarse date bound keeps the time index usable.
+func rawAccessLogTimeBound(db *gorm.DB, op string, cutoff time.Time) (string, []any) {
+	cutoff = cutoff.UTC()
+	if isPostgresDialect(db) {
+		return "logged_at " + op + " ?", []any{cutoff}
+	}
+	const offset = `CASE WHEN substr(logged_at, -6, 1) IN ('+', '-') THEN substr(logged_at, -6) ELSE '' END`
+	const fraction = `CASE WHEN substr(logged_at, 20, 1) = '.' THEN rtrim(substr(logged_at, 20,
+		length(logged_at) - 19 - CASE WHEN substr(logged_at, -6, 1) IN ('+', '-') THEN 6
+		WHEN substr(logged_at, -1) = 'Z' THEN 1 ELSE 0 END), '0.') ELSE '' END`
+	// Normalize only the integral seconds in SQLite to avoid rounding fractions.
+	const utcTimestamp = `(strftime('%Y-%m-%d %H:%M:%S', substr(logged_at, 1, 19) || ` + offset + `) || ` + fraction + `)`
+	coarseDate := cutoff.Add(-dayDuration)
+	if op == "<" {
+		coarseDate = cutoff.Add(dayDuration + dayDuration) // Include the next date for positive offsets.
+	}
+	return "logged_at " + op + " ? AND " + utcTimestamp + " " + op + " ?",
+		[]any{coarseDate.Format(time.DateOnly), cutoff.Format("2006-01-02 15:04:05.999999999")}
 }
 
 // timeBucketSQLSQLite 返回 SQLite 时间分桶表达式（epoch 秒 -> 分桶起点）。

@@ -283,6 +283,8 @@ type AccessLogOverview struct {
 	TopOperatingSystems []DistributionItem       `json:"top_operating_systems"`
 	TopUserAgents       []DistributionItem       `json:"top_user_agents"`
 	StatusCodes         []DistributionItem       `json:"status_codes"`
+	// ArchivedDays counts only compacted requests. The other fields use event rows.
+	ArchivedDays []analyticsmodel.NodeAccessLogArchiveDay `json:"archived_days,omitempty"`
 }
 
 // AccessLogCleanupInput is the cleanup request payload.
@@ -322,6 +324,10 @@ func GetAccessLogOverview(ctx context.Context, input AccessLogOverviewQuery) (*A
 	if err != nil {
 		return nil, err
 	}
+	archivedDays, err := repository.ArchivedOpenFlareAccessLogDays(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 
 	requestPoints, visitPoints, bandwidthPoints := buildAccessLogOverviewTrends(
 		ctx, now, normalized.Hours, normalized.BucketMinutes, query,
@@ -350,6 +356,7 @@ func GetAccessLogOverview(ctx context.Context, input AccessLogOverviewQuery) (*A
 		TopOperatingSystems: topOSes,
 		TopUserAgents:       topUserAgents,
 		StatusCodes:         valueCountDistribution(ctx, query, "status_code", accessLogOverviewTopLimit),
+		ArchivedDays:        archivedDays,
 	}, nil
 }
 

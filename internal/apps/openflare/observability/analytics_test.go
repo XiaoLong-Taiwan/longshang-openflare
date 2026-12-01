@@ -4,11 +4,58 @@
 package observability
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
 	"github.com/Rain-kl/Wavelet/internal/model"
+	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestAccessLogOverviewShowsArchiveSeparately(t *testing.T) {
+	ctx := t.Context()
+	gdb, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	conn, err := gdb.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	require.NoError(t, gdb.AutoMigrate(&analyticsmodel.NodeAccessLog{}, &analyticsmodel.NodeAccessLogDailySummary{}))
+	previousDB := db.DB(ctx)
+	db.SetDB(gdb)
+	logstore.ResetForTest()
+	logstore.SetConfigReader(func(_ context.Context, _ string) (string, error) { return "sqlite", nil })
+	t.Cleanup(func() {
+		logstore.ResetForTest()
+		db.SetDB(previousDB)
+	})
+
+	now := time.Now().UTC()
+	day := now.Truncate(24*time.Hour).AddDate(0, 0, -10)
+	require.NoError(t, gdb.Create(&analyticsmodel.NodeAccessLogDailySummary{
+		NodeAccessLogDailyKey: analyticsmodel.NodeAccessLogDailyKey{
+			DayStart: day.Unix(), NodeID: "n1", Host: "a.example", RemoteAddr: "192.0.2.1", StatusCode: 200,
+		},
+		LastLoggedAt: day.Add(time.Hour), RequestCount: 5, BytesSent: 42,
+	}).Error)
+	require.NoError(t, gdb.Create(&analyticsmodel.NodeAccessLog{
+		ID: 1, NodeID: "n1", Host: "a.example", RemoteAddr: "192.0.2.1", LoggedAt: now.Add(-time.Hour),
+	}).Error)
+
+	view, err := GetAccessLogOverview(ctx, AccessLogOverviewQuery{Hours: 24 * 15, Host: "a.example"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, view.Summary.TotalRequests)
+	require.Equal(t, []analyticsmodel.NodeAccessLogArchiveDay{{DayStart: day, RequestCount: 5, UniqueIPCount: 1, BytesSent: 42}}, view.ArchivedDays)
+
+	view, err = GetAccessLogOverview(ctx, AccessLogOverviewQuery{Hours: 24 * 15, Host: "b.example"})
+	require.NoError(t, err)
+	require.Empty(t, view.ArchivedDays)
+}
 
 func TestBuildTrafficTrendPointsFromHourlyBucketsByHour(t *testing.T) {
 	now := time.Date(2026, 7, 2, 15, 30, 0, 0, time.UTC)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
+	"github.com/Rain-kl/Wavelet/internal/model"
 	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
 )
 
@@ -105,6 +106,11 @@ func (s *clickhouseLogStore) DropEmptyPartitions(_ context.Context, _ time.Time)
 // DropExpiredPartitions 是 CH 分支 no-op（CH 无 PG 式分区，retention 仍走 DeleteBefore）。
 func (s *clickhouseLogStore) DropExpiredPartitions(_ context.Context, _ time.Time) error {
 	return nil
+}
+
+// ArchiveDays has no data on ClickHouse; its access logs remain event rows.
+func (s *clickhouseLogStore) ArchiveDays(context.Context, model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error) {
+	return nil, nil
 }
 
 // chMigrationRange 查询 CH 表时间列 MIN/MAX；空表（NULL）返回零值。

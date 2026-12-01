@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
 	"github.com/Rain-kl/Wavelet/internal/model"
 	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
 	"github.com/Rain-kl/Wavelet/pkg/logger"
@@ -19,11 +20,12 @@ import (
 // CleanupSummary 汇总本次清理结果。
 type CleanupSummary struct {
 	ActiveDatabase string `json:"active_database"`
-	// RetentionDays 访问日志（节点访问/用户访问）保留天数，按日志库读取。
+	// RetentionDays 节点访问日志保留天数，按日志库读取。
 	RetentionDays int `json:"retention_days"`
 	// MetricRetentionDays 性能指标（CPU/内存/磁盘/网络）保留天数，三库共用短留存。
 	MetricRetentionDays int   `json:"metric_retention_days"`
 	Deleted             int64 `json:"deleted"`
+	Compacted           int64 `json:"compacted,omitempty"` // 已转为摘要的明细行数，不计入 Deleted。
 	// Tables 记录本次清理的物理表简写名（去掉 of_ 前缀，如 node_access_logs 对应
 	// of_node_access_logs；CH 侧物理表名相同，简写仅便于状态展示）。
 	Tables []string `json:"tables"`
@@ -78,27 +80,27 @@ func metricRetentionDays(ctx context.Context) int {
 	return readPositiveDaysConfig(ctx, model.ConfigKeyMetricRetentionDays, defaultMetricRetentionDays, "metric")
 }
 
-// CleanupExpired 按当前激活库保留天数清理过期日志（每日由 system_cleanup 调用）：
-// 访问日志（节点访问/用户访问）按 log_retention_days_* 清理；
-// 性能指标（CPU/内存/磁盘/网络）按三库共用的短留存 metric_retention_days 清理。
+// CleanupExpired 由 system_cleanup 每日调用。节点访问日志按 log_retention_days_* 清理，
+// PG/SQLite 将保留期内超过 7 天的普通请求归档。性能指标按 metric_retention_days 清理。
 func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
-	dbName, err := resolveDatabase(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("resolve active database: %w", err)
-	}
 	s, err := Active(ctx)
 	if err != nil {
 		return nil, err
 	}
+	dbName, err := s.Status.ActiveDatabase(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolve active database: %w", err)
+	}
 	days := retentionDaysForDatabase(ctx, dbName)
 	metricDays := metricRetentionDays(ctx)
-	cutoff := time.Now().AddDate(0, 0, -days)
-	metricCutoff := time.Now().AddDate(0, 0, -metricDays)
+	now := time.Now()
+	cutoff := now.AddDate(0, 0, -days)
+	metricCutoff := now.AddDate(0, 0, -metricDays)
 	summary := &CleanupSummary{ActiveDatabase: dbName, RetentionDays: days, MetricRetentionDays: metricDays, Tables: []string{}}
 
 	// PG 分区表仅在迁移时预建「当前+2 月」分区，此处确保分区持续存在，
 	// 否则跨月后新写入会报 "no partition of relation found"（SQLite/CH 为 no-op）。
-	now := time.Now().UTC()
+	now = now.UTC()
 	if err := s.AccessLogs.EnsurePartitions(ctx, now, now.AddDate(0, partitionLeadMonths, 0)); err != nil {
 		return nil, fmt.Errorf("ensure partitions: %w", err)
 	}
@@ -115,9 +117,8 @@ func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
 		return nil, err
 	}
 
-	// 过期数据删除后清理旧月份空分区表，避免分区表无限累积；
-	// 仅删「当前月之前」且无数据的分区（best-effort，失败不阻断数据保留清理）。
-	if err := s.AccessLogs.DropEmptyPartitions(ctx, now); err != nil {
+	// 摘要可能清空仍在留存期内的分区。保留这些分区以接收迟到的日志（包括 WAF 审计）。
+	if err := s.AccessLogs.DropEmptyPartitions(ctx, cutoff.UTC()); err != nil {
 		logger.WarnF(ctx, "drop empty log partitions failed: %v", err)
 	}
 
@@ -140,6 +141,25 @@ func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
 		return s.Observability.DeleteDNSMetricSnapshotsBefore(ctx, metricCutoff)
 	}, summary); err != nil {
 		return nil, err
+	}
+	if relational, ok := s.AccessLogs.(*gormLogStore); ok {
+		summary.Tables = append(summary.Tables, "node_access_log_daily_summaries")
+		summary.Compacted, err = relational.compactNodeAccessLogs(ctx, now, cutoff)
+		if err != nil {
+			return nil, fmt.Errorf("compact node access logs after %d requests: %w", summary.Compacted, err)
+		}
+		if summary.Compacted > 0 {
+			logger.InfoF(ctx, "Compacted %d node access log rows into UTC daily summaries", summary.Compacted)
+		}
+	} else if gdb := db.DB(ctx); gdb != nil {
+		// Only the local archive stays behind during a switch to ClickHouse.
+		// Continue expiring it using the relational backend's retention settings.
+		local := newGormStore(gdb)
+		localDB, _ := local.ActiveDatabase(ctx) // Determined by the relational dialect.
+		localCutoff := now.AddDate(0, 0, -retentionDaysForDatabase(ctx, localDB))
+		if _, err := local.deleteNodeAccessArchiveBefore(ctx, nil, localCutoff); err != nil && !errors.Is(err, ErrMigrating) {
+			logger.WarnF(ctx, "Failed to expire inactive node access log summaries: %v", err)
+		}
 	}
 	return summary, nil
 }

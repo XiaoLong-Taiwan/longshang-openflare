@@ -764,6 +764,12 @@
       "uniqueVisitors": "{hint} · 独立访客",
       "served": "{hint} · 已提供数据",
       "requestsHint": "监测请求量是否出现异常升高或下降。",
+      "archive": {
+        "title": "每日归档请求",
+        "description": "显示所选范围内完整 UTC 日期的已归档请求。页面中的其他图表和总数基于请求明细。",
+        "date": "日期（UTC）",
+        "uniqueIPs": "去重 IP 数"
+      },
       "requests": "请求量",
       "deviceDesc": "按设备类型统计请求占比。",
       "deviceEmpty": "暂无设备类型数据",

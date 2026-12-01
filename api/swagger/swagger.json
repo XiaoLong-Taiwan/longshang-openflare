@@ -10100,7 +10100,7 @@
                         "SessionCookie": []
                     }
                 ],
-                "description": "返回访问日志汇总指标、趋势与 Top 排行，需要管理员权限",
+                "description": "返回访问日志明细的汇总指标、趋势和排行。PostgreSQL / SQLite 另返回窗口内完整 UTC 日期的归档请求统计。需要管理员权限。",
                 "produces": [
                     "application/json"
                 ],
@@ -33438,6 +33438,13 @@
         "apps_openflare_observability.AccessLogOverview": {
             "type": "object",
             "properties": {
+                "archived_days": {
+                    "description": "ArchivedDays counts only compacted requests. The other fields use event rows.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_Wavelet_internal_model_analytics.NodeAccessLogArchiveDay"
+                    }
+                },
                 "bucket_minutes": {
                     "type": "integer"
                 },
@@ -38705,6 +38712,26 @@
                     "type": "integer"
                 },
                 "total_rows": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_Wavelet_internal_model_analytics.NodeAccessLogArchiveDay": {
+            "type": "object",
+            "properties": {
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "day_start": {
+                    "type": "string"
+                },
+                "request_count": {
+                    "type": "integer"
+                },
+                "request_length": {
+                    "type": "integer"
+                },
+                "unique_ip_count": {
                     "type": "integer"
                 }
             }

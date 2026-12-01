@@ -20,10 +20,12 @@ import (
 	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
 )
 
-// cleanupTestModels 清理涉及的 5 张日志/可观测表。
+// cleanupTestModels 返回测试使用的日志、可观测及配置表。
 func cleanupTestModels() []any {
 	return []any{
+		&model.SystemConfig{},
 		&analyticsmodel.NodeAccessLog{},
+		&analyticsmodel.NodeAccessLogDailySummary{},
 		&analyticsmodel.NodeMetricSnapshot{},
 		&analyticsmodel.NodePingRecord{},
 		&analyticsmodel.NetworkQualitySample{},
@@ -110,8 +112,8 @@ func TestCleanupExpiredSQLite(t *testing.T) {
 	if summary.Deleted != 4 {
 		t.Fatalf("Deleted = %d, want 4", summary.Deleted)
 	}
-	if len(summary.Tables) != 5 {
-		t.Fatalf("Tables = %v, want 5 tables", summary.Tables)
+	if len(summary.Tables) != 6 {
+		t.Fatalf("Tables = %v, want 6 tables", summary.Tables)
 	}
 
 	assertCount := func(m any, want int64, label string) {
@@ -140,7 +142,7 @@ func TestCleanupExpiredSQLite(t *testing.T) {
 
 // TestCleanupExpiredMetricShortRetention 回归：性能指标（CPU/内存/磁盘/网络）按三库共用
 // 的短留存（默认 3 天）清理，与访问日志保留天数（log_retention_days_*）解耦。
-// 10 天前的指标快照被删（> 3 天），同日期的访问日志保留（< 30 天）。
+// 10 天前的指标快照被删，同日期的普通请求转为摘要。
 func TestCleanupExpiredMetricShortRetention(t *testing.T) {
 	ResetForTest()
 	SetConfigReader(func(_ context.Context, key string) (string, error) {
@@ -182,8 +184,12 @@ func TestCleanupExpiredMetricShortRetention(t *testing.T) {
 	if err := gdb.Model(&analyticsmodel.NodeMetricSnapshot{}).Count(&metricCount).Error; err != nil {
 		t.Fatalf("count metric snapshots: %v", err)
 	}
-	if accessCount != 1 {
-		t.Fatalf("node_access_logs count = %d, want 1 (10 天在 30 天日志留存内)", accessCount)
+	if accessCount != 0 || summary.Compacted != 1 {
+		t.Fatalf("raw logs = %d, compacted = %d, want 0 and 1", accessCount, summary.Compacted)
+	}
+	var daily analyticsmodel.NodeAccessLogDailySummary
+	if err := gdb.Take(&daily).Error; err != nil || daily.RequestCount != 1 {
+		t.Fatalf("daily summary = %+v, want one retained request; error: %v", daily, err)
 	}
 	if metricCount != 0 {
 		t.Fatalf("metric_snapshots count = %d, want 0 (10 天超 3 天指标留存)", metricCount)

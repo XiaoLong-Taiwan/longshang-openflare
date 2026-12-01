@@ -815,6 +815,13 @@ export interface AccessLogOverview {
   top_operating_systems: DistributionItem[];
   top_user_agents: DistributionItem[];
   status_codes: DistributionItem[];
+  archived_days?: {
+    day_start: string;
+    request_count: number;
+    unique_ip_count: number;
+    bytes_sent: number;
+    request_length: number;
+  }[];
 }
 
 export interface AccessLogItem {

@@ -30,7 +30,7 @@ func abortObservabilityError(c *gin.Context, err error) bool {
 
 // GetAccessLogOverviewHandler 获取访问日志概览。
 // @Summary 获取访问日志概览
-// @Description 返回访问日志汇总指标、趋势与 Top 排行，需要管理员权限
+// @Description 返回访问日志明细的汇总指标、趋势和排行。PostgreSQL / SQLite 另返回窗口内完整 UTC 日期的归档请求统计。需要管理员权限。
 // @Tags openflare-observability
 // @Produce json
 // @Security SessionCookie
