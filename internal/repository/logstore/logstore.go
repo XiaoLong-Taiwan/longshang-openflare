@@ -37,10 +37,15 @@ type AccessLogStore interface {
 	WAFIPAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogWAFIPAggregate, error)
 	IPTrend(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogIPTrend, error)
 	TrafficSummary(ctx context.Context, filter model.OpenFlareAccessLogQuery) (model.OpenFlareAccessLogTrafficSummary, error)
+	// ArchiveDays returns compacted traffic for whole UTC days within the time window.
+	// ClickHouse does not use the relational archive.
+	ArchiveDays(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error)
 	SiteTraffic(ctx context.Context, filter model.OpenFlareAccessLogQuery, bindings []model.OpenFlareAccessLogSiteBinding) ([]model.OpenFlareAccessLogSiteTraffic, error)
 	ValueCounts(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, limit int) ([]model.OpenFlareAccessLogValueCount, error)
 	NodeAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]model.OpenFlareAccessLogNodeAggregate, error)
+	// DeleteAll clears access logs. A migration target reset replaces only raw rows.
 	DeleteAll(ctx context.Context) (int64, error)
+	// DeleteBefore applies the cutoff to raw rows and the last event in each archive group.
 	DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	DeleteByNodeBefore(ctx context.Context, nodeID string, before time.Time) (int64, error)
 	// ListForMigration 按 id 升序分页读取（迁移复制用）。

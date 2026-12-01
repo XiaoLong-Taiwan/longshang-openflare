@@ -163,11 +163,23 @@ func cleanupLogsAndExec(ctx context.Context) model.TaskExecutionCleanupStats {
 		task.AppendLog(ctx, "Log cleanup completed: access log retention %d days, metric retention %d days, deleted %d records", summary.RetentionDays, summary.MetricRetentionDays, summary.Deleted)
 	}
 
+	if err == nil && summary.Compacted > 0 {
+		task.AppendLog(ctx, "Archived %d node access log entries into daily summaries", summary.Compacted)
+	}
+
 	if execDeleted, execErr := ofexec.CleanupExpired(ctx); execErr != nil {
 		logger.ErrorF(ctx, "Failed to clean up expired remote execution tasks: %v", execErr)
 		task.AppendLog(ctx, "Failed to clean up expired remote execution tasks: %v", execErr)
 	} else if execDeleted > 0 {
 		task.AppendLog(ctx, "Cleaned up %d expired remote execution records", execDeleted)
+	}
+	maintenance, maintenanceErr := repository.MaintainPrimaryStorage(ctx)
+	switch {
+	case maintenanceErr != nil:
+		logger.ErrorF(ctx, "Failed to maintain primary storage: %v", maintenanceErr)
+		task.AppendLog(ctx, "Failed to maintain primary storage: %v", maintenanceErr)
+	case !maintenance.Skipped:
+		task.AppendLog(ctx, "Primary storage maintenance reclaimed %d/%d SQLite pages", maintenance.PagesFreed, maintenance.PagesBefore)
 	}
 	return taskLogStats
 }

@@ -27,11 +27,15 @@ Zone、节点、配置版本、任务执行记录与上传元数据必须走业�
 
 | 域 | 接口 | 物理表 |
 | :--- | :--- | :--- |
-| 节点访问日志 | `AccessLogStore` | `of_node_access_logs` |
+| 节点访问日志 | `AccessLogStore` | `of_node_access_logs`、`of_node_access_log_daily_summaries`（仅 PostgreSQL / SQLite） |
 | 节点可观测、延迟探测、网络质量与 DNS 指标 | `ObservabilityStore` | `of_node_metric_snapshots`、`of_node_ping_records`、`of_network_quality_samples`、`of_dns_metric_snapshots` |
 | 用户访问审计 | `UserAccessLogStore` | `w_user_access_logs` |
 
-ClickHouse 上的小时级物化视图（`of_access_log_hourly`、`of_node_metric_capacity_hourly`）仅作为 CH 查询加速层；PostgreSQL 与 SQLite 不建同构汇总表，查询时从原始分区表或普通表实时聚合。历史遗留表 `of_node_edge_health`、`of_node_obs_frps` 与 `of_node_obs_frpc` 已随架构演进删除。
+ClickHouse 上的小时级物化视图（`of_access_log_hourly`、`of_node_metric_capacity_hourly`）用于加速查询。PostgreSQL 和 SQLite 从原始日志实时计算小时级统计，另通过 `of_node_access_log_daily_summaries` 保存每日归档。历史遗留表 `of_node_edge_health`、`of_node_obs_frps` 与 `of_node_obs_frpc` 已随架构演进删除。
+
+每日 `system_cleanup` 将超过 7 天且仍在保留期内的普通请求按 UTC 日期、节点、客户端 IP、Host、HTTP 状态码、地区和缓存状态归档。每批最多搬移 1,000 条，明细删除与摘要累加在同一事务内完成。带 WAF 动作或审计内容的请求保留明细。两种数据都按当前关系库的日志保留天数清理；同组摘要在最后一条请求到期后删除，边界日期的较早请求可能多保留不足一天。
+
+访问日志概览在所选时段内按完整 UTC 日期显示归档统计，最长可查询 30 天。明细列表、小时趋势、URL 路径与客户端排名，以及 WAF 自动规则均使用原始记录。归档只保存在关系库，切到 ClickHouse 后仍按关系库设置清理，切回时可继续查询尚未到期的摘要。
 
 ---
 
@@ -54,7 +58,7 @@ ClickHouse 上的小时级物化视图（`of_access_log_hourly`、`of_node_metri
 
 1. 校验目标库合法且不同于当前 `log_database`。
 2. 写入 `log_db_migration=migrating`，调用在途 `batchwriter` 的 `Drain`（而非 `Stop`）排空队列；迁移冻结期间所有新写入直接返回明确错误（HTTP 503 `ErrMigrating`）。
-3. 清空目标日志表（若目标为 PostgreSQL，先调用 `EnsurePartitions` 预建对应月份分区），随后按 `id` 升序分页搬迁全量表（`of_node_access_logs`、`of_node_metric_snapshots`、`of_node_ping_records`、`of_network_quality_samples`、`of_dns_metric_snapshots`、`w_user_access_logs`）。
+3. 清空目标日志表（若目标为 PostgreSQL，调用 `EnsurePartitions` 预建对应月份分区），随后按 `id` 升序分页搬迁 `of_node_access_logs`、`of_node_metric_snapshots`、`of_node_ping_records`、`of_network_quality_samples`、`of_dns_metric_snapshots` 和 `w_user_access_logs`。关系库中的每日归档保留在原库。
 4. 仅当全部表复制成功后，原子更新 `log_database=target` 并清除 `log_db_migration`；任意步骤失败则清除迁移标记并恢复写入原库，源数据不删除，重试时重清目标表保证幂等。
 
 ---

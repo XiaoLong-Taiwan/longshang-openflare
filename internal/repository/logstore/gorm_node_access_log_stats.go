@@ -13,6 +13,48 @@ import (
 	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
 )
 
+func (s *gormLogStore) ArchiveDays(ctx context.Context, query model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error) {
+	f := toNodeAccessLogFilter(query)
+	if f.ID != 0 || strings.TrimSpace(f.Path) != "" || f.WAFAction != "" {
+		return nil, nil // Those event fields do not exist in the daily archive.
+	}
+	q := s.db.WithContext(ctx).Model(&analyticsmodel.NodeAccessLogDailySummary{})
+	if !f.Since.IsZero() {
+		since := f.Since.UTC()
+		day := since.Truncate(dayDuration)
+		if day.Before(since) {
+			day = day.Add(dayDuration)
+		}
+		q = q.Where("day_start >= ?", day.Unix())
+	}
+	if !f.Until.IsZero() {
+		q = q.Where("day_start < ?", f.Until.UTC().Truncate(dayDuration).Unix())
+	}
+	f.Since, f.Until = time.Time{}, time.Time{}
+	var rows []struct {
+		DayStart      int64
+		RequestCount  int64
+		UniqueIPCount int64
+		BytesSent     int64
+		RequestLength int64
+	}
+	err := applyNodeAccessLogFilter(q, f).
+		Select("day_start, SUM(request_count) AS request_count, " + distinctNonEmptyCountSQL(s.db, "remote_addr") +
+			" AS unique_ip_count, SUM(bytes_sent) AS bytes_sent, SUM(request_length) AS request_length").
+		Group("day_start").Order("day_start DESC").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	days := make([]analyticsmodel.NodeAccessLogArchiveDay, len(rows))
+	for i, row := range rows {
+		days[i] = analyticsmodel.NodeAccessLogArchiveDay{
+			DayStart: time.Unix(row.DayStart, 0).UTC(), RequestCount: row.RequestCount,
+			UniqueIPCount: row.UniqueIPCount, BytesSent: row.BytesSent, RequestLength: row.RequestLength,
+		}
+	}
+	return days, nil
+}
+
 func (s *gormLogStore) BucketAggregates(ctx context.Context, query model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogBucketAggregate, error) {
 	f := toNodeAccessLogFilter(query)
 	expr := timeBucketSQL(s.db, "logged_at", bucketSeconds)

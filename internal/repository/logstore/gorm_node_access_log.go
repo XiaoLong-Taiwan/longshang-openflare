@@ -24,6 +24,7 @@ func (s *gormLogStore) BatchInsertNodeAccessLogs(ctx context.Context, rows []ana
 	// GORM 对零值 uint64 主键会省略 id 列；PG 日志表 id 为 NOT NULL 且无默认值，
 	// 须在落库前显式生成雪花 ID（与 CH 写入路径一致）。
 	return batchInsertAnalyticsRows(ctx, s, rows, func(row *analyticsmodel.NodeAccessLog, _ time.Time) {
+		row.LoggedAt = row.LoggedAt.UTC()
 		if row.ID == 0 {
 			row.ID = idgen.NextUint64ID()
 		}
@@ -180,19 +181,37 @@ func (s *gormLogStore) RegionCounts(ctx context.Context, nodeID string, since ti
 }
 
 func (s *gormLogStore) DeleteAll(ctx context.Context) (int64, error) {
-	return gormDeleteAll(ctx, s, &analyticsmodel.NodeAccessLog{})
-}
-
-func (s *gormLogStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	return gormDeleteBefore(ctx, s, &analyticsmodel.NodeAccessLog{}, "logged_at < ?", cutoff)
-}
-
-func (s *gormLogStore) DeleteByNodeBefore(ctx context.Context, nodeID string, before time.Time) (int64, error) {
 	if err := s.ensureWritable(ctx); err != nil {
 		return 0, err
 	}
-	res := s.db.WithContext(ctx).Where("node_id = ? AND logged_at < ?", nodeID, before).Delete(&analyticsmodel.NodeAccessLog{})
-	return res.RowsAffected, res.Error
+	// A switch back from ClickHouse replaces the raw copy. The local archive
+	// stayed here while ClickHouse was active and has no copy in the source.
+	if s.skipFreeze {
+		return gormDeleteAll(ctx, s, &analyticsmodel.NodeAccessLog{})
+	}
+	var deleted int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gormDB) error {
+		for _, table := range []any{&analyticsmodel.NodeAccessLog{}, &analyticsmodel.NodeAccessLogDailySummary{}} {
+			res := tx.Where("1 = 1").Delete(table)
+			if res.Error != nil {
+				return res.Error
+			}
+			deleted += res.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+func (s *gormLogStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return s.deleteNodeAccessBefore(ctx, nil, cutoff)
+}
+
+func (s *gormLogStore) DeleteByNodeBefore(ctx context.Context, nodeID string, cutoff time.Time) (int64, error) {
+	return s.deleteNodeAccessBefore(ctx, &nodeID, cutoff)
 }
 
 // ListForMigration 按 id 升序分页读取（迁移复制用）。

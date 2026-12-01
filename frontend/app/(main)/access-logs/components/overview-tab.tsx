@@ -28,6 +28,14 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from '@/components/ui/chart';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import type {
   AccessLogOverview,
   DistributionItem,
@@ -313,6 +321,57 @@ export function OverviewTab({
   );
 }
 
+function ArchivedRequests({
+  days,
+}: {
+  days: NonNullable<AccessLogOverview['archived_days']>;
+}) {
+  const t = useTranslations('accessLogs.overview');
+  const uiText = useTranslations('runtime');
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('archive.title')}</CardTitle>
+        <CardDescription>{t('archive.description')}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Table aria-label={t('archive.title')}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t('archive.date')}</TableHead>
+              <TableHead className='text-right'>{t('requests')}</TableHead>
+              <TableHead className='text-right'>{t('archive.uniqueIPs')}</TableHead>
+              <TableHead className='text-right'>
+                {uiText('ui_bandwidthServed')}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {days.map((day) => (
+              <TableRow key={day.day_start}>
+                <TableCell>
+                  <time dateTime={day.day_start}>
+                    {day.day_start.slice(0, 10)}
+                  </time>
+                </TableCell>
+                <TableCell className='text-right tabular-nums'>
+                  {formatCompactNumber(day.request_count)}
+                </TableCell>
+                <TableCell className='text-right tabular-nums'>
+                  {formatCompactNumber(day.unique_ip_count)}
+                </TableCell>
+                <TableCell className='text-right tabular-nums'>
+                  {formatBytes(day.bytes_sent)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
 function OverviewContent({
   data,
   hours,
@@ -363,6 +422,10 @@ function OverviewContent({
           valueFormatter={formatBytes}
         />
       </div>
+
+      {data.archived_days?.length ? (
+        <ArchivedRequests days={data.archived_days} />
+      ) : null}
 
       <Card className='border-dashed shadow-none'>
         <CardHeader>
