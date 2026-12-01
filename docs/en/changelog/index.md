@@ -4,6 +4,11 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+## [v4.2.2.5] - 2026-12-01
+
+- Daily maintenance compacts ordinary PostgreSQL and SQLite node access logs older than seven days into daily summaries shown in the access log overview. WAF and audit details keep their existing retention.
+- Daily maintenance reclaims unused pages on SQLite primary databases configured for incremental vacuum.
+
 ## [v4.2.2.4] - 2026-12-01
 
 - Fixed Server upgrades interrupted by browser request timeouts. The console shows background progress and verifies the running version after restart.
