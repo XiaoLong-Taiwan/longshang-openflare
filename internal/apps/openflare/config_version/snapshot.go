@@ -35,6 +35,7 @@ type snapshotRoute struct {
 	Domains            []string                    `json:"domains,omitempty"`
 	OriginURL          string                      `json:"origin_url"`
 	OriginHost         string                      `json:"origin_host,omitempty"`
+	OriginTimeouts     *edgeconfig.OriginTimeouts  `json:"origin_timeouts,omitempty"`
 	Upstreams          []string                    `json:"upstreams,omitempty"`
 	Enabled            bool                        `json:"enabled"`
 	EnableHTTPS        bool                        `json:"enable_https"`
@@ -195,7 +196,12 @@ func buildSnapshotRoutes(ctx context.Context, routes []*model.ProxyRoute) ([]sna
 		if err != nil {
 			return nil, fmt.Errorf("invalid cache rules for route %s", route.SiteName)
 		}
+		originTimeouts, err := edgeconfig.DecodeStoredOriginTimeouts(route.OriginTimeoutsJSON)
+		if err != nil {
+			return nil, fmt.Errorf("invalid origin timeouts for route %d: %w", route.ID, err)
+		}
 		items = append(items, snapshotRoute{
+			OriginTimeouts:     originTimeouts,
 			ID:                 route.ID,
 			SiteName:           route.SiteName,
 			Domains:            domains,

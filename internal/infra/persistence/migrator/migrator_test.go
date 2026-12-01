@@ -89,6 +89,41 @@ func TestGooseMigrationVersionsAreUniquePerDialect(t *testing.T) {
 	}
 }
 
+func TestProxyRouteOriginTimeoutMigration(t *testing.T) {
+	const filename = "202612010001_add_proxy_route_origin_timeouts.sql"
+	pgSQL, err := fs.ReadFile(migrationFS, "goose/postgres/"+filename)
+	require.NoError(t, err)
+	sqliteSQL, err := fs.ReadFile(migrationFS, "goose/sqlite/"+filename)
+	require.NoError(t, err)
+	assert.Equal(t, string(pgSQL), string(sqliteSQL))
+
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	gooseFS, err := fs.Sub(migrationFS, "goose/sqlite")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, gooseFS)
+	require.NoError(t, err)
+	ctx := context.Background()
+	const previous = 202611290001
+	const current = 202612010001
+	_, err = provider.UpTo(ctx, previous)
+	require.NoError(t, err)
+	require.NoError(t, database.Exec(`INSERT INTO of_proxy_routes (site_name, origin_url, created_at, updated_at) VALUES ('old-route', 'http://example.com', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error)
+	_, err = provider.UpTo(ctx, current)
+	require.NoError(t, err)
+	var route model.ProxyRoute
+	require.NoError(t, database.Where("site_name = ?", "old-route").First(&route).Error)
+	assert.Equal(t, "{}", route.OriginTimeoutsJSON)
+	assert.Error(t, database.Exec(`UPDATE of_proxy_routes SET origin_timeouts_json = NULL WHERE id = ?`, route.ID).Error)
+	_, err = provider.DownTo(ctx, previous)
+	require.NoError(t, err)
+	assert.False(t, database.Migrator().HasColumn(&model.ProxyRoute{}, "origin_timeouts_json"))
+}
+
 func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,

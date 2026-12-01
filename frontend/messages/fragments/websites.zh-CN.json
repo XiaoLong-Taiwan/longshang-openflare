@@ -485,6 +485,32 @@
     "dragRule": "拖动{name}",
     "moveUpRule": "上移{name}",
     "moveDownRule": "下移{name}",
+    "originTimeouts": {
+      "inherit": "沿用节点设置",
+      "invalidSeconds": "请输入 1 到 {max} 之间的整数秒数，或留空。",
+      "invalidTotal": "总连接超时不能小于 TCP 连接超时。",
+      "saved": "回源超时设置已保存",
+      "connect_seconds": {
+        "label": "TCP 连接超时（秒）",
+        "hint": "建立上游 TCP 连接的最长等待时间，同时受总连接超时限制。"
+      },
+      "total_connect_seconds": {
+        "label": "总连接超时（秒）",
+        "hint": "建立新连接的最长等待时间，包括 TCP 连接和 TLS 握手。"
+      },
+      "read_seconds": {
+        "label": "读取超时（秒）",
+        "hint": "等待读取上游响应的时间上限。WebSocket 升级请求不受此项限制。"
+      },
+      "write_seconds": {
+        "label": "写入超时（秒）",
+        "hint": "向上游写入请求数据时的等待上限。"
+      },
+      "idle_seconds": {
+        "label": "空闲超时（秒）",
+        "hint": "无请求使用时，上游连接在连接池中保留的时长。"
+      }
+    },
     "sections": {
       "domains": "域名设置",
       "domainsDesc": "维护站点标识，并从 Zone 中选择绑定域名。",
@@ -492,6 +518,8 @@
       "limitsDesc": "设置连接数和限速（可继承全局默认）。",
       "proxy": "反向代理",
       "proxyDesc": "配置主回源和上游地址。",
+      "timeouts": "回源超时",
+      "timeoutsDesc": "以秒为单位，留空则沿用 Edge 节点设置。隧道站点适用于 Edge 到中继，Pages 站点适用于 API 代理。",
       "cache": "缓存",
       "cacheDesc": "配置站点缓存策略。",
       "waf": "WAF",

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
@@ -53,6 +54,79 @@ func doProxyRouteJSON(t *testing.T, router *gin.Engine, method, target string, p
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
 	return rec, envelope.ErrorMsg
+}
+
+func TestProxyRouteOriginTimeoutValidation(t *testing.T) {
+	router := setupProxyRouteRouter()
+	for _, tc := range []struct{ name, raw, message string }{
+		{"not an object", `[]`, errProxyRouteOriginTimeoutFormat},
+		{"string", `{"connect_seconds":"private-value"}`, errProxyRouteOriginTimeoutFormat},
+		{"fraction", `{"total_connect_seconds":1.5}`, errProxyRouteOriginTimeoutFormat},
+		{"zero", `{"connect_seconds":0}`, errProxyRouteOriginTimeoutRange},
+		{"negative", `{"read_seconds":-1}`, errProxyRouteOriginTimeoutRange},
+		{"write above max", `{"write_seconds":86401}`, errProxyRouteOriginTimeoutRange},
+		{"idle above max", `{"idle_seconds":86401}`, errProxyRouteOriginTimeoutRange},
+		{"total above max", `{"total_connect_seconds":86401}`, errProxyRouteOriginTimeoutRange},
+		{"total below connect", `{"connect_seconds":10,"total_connect_seconds":9}`, errProxyRouteOriginTimeoutOrder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, msg := doProxyRouteJSON(t, router, http.MethodPost, "/d/proxy-routes", map[string]any{"origin_timeouts": json.RawMessage(tc.raw)})
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Equal(t, tc.message, msg)
+			assert.NotContains(t, rec.Body.String(), "private-value")
+		})
+	}
+}
+
+func TestProxyRouteOriginTimeoutCRUD(t *testing.T) {
+	t.Cleanup(setupProxyRouteTestDB(t))
+	router := setupProxyRouteRouter()
+	domain := createZoneDomain(t, context.Background(), "timeouts.example.com", nil)
+	body := map[string]any{
+		"site_name": "timeouts", "zone_domain_ids": []uint{domain.ID}, "origin_url": "http://origin.example.com:8080",
+	}
+	request := func(method, path, want string, payload any) uint {
+		t.Helper()
+		rec, msg := doProxyRouteJSON(t, router, method, path, payload)
+		require.Equal(t, http.StatusOK, rec.Code, msg)
+		var envelope struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+		assert.NotContains(t, envelope.Data, "origin_timeouts_json")
+		assert.NotContains(t, rec.Body.String(), "unknown-private-value")
+		if want == "" {
+			assert.NotContains(t, envelope.Data, "origin_timeouts")
+		} else {
+			assert.JSONEq(t, want, string(envelope.Data["origin_timeouts"]))
+		}
+		var id uint
+		require.NoError(t, json.Unmarshal(envelope.Data["id"], &id))
+		return id
+	}
+	const base = "/d/proxy-routes"
+	id := request(http.MethodPost, base, "", body)
+	path := base + "/" + strconv.FormatUint(uint64(id), 10)
+	request(http.MethodGet, path, "", nil)
+	const first = `{"connect_seconds":1,"total_connect_seconds":1,"write_seconds":86400}`
+	body["origin_timeouts"] = json.RawMessage(`{"connect_seconds":1,"total_connect_seconds":1,"read_seconds":null,"write_seconds":86400,"unknown":"unknown-private-value"}`)
+	request(http.MethodPost, path+"/update", first, body)
+	delete(body, "origin_timeouts")
+	request(http.MethodPost, path+"/update", first, body)
+	body["origin_timeouts"] = nil
+	request(http.MethodPost, path+"/update", first, body)
+	body["origin_timeouts"] = json.RawMessage(`{"idle_seconds":20}`)
+	request(http.MethodPost, path+"/update", `{"idle_seconds":20}`, body)
+	request(http.MethodGet, path, `{"idle_seconds":20}`, nil)
+	body["origin_timeouts"] = json.RawMessage(`{}`)
+	request(http.MethodPost, path+"/update", "", body)
+	request(http.MethodGet, path, "", nil)
+	second := createZoneDomain(t, context.Background(), "create-timeouts.example.com", nil)
+	body["site_name"] = "create-timeouts"
+	body["zone_domain_ids"] = []uint{second.ID}
+	body["origin_timeouts"] = json.RawMessage(`{"total_connect_seconds":1}`)
+	id = request(http.MethodPost, base, `{"total_connect_seconds":1}`, body)
+	request(http.MethodGet, base+"/"+strconv.FormatUint(uint64(id), 10), `{"total_connect_seconds":1}`, nil)
 }
 
 func TestNotifyAffectedTunnelsDeduplicatesSameTunnel(t *testing.T) {

@@ -70,6 +70,15 @@ func DefaultPoWConfig() PoWConfig {
 	}
 }
 
+// OriginTimeouts 保存站點的回源逾時覆寫值；nil 成員沿用預設值。
+type OriginTimeouts struct {
+	ConnectSeconds      *int `json:"connect_seconds,omitempty" minimum:"1" maximum:"86400"`
+	TotalConnectSeconds *int `json:"total_connect_seconds,omitempty" minimum:"1" maximum:"86400"`
+	ReadSeconds         *int `json:"read_seconds,omitempty" minimum:"1" maximum:"86400"`
+	WriteSeconds        *int `json:"write_seconds,omitempty" minimum:"1" maximum:"86400"`
+	IdleSeconds         *int `json:"idle_seconds,omitempty" minimum:"1" maximum:"86400"`
+}
+
 // Route describes a single proxy or pages site entry in the OpenFlare config
 // document, including upstream, TLS, caching, rate-limiting and WAF settings.
 type Route struct {
@@ -78,6 +87,7 @@ type Route struct {
 	Domains            []string         `json:"domains,omitempty"`
 	OriginURL          string           `json:"origin_url"`
 	OriginHost         string           `json:"origin_host,omitempty"`
+	OriginTimeouts     *OriginTimeouts  `json:"origin_timeouts,omitempty"`
 	Upstreams          []string         `json:"upstreams,omitempty"`
 	Enabled            bool             `json:"enabled"`
 	EnableHTTPS        bool             `json:"enable_https"`

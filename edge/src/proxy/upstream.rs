@@ -1,13 +1,18 @@
 use super::{ProxyService, RequestLogContext};
+use crate::protocol::config::OriginTimeouts;
 use crate::runtime::performance::AppliedPolicy;
 use anyhow::Result as AnyhowResult;
 use http::Uri;
 use pingora::{protocols::tls::ALPN, proxy::Session, upstreams::peer::HttpPeer, Error, Result};
 use pingora_error::ErrorType::{HTTPStatus, InternalError};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 use url::Url;
 
 const WEBSOCKET_PEER_GROUP_BIT: u64 = 1 << 63;
+const SITE_TIMEOUT_PEER_GROUP_BIT: u64 = 1 << 62;
+const PEER_GROUP_VALUE_MASK: u64 = !(WEBSOCKET_PEER_GROUP_BIT | SITE_TIMEOUT_PEER_GROUP_BIT);
 
 fn is_websocket_upgrade_header(req: &pingora_http::RequestHeader) -> bool {
     req.version == http::Version::HTTP_11
@@ -17,18 +22,62 @@ fn is_websocket_upgrade_header(req: &pingora_http::RequestHeader) -> bool {
             .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
-fn apply_peer_policy(peer: &mut HttpPeer, performance: &AppliedPolicy, websocket_upgrade: bool) {
+fn apply_peer_policy(
+    peer: &mut HttpPeer,
+    performance: &AppliedPolicy,
+    origin_timeouts: Option<&OriginTimeouts>,
+    websocket_upgrade: bool,
+) {
     if let Some(settings) = &performance.policy.settings {
-        peer.group_key = performance.upstream_generation;
+        peer.group_key = performance.upstream_generation & PEER_GROUP_VALUE_MASK;
         settings.upstream.configure(peer);
     } else {
         peer.options.verify_cert = false;
         peer.options.verify_hostname = false;
     }
+    if let Some(timeouts) = origin_timeouts {
+        apply_origin_timeouts(peer, timeouts, websocket_upgrade);
+    }
     if websocket_upgrade {
         peer.group_key |= WEBSOCKET_PEER_GROUP_BIT;
         peer.options.alpn = ALPN::H1;
         peer.options.read_timeout = None;
+    }
+}
+
+fn apply_origin_timeouts(peer: &mut HttpPeer, timeouts: &OriginTimeouts, websocket_upgrade: bool) {
+    let options = &mut peer.options;
+    let overrides = [
+        (&mut options.connection_timeout, timeouts.connect_seconds),
+        (
+            &mut options.total_connection_timeout,
+            timeouts.total_connect_seconds,
+        ),
+        (&mut options.read_timeout, timeouts.read_seconds),
+        (&mut options.write_timeout, timeouts.write_seconds),
+        (&mut options.idle_timeout, timeouts.idle_seconds),
+    ];
+    let [connect, total_connect, read, write, idle] = overrides.map(|(current, seconds)| {
+        let seconds = seconds?;
+        let timeout = Some(Duration::from_secs(seconds));
+        if *current == timeout {
+            return None;
+        }
+        *current = timeout;
+        Some(seconds)
+    });
+    // Pingora 的 H1/H2 重用鍵不含逾時，只依實際生效的差異分池。
+    let changed = [
+        connect,
+        total_connect,
+        read.filter(|_| !websocket_upgrade),
+        write,
+        idle,
+    ];
+    if changed.iter().any(Option::is_some) {
+        let mut hasher = DefaultHasher::new();
+        (peer.group_key, changed).hash(&mut hasher);
+        peer.group_key = SITE_TIMEOUT_PEER_GROUP_BIT | (hasher.finish() & PEER_GROUP_VALUE_MASK);
     }
 }
 
@@ -44,9 +93,10 @@ impl ProxyService {
             .and_then(|config| config.route_for_host(&ctx.host))
             .ok_or_else(|| Error::explain(HTTPStatus(503), "configuration is not ready"))?;
         let websocket_upgrade = is_websocket_upgrade_header(session.req_header());
+        let origin_timeouts = route.origin_timeouts;
         if let Some(tunnel_id) = route.tunnel_id.filter(|_| route.is_tunnel()) {
             return self
-                .select_tunnel_upstream(tunnel_id, websocket_upgrade, ctx)
+                .select_tunnel_upstream(tunnel_id, origin_timeouts.as_ref(), websocket_upgrade, ctx)
                 .await;
         }
         let pages_target = route.pages.as_ref().and_then(|deployment| {
@@ -81,6 +131,7 @@ impl ProxyService {
                             address,
                             tls,
                             sni.to_owned(),
+                            origin_timeouts.as_ref(),
                             websocket_upgrade,
                         ));
                     }
@@ -104,6 +155,7 @@ impl ProxyService {
     async fn select_tunnel_upstream(
         &self,
         tunnel_id: u64,
+        origin_timeouts: Option<&OriginTimeouts>,
         websocket_upgrade: bool,
         ctx: &mut RequestLogContext,
     ) -> Result<Box<HttpPeer>> {
@@ -130,7 +182,13 @@ impl ProxyService {
                 Ok(Some(address)) => {
                     let tls = upstream.scheme == "https";
                     ctx.active_tunnel_relay = Some(relay);
-                    return Ok(self.configure_peer(address, tls, upstream.host, websocket_upgrade));
+                    return Ok(self.configure_peer(
+                        address,
+                        tls,
+                        upstream.host,
+                        origin_timeouts,
+                        websocket_upgrade,
+                    ));
                 }
                 Ok(None) => {}
                 Err(error) => last_error = Some(error),
@@ -154,11 +212,12 @@ impl ProxyService {
         address: SocketAddr,
         tls: bool,
         sni: String,
+        origin_timeouts: Option<&OriginTimeouts>,
         websocket_upgrade: bool,
     ) -> Box<HttpPeer> {
         let mut peer = HttpPeer::new(address, tls, sni);
         let performance = self.performance.current();
-        apply_peer_policy(&mut peer, &performance, websocket_upgrade);
+        apply_peer_policy(&mut peer, &performance, origin_timeouts, websocket_upgrade);
         Box::new(peer)
     }
 
@@ -338,10 +397,15 @@ mod tests {
     use crate::runtime::performance::{NodePolicy, Settings};
     use pingora::upstreams::peer::Peer;
     use pingora_http::RequestHeader;
-    use std::time::Duration;
 
-    fn test_addr() -> SocketAddr {
-        "127.0.0.1:443".parse().unwrap()
+    fn peer_with_policy(
+        applied: &AppliedPolicy,
+        timeouts: Option<&OriginTimeouts>,
+        websocket_upgrade: bool,
+    ) -> HttpPeer {
+        let mut peer = HttpPeer::new(("127.0.0.1", 443), true, "origin.test".into());
+        apply_peer_policy(&mut peer, applied, timeouts, websocket_upgrade);
+        peer
     }
 
     fn policy_with(upstream_alpn: &str) -> AppliedPolicy {
@@ -390,16 +454,14 @@ mod tests {
         for (alpn_name, expected_alpn) in [("h2h1", ALPN::H2H1), ("h2", ALPN::H2)] {
             let applied = policy_with(alpn_name);
 
-            let mut normal = HttpPeer::new(test_addr(), true, "origin.test".into());
-            apply_peer_policy(&mut normal, &applied, false);
+            let normal = peer_with_policy(&applied, None, false);
             assert_eq!(normal.options.alpn.to_string(), expected_alpn.to_string());
             assert_eq!(normal.options.read_timeout, Some(Duration::from_secs(30)));
             assert!(!normal.options.verify_cert);
             assert!(!normal.options.verify_hostname);
             assert_eq!(normal.group_key, 7);
 
-            let mut ws = HttpPeer::new(test_addr(), true, "origin.test".into());
-            apply_peer_policy(&mut ws, &applied, true);
+            let ws = peer_with_policy(&applied, None, true);
             assert_eq!(ws.options.alpn.to_string(), ALPN::H1.to_string());
             assert_eq!(ws.options.read_timeout, None);
             assert_eq!(ws.options.write_timeout, Some(Duration::from_secs(30)));
@@ -416,10 +478,8 @@ mod tests {
             policy: NodePolicy::default(),
             upstream_generation: 0,
         };
-        let mut normal = HttpPeer::new(test_addr(), true, "origin.test".into());
-        apply_peer_policy(&mut normal, &applied, false);
-        let mut ws = HttpPeer::new(test_addr(), true, "origin.test".into());
-        apply_peer_policy(&mut ws, &applied, true);
+        let normal = peer_with_policy(&applied, None, false);
+        let ws = peer_with_policy(&applied, None, true);
 
         assert_eq!(ws.options.alpn.to_string(), ALPN::H1.to_string());
         assert_eq!(ws.options.read_timeout, None);
@@ -427,5 +487,120 @@ mod tests {
         assert!(!ws.options.verify_hostname);
         assert_eq!(ws.group_key, WEBSOCKET_PEER_GROUP_BIT);
         assert_ne!(normal.reuse_hash(), ws.reuse_hash());
+    }
+
+    #[test]
+    fn applies_site_timeouts_and_inherits_unspecified_node_timeouts() {
+        let applied = policy_with("h2");
+        let timeouts = OriginTimeouts {
+            connect_seconds: Some(11),
+            read_seconds: Some(17),
+            idle_seconds: Some(19),
+            ..OriginTimeouts::default()
+        };
+        let peer = peer_with_policy(&applied, Some(&timeouts), false);
+        assert_eq!(
+            peer.options.connection_timeout,
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            peer.options.total_connection_timeout,
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(peer.options.read_timeout, Some(Duration::from_secs(17)));
+        assert_eq!(peer.options.write_timeout, Some(Duration::from_secs(30)));
+        assert_eq!(peer.options.idle_timeout, Some(Duration::from_secs(19)));
+        assert_eq!(peer.options.alpn.to_string(), ALPN::H2.to_string());
+    }
+
+    #[test]
+    fn applies_site_timeouts_without_a_node_policy() {
+        let applied = AppliedPolicy {
+            policy: NodePolicy::default(),
+            upstream_generation: 0,
+        };
+        let timeouts = OriginTimeouts {
+            total_connect_seconds: Some(12),
+            write_seconds: Some(22),
+            ..OriginTimeouts::default()
+        };
+        let peer = peer_with_policy(&applied, Some(&timeouts), false);
+        assert_eq!(peer.options.connection_timeout, None);
+        assert_eq!(
+            peer.options.total_connection_timeout,
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(peer.options.read_timeout, None);
+        assert_eq!(peer.options.write_timeout, Some(Duration::from_secs(22)));
+        assert_eq!(peer.options.idle_timeout, None);
+        assert!(!peer.options.verify_cert);
+        assert!(!peer.options.verify_hostname);
+    }
+
+    #[test]
+    fn pools_by_effective_site_timeouts_and_node_generation() {
+        let mut applied = policy_with("h2h1");
+        let inherited = peer_with_policy(&applied, None, false);
+        let explicit_default = OriginTimeouts {
+            read_seconds: Some(30),
+            ..OriginTimeouts::default()
+        };
+        let equivalent = peer_with_policy(&applied, Some(&explicit_default), false);
+        assert_eq!(inherited.group_key, equivalent.group_key);
+        assert_eq!(inherited.reuse_hash(), equivalent.reuse_hash());
+
+        let timeouts = OriginTimeouts {
+            idle_seconds: Some(15),
+            ..OriginTimeouts::default()
+        };
+        let peer = peer_with_policy(&applied, Some(&timeouts), false);
+        assert_ne!(inherited.reuse_hash(), peer.reuse_hash());
+        let same_timeouts = OriginTimeouts {
+            idle_seconds: timeouts.idle_seconds,
+            ..explicit_default
+        };
+        let equivalent = peer_with_policy(&applied, Some(&same_timeouts), false);
+        assert_eq!(peer.reuse_hash(), equivalent.reuse_hash());
+
+        let different_timeouts = OriginTimeouts {
+            idle_seconds: Some(25),
+            ..timeouts
+        };
+        let different = peer_with_policy(&applied, Some(&different_timeouts), false);
+        assert_ne!(peer.reuse_hash(), different.reuse_hash());
+
+        applied.upstream_generation += 1;
+        let updated = peer_with_policy(&applied, Some(&timeouts), false);
+        assert_ne!(peer.reuse_hash(), updated.reuse_hash());
+    }
+
+    #[test]
+    fn websocket_pool_ignores_site_read_timeouts_but_keeps_other_overrides() {
+        let applied = policy_with("h2h1");
+        let read_only = OriginTimeouts {
+            read_seconds: Some(1),
+            ..OriginTimeouts::default()
+        };
+        let inherited = peer_with_policy(&applied, None, true);
+        let overridden = peer_with_policy(&applied, Some(&read_only), true);
+        assert_eq!(inherited.reuse_hash(), overridden.reuse_hash());
+
+        let write_only = OriginTimeouts {
+            write_seconds: Some(4),
+            ..OriginTimeouts::default()
+        };
+        let read_and_write = OriginTimeouts {
+            read_seconds: read_only.read_seconds,
+            ..write_only
+        };
+        let ws = peer_with_policy(&applied, Some(&read_and_write), true);
+        let normal = peer_with_policy(&applied, Some(&read_and_write), false);
+        let equivalent = peer_with_policy(&applied, Some(&write_only), true);
+        assert_eq!(ws.options.alpn.to_string(), ALPN::H1.to_string());
+        assert_eq!(ws.options.read_timeout, None);
+        assert_eq!(ws.options.write_timeout, Some(Duration::from_secs(4)));
+        assert_ne!(inherited.reuse_hash(), ws.reuse_hash());
+        assert_ne!(normal.reuse_hash(), ws.reuse_hash());
+        assert_eq!(ws.reuse_hash(), equivalent.reuse_hash());
     }
 }

@@ -4193,6 +4193,10 @@ definitions:
         type: string
       origin_scheme:
         type: string
+      origin_timeouts:
+        allOf:
+        - $ref: '#/definitions/github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts'
+        description: 更新時省略或傳 null 保留原值，傳空物件則清除覆寫值。
       origin_uri:
         type: string
       origin_url:
@@ -4270,6 +4274,8 @@ definitions:
         type: string
       origin_id:
         type: integer
+      origin_timeouts:
+        $ref: '#/definitions/github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts'
       origin_url:
         type: string
       pages_project_id:
@@ -6937,6 +6943,29 @@ definitions:
       pending_mutations:
         type: integer
       total_rows:
+        type: integer
+    type: object
+  github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts:
+    properties:
+      connect_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      idle_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      read_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      total_connect_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      write_seconds:
+        maximum: 86400
+        minimum: 1
         type: integer
     type: object
   github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.PoWConfig:

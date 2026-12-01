@@ -485,6 +485,32 @@
     "dragRule": "Drag {name}",
     "moveUpRule": "Move {name} up",
     "moveDownRule": "Move {name} down",
+    "originTimeouts": {
+      "inherit": "Inherit node setting",
+      "invalidSeconds": "Enter a whole number from 1 to {max} seconds or leave blank.",
+      "invalidTotal": "Total connection timeout must be at least the TCP connection timeout.",
+      "saved": "Origin timeout settings saved",
+      "connect_seconds": {
+        "label": "TCP connection timeout (seconds)",
+        "hint": "Maximum wait to establish an upstream TCP connection, also capped by the total connection timeout."
+      },
+      "total_connect_seconds": {
+        "label": "Total connection timeout (seconds)",
+        "hint": "Maximum wait to establish a new connection, including TCP and the TLS handshake."
+      },
+      "read_seconds": {
+        "label": "Read timeout (seconds)",
+        "hint": "Maximum wait when reading the upstream response. WebSocket upgrade requests are exempt."
+      },
+      "write_seconds": {
+        "label": "Write timeout (seconds)",
+        "hint": "Maximum wait when writing request data to the upstream."
+      },
+      "idle_seconds": {
+        "label": "Idle timeout (seconds)",
+        "hint": "Time an unused upstream connection can remain in the pool."
+      }
+    },
     "sections": {
       "domains": "Domain settings",
       "domainsDesc": "Maintain the site identifier and choose bound domains from a Zone.",
@@ -492,6 +518,8 @@
       "limitsDesc": "Set connection limits and rate limits (can inherit global defaults).",
       "proxy": "Reverse proxy",
       "proxyDesc": "Configure the primary origin and upstream addresses.",
+      "timeouts": "Origin timeouts",
+      "timeoutsDesc": "Values are in seconds. Leave a field blank to inherit the Edge node setting. Tunnel sites apply these settings to the connection from Edge to the relay. Pages sites apply them to API proxy requests.",
       "cache": "Cache",
       "cacheDesc": "Configure the site cache policy.",
       "waf": "WAF",

@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { NextIntlClientProvider } from 'next-intl';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   findMatchingCertificate,
@@ -12,12 +13,16 @@ import {
   getRouteDomainsLabel,
   getUpstreamSummary,
 } from '@/app/(main)/proxy-routes/components/helpers';
+import { TimeoutsSection } from '@/app/(main)/proxy-routes/detail/components/timeouts-section';
+import { ProxyRouteService } from '@/lib/services/openflare';
 import type {
   ProxyRouteItem,
   TlsCertificateItem,
   TlsCertificateListItem,
 } from '@/lib/services/openflare';
 import { getErrorMessage } from '@/lib/utils';
+import { common } from '@/messages/fragments/core.zh-CN.json';
+import { proxyRoutes } from '@/messages/fragments/websites.zh-CN.json';
 
 describe('F13 websites, proxy routes, and certificate utilities', () => {
   it('resolves unknown errors safely with fallback', () => {
@@ -93,6 +98,7 @@ describe('F13 websites, proxy routes, and certificate utilities', () => {
       values?.id ? `${key}:${values.id}` : key;
 
     expect(getProxyRouteConfigSection('waf')).toBe('waf');
+    expect(getProxyRouteConfigSection('timeouts')).toBe('timeouts');
     expect(getProxyRouteConfigSection('invalid')).toBe('domains');
 
     const route = {
@@ -109,5 +115,132 @@ describe('F13 websites, proxy routes, and certificate utilities', () => {
     expect(getUpstreamSummary(route, t)).toBe(
       'Tunnel → https://127.0.0.1:8443',
     );
+  });
+});
+
+describe('proxy route origin timeouts', () => {
+  const route = {
+    id: 42,
+    site_name: 'example.com',
+    origin_url: 'https://origin.example.com',
+    origin_timeouts: { connect_seconds: 5, total_connect_seconds: 10 },
+  } as ProxyRouteItem;
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function renderTimeouts() {
+    const onRouteUpdate = vi.fn();
+    render(
+      <NextIntlClientProvider
+        locale='zh-CN'
+        messages={{ common, proxyRoutes }}
+        timeZone='Asia/Shanghai'
+      >
+        <TimeoutsSection route={route} onRouteUpdate={onRouteUpdate} />
+      </NextIntlClientProvider>,
+    );
+    return onRouteUpdate;
+  }
+
+  it('renders Chinese labels and prefills explicit values', () => {
+    renderTimeouts();
+
+    expect(screen.getByText('回源超时')).toBeVisible();
+    expect(screen.getByLabelText('TCP 连接超时（秒）')).toHaveValue('5');
+    expect(screen.getByLabelText('总连接超时（秒）')).toHaveValue('10');
+    for (const label of [
+      '读取超时（秒）',
+      '写入超时（秒）',
+      '空闲超时（秒）',
+    ]) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveValue('');
+      expect(field).toHaveAttribute('placeholder', '沿用节点设置');
+    }
+  });
+
+  it.each(['0', '86401', '1.5'])(
+    'rejects invalid seconds (%s)',
+    async (value) => {
+      const update = vi
+        .spyOn(ProxyRouteService, 'update')
+        .mockResolvedValue(route);
+      renderTimeouts();
+
+      const read = screen.getByLabelText('读取超时（秒）');
+      fireEvent.change(read, { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+      expect(await screen.findByText(/请输入 1 到/)).toBeVisible();
+      expect(read).toHaveAttribute('aria-invalid', 'true');
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a total connection timeout below the TCP connection timeout', async () => {
+    const update = vi
+      .spyOn(ProxyRouteService, 'update')
+      .mockResolvedValue(route);
+    renderTimeouts();
+
+    fireEvent.change(screen.getByLabelText('总连接超时（秒）'), {
+      target: { value: '4' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(
+      await screen.findByText('总连接超时不能小于 TCP 连接超时。'),
+    ).toBeVisible();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('sends explicit integer seconds and omits blank fields', async () => {
+    const origin_timeouts = {
+      connect_seconds: 5,
+      read_seconds: 86400,
+      write_seconds: 1,
+    };
+    const updated = { ...route, origin_timeouts };
+    const update = vi
+      .spyOn(ProxyRouteService, 'update')
+      .mockResolvedValue(updated);
+    const onRouteUpdate = renderTimeouts();
+
+    fireEvent.change(screen.getByLabelText('总连接超时（秒）'), {
+      target: { value: '' },
+    });
+    fireEvent.change(screen.getByLabelText('读取超时（秒）'), {
+      target: { value: '86400' },
+    });
+    fireEvent.change(screen.getByLabelText('写入超时（秒）'), {
+      target: { value: '1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(onRouteUpdate).toHaveBeenCalledWith(updated));
+    expect(update).toHaveBeenCalledExactlyOnceWith(
+      route.id,
+      expect.objectContaining({ site_name: route.site_name }),
+    );
+    expect(update.mock.calls[0]?.[1].origin_timeouts).toStrictEqual(
+      origin_timeouts,
+    );
+  });
+
+  it('sends an empty timeout object when all overrides are cleared', async () => {
+    const updated = { ...route, origin_timeouts: undefined };
+    const update = vi
+      .spyOn(ProxyRouteService, 'update')
+      .mockResolvedValue(updated);
+    const onRouteUpdate = renderTimeouts();
+
+    for (const label of ['TCP 连接超时（秒）', '总连接超时（秒）']) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(onRouteUpdate).toHaveBeenCalledWith(updated));
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[1].origin_timeouts).toStrictEqual({});
   });
 });

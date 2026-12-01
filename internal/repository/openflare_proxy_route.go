@@ -110,12 +110,16 @@ func CreateProxyRouteRecordTx(tx *gorm.DB, route *model.ProxyRoute) error {
 
 // UpdateProxyRouteRecord 更新代理规则。
 func UpdateProxyRouteRecord(ctx context.Context, route *model.ProxyRoute) error {
-	return UpdateProxyRouteRecordTx(db.DB(ctx), route)
+	return UpdateProxyRouteRecordTx(db.DB(ctx), route, false)
 }
 
-// UpdateProxyRouteRecordTx updates a proxy route within an existing transaction.
-func UpdateProxyRouteRecordTx(tx *gorm.DB, route *model.ProxyRoute) error {
-	return tx.Model(&model.ProxyRoute{}).Where("id = ?", route.ID).Updates(proxyRouteUpdateMap(route)).Error
+// UpdateProxyRouteRecordTx 在交易中更新路由，僅在請求明確提供覆寫物件時寫入回源逾時設定。
+func UpdateProxyRouteRecordTx(tx *gorm.DB, route *model.ProxyRoute, replaceOriginTimeouts bool) error {
+	updates := proxyRouteUpdateMap(route)
+	if replaceOriginTimeouts {
+		updates["origin_timeouts_json"] = route.OriginTimeoutsJSON
+	}
+	return tx.Model(&model.ProxyRoute{}).Where("id = ?", route.ID).Updates(updates).Error
 }
 
 // UpdateProxyRouteFieldsTx writes only the selected fields of a locked route.

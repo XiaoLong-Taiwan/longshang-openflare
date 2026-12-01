@@ -34567,6 +34567,14 @@ const docTemplate = `{
                 "origin_scheme": {
                     "type": "string"
                 },
+                "origin_timeouts": {
+                    "description": "更新時省略或傳 null 保留原值，傳空物件則清除覆寫值。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts"
+                        }
+                    ]
+                },
                 "origin_uri": {
                     "type": "string"
                 },
@@ -34682,6 +34690,9 @@ const docTemplate = `{
                 },
                 "origin_id": {
                     "type": "integer"
+                },
+                "origin_timeouts": {
+                    "$ref": "#/definitions/github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts"
                 },
                 "origin_url": {
                     "type": "string"
@@ -38696,6 +38707,36 @@ const docTemplate = `{
                 },
                 "total_rows": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_Wavelet_internal_openflare_edgeconfig.OriginTimeouts": {
+            "type": "object",
+            "properties": {
+                "connect_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "idle_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "read_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "total_connect_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "write_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
                 }
             }
         },

@@ -28,6 +28,59 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRefreshSiteSnapshotEncodesOriginTimeoutOverrides(t *testing.T) {
+	t.Cleanup(setupConfigVersionTestDB(t))
+	ctx := context.Background()
+	zone := &model.Zone{Domain: "timeout.example.com"}
+	require.NoError(t, db.DB(ctx).Create(zone).Error)
+	for _, tc := range []struct{ name, stored string }{
+		{"inherits", ""},
+		{"overrides", `{"connect_seconds":1,"total_connect_seconds":86400,"read_seconds":null,"write_seconds":2,"idle_seconds":3,"unknown":"do-not-publish"}`},
+	} {
+		route := &model.ProxyRoute{SiteName: tc.name, OriginURL: "http://origin.example.com", Enabled: true, OriginTimeoutsJSON: tc.stored}
+		require.NoError(t, repository.CreateProxyRouteRecord(ctx, route))
+		require.NoError(t, db.DB(ctx).Create(&model.ZoneDomain{
+			ZoneID: zone.ID, ProxyRouteID: &route.ID, Domain: tc.name + ".timeout.example.com",
+		}).Error)
+	}
+	require.NoError(t, RefreshSiteSnapshot(ctx))
+	version, err := repository.GetActivePingoraConfigVersion(ctx)
+	require.NoError(t, err)
+	payload, err := edgeconfig.Encode(version.SnapshotJSON, version.SupportFilesJSON)
+	require.NoError(t, err)
+	assert.NotContains(t, payload, "do-not-publish")
+	assert.NotContains(t, payload, "origin_timeouts_json")
+	var envelope edgeconfig.Envelope
+	require.NoError(t, json.Unmarshal([]byte(payload), &envelope))
+	var snapshot struct {
+		Routes []map[string]json.RawMessage `json:"routes"`
+	}
+	require.NoError(t, json.Unmarshal(envelope.Snapshot, &snapshot))
+	require.Len(t, snapshot.Routes, 2)
+	for _, route := range snapshot.Routes {
+		switch string(route["site_name"]) {
+		case `"inherits"`:
+			assert.NotContains(t, route, "origin_timeouts")
+		case `"overrides"`:
+			assert.JSONEq(t, `{"connect_seconds":1,"total_connect_seconds":86400,"write_seconds":2,"idle_seconds":3}`, string(route["origin_timeouts"]))
+		default:
+			t.Fatalf("unexpected site_name: %s", route["site_name"])
+		}
+	}
+	var document edgeconfig.Document
+	require.NoError(t, json.Unmarshal(envelope.Snapshot, &document))
+	for _, route := range document.Routes {
+		if route.SiteName == "inherits" {
+			assert.Nil(t, route.OriginTimeouts)
+		} else {
+			require.NotNil(t, route.OriginTimeouts)
+			assert.Nil(t, route.OriginTimeouts.ReadSeconds)
+			require.NotNil(t, route.OriginTimeouts.IdleSeconds)
+			assert.Equal(t, 3, *route.OriginTimeouts.IdleSeconds)
+		}
+	}
+}
+
 func TestRefreshSiteSnapshotCreatesAlignedPingoraPayload(t *testing.T) {
 	cleanup := setupConfigVersionTestDB(t)
 	defer cleanup()

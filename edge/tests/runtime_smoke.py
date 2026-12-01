@@ -445,7 +445,8 @@ def attack_flow(group_id, level):
 def release(seq, origin, tls_origin, certificate, key, *, empty=False, ws_origin=None):
     routes = [
             route(origin, 1, "edge.test", origin_host="origin.test"),
-            route(origin, 2, "h1.edge.test", enable_http2=False),
+            route(origin, 2, "h1.edge.test", enable_http2=False,
+                  origin_timeouts={"read_seconds": 10}),
             route(origin, 3, "login.edge.test", basic_auth_username="alice",
                   basic_auth_password="fixture-password", site_auth_ttl_hours=1,
                   site_auth_key="a" * 64),
@@ -841,6 +842,7 @@ def main(binary):
                 wake()
                 wait_for(lambda: json.loads(state_file.read_text())["settings"]["read_timeout"] == 1, seconds=3)
                 assert request("edge.test", "/slow-origin")[0] != 200
+                assert request("h1.edge.test", "/slow-origin")[::3] == (200, "slow origin")
                 assert (path / "edge.log").read_text().count("starting Pingora workers") == 2
                 assert "performance.v1" not in server.pulls
 

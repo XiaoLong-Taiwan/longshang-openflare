@@ -48,6 +48,30 @@ func createZoneDomain(t *testing.T, ctx context.Context, domain string, certID *
 	return item
 }
 
+func TestStaleFullProxyRouteUpdatePreservesOriginTimeouts(t *testing.T) {
+	t.Cleanup(setupProxyRouteTestDB(t))
+	ctx := context.Background()
+	const previous = `{"read_seconds":5}`
+	const current = `{"read_seconds":20}`
+	route := &model.ProxyRoute{SiteName: "stale-update", OriginTimeoutsJSON: previous}
+	require.NoError(t, repository.CreateProxyRouteRecord(ctx, route))
+	stale, err := repository.GetProxyRouteByID(ctx, route.ID)
+	require.NoError(t, err)
+	require.Equal(t, previous, stale.OriginTimeoutsJSON)
+	route.OriginTimeoutsJSON = current
+	require.NoError(t, repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
+		return repository.UpdateProxyRouteRecordTx(tx, route, true)
+	}))
+	stale.SiteName = "updated-by-older-client"
+	require.NoError(t, repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
+		return repository.UpdateProxyRouteRecordTx(tx, stale, false)
+	}))
+	saved, err := repository.GetProxyRouteByID(ctx, route.ID)
+	require.NoError(t, err)
+	assert.Equal(t, current, saved.OriginTimeoutsJSON)
+	assert.Equal(t, stale.SiteName, saved.SiteName)
+}
+
 func TestCreateProxyRouteBindsZoneDomains(t *testing.T) {
 	cleanup := setupProxyRouteTestDB(t)
 	defer cleanup()
