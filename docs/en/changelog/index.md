@@ -4,6 +4,10 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+## [v4.2.2.3] - 2026-12-01
+
+- In Proxy Routes → Origin Timeouts, set TCP connect, total connect, read, write, and connection pool idle timeouts per site. Blank fields inherit the Edge node settings. The new settings require Edge v4.2.2.3 or later.
+
 ## [v4.2.2.2] - 2026-11-29
 
 - Integrated the last upstream updates before the Elastic License 2.0 switch and retained Apache-2.0.
