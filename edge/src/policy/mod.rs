@@ -200,6 +200,7 @@ mod tests {
             domain_cert_ids: vec![0],
             origin_url: String::new(),
             origin_host: String::new(),
+            origin_timeouts: None,
             custom_headers: vec![],
             cache: None,
             upstreams: vec![],

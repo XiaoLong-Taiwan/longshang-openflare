@@ -29,6 +29,7 @@ import { LimitsSection } from './components/limits-section';
 import { ProxySection } from './components/proxy-section';
 import { PoWSection } from './components/pow-section';
 import { RouteHeader } from './components/route-header';
+import { TimeoutsSection } from './components/timeouts-section';
 import { WafSection } from './components/waf-section';
 
 export function ProxyRouteDetailPageClient() {
@@ -135,17 +136,19 @@ export function ProxyRouteDetailPageClient() {
         }
         className='w-full'
       >
-        <TabsList variant='line' className='w-fit inline-flex gap-8 mb-6'>
-          {getProxyRouteConfigSections(t).map((section) => (
-            <TabsTrigger
-              key={section.key}
-              value={section.key}
-              className='px-0 pb-2 text-xs font-semibold'
-            >
-              {section.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className='mb-5 min-w-0 overflow-x-auto pb-2'>
+          <TabsList variant='line' className='gap-4 md:gap-8'>
+            {getProxyRouteConfigSections(t).map((section) => (
+              <TabsTrigger
+                key={section.key}
+                value={section.key}
+                className='px-0 pb-2 text-xs font-semibold'
+              >
+                {section.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
 
         <TabsContent value='domains' className='focus-visible:outline-none'>
           <DomainSection {...sectionProps} />
@@ -155,6 +158,9 @@ export function ProxyRouteDetailPageClient() {
         </TabsContent>
         <TabsContent value='proxy' className='focus-visible:outline-none'>
           <ProxySection {...sectionProps} />
+        </TabsContent>
+        <TabsContent value='timeouts' className='focus-visible:outline-none'>
+          <TimeoutsSection {...sectionProps} />
         </TabsContent>
         <TabsContent value='cache' className='focus-visible:outline-none'>
           <CacheSection {...sectionProps} />

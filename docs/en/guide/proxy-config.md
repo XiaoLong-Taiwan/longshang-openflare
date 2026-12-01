@@ -21,6 +21,12 @@ Second-level wildcards such as `*.s3.example.com` require a certificate SAN expl
 
 When the upstream is an IP address and **Origin Host Header** is empty, edge nodes use the visitor's `Host` for upstream TLS SNI, certificate verification, and HTTP `Host`; set **Origin Host Header** if the origin expects a fixed hostname.
 
+### Origin timeouts (optional)
+
+Open the site under **Proxy Routes** and select **Origin timeouts** to set the TCP connection, total connection (including the TLS handshake), response read, request write, and connection pool idle timeouts. Enter `1–86400` seconds per field or leave it blank to inherit the [Edge node performance policy](./performance-policies.md). If you set both connection timeouts, the total must be at least the TCP connection timeout.
+
+Edge nodes running `v4.2.2.3` or later apply the settings after syncing. On Tunnel sites the settings apply between Edge and the relay. On Pages sites they apply to API proxy requests. WebSocket upgrades retain their default read timeout behavior.
+
 ### Access authentication (optional)
 
 1. Bind TLS certificates to every domain on the route (plain HTTP requests automatically redirect to HTTPS).

@@ -603,6 +603,8 @@ fn restore_snapshot_from_str(document: &str) -> Result<Option<AppliedConfig>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::config::OriginTimeouts;
+    use serde_json::{json, Value};
 
     fn payload(cert: u64) -> String {
         serde_json::json!({
@@ -633,6 +635,74 @@ mod tests {
         assert!(decode("v1", "checksum", 1, "bad", &payload).is_err());
     }
 
+    fn decode_with_origin_timeouts(timeouts: Value) -> Result<AppliedConfig> {
+        let mut body: Value = serde_json::from_str(&payload(0)).unwrap();
+        body["snapshot"]["routes"][0]["origin_timeouts"] = timeouts;
+        let body = body.to_string();
+        let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+        decode("v1", "checksum", 1, &digest, &body)
+    }
+
+    #[test]
+    fn normalizes_empty_and_null_origin_timeouts() {
+        for timeouts in [Value::Null, json!({}), json!({"read_seconds": null})] {
+            let decoded = decode_with_origin_timeouts(timeouts).unwrap();
+            assert_eq!(decoded.config.routes[0].origin_timeouts, None);
+        }
+    }
+
+    #[test]
+    fn decodes_partial_origin_timeouts_at_the_bounds() {
+        let decoded = decode_with_origin_timeouts(json!({
+            "connect_seconds": 86_400,
+            "read_seconds": 1,
+        }))
+        .unwrap();
+        assert_eq!(
+            decoded.config.routes[0].origin_timeouts,
+            Some(OriginTimeouts {
+                connect_seconds: Some(86_400),
+                read_seconds: Some(1),
+                ..OriginTimeouts::default()
+            })
+        );
+        assert!(decode_with_origin_timeouts(json!({
+            "connect_seconds": 5,
+            "total_connect_seconds": 5,
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_origin_timeouts_from_snapshot() {
+        for field in [
+            "connect_seconds",
+            "total_connect_seconds",
+            "read_seconds",
+            "write_seconds",
+            "idle_seconds",
+        ] {
+            for invalid in [json!(0), json!(86_401), json!(-1), json!(1.5), json!("3")] {
+                let timeouts = json!({(field): invalid});
+                assert!(
+                    decode_with_origin_timeouts(timeouts.clone()).is_err(),
+                    "accepted invalid origin_timeouts: {timeouts}"
+                );
+            }
+        }
+        for timeouts in [
+            json!({"connect_seconds": 10, "total_connect_seconds": 9}),
+            json!([]),
+            json!([1, 2, 3, 4, 5]),
+            json!(false),
+        ] {
+            assert!(
+                decode_with_origin_timeouts(timeouts.clone()).is_err(),
+                "accepted invalid origin_timeouts: {timeouts}"
+            );
+        }
+    }
+
     #[test]
     fn snapshot_round_trips_and_restores_the_previous_snapshot() {
         let payload = payload(0);
@@ -646,6 +716,7 @@ mod tests {
         let restored = SnapshotStore::open(state_dir.path()).current().unwrap();
         assert_eq!(restored.release_sequence, 8);
         assert_eq!(restored.payload_json, payload);
+        assert_eq!(restored.config.routes[0].origin_timeouts, None);
         std::fs::write(state_dir.path().join("snapshot.json"), "broken").unwrap();
         let restored = SnapshotStore::open(state_dir.path()).current().unwrap();
         assert_eq!(restored.release_sequence, 7);

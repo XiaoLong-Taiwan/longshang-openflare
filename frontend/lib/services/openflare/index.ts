@@ -67,6 +67,7 @@ export type {
   ProxyRouteCustomHeader,
   ProxyRouteItem,
   ProxyRouteMutationPayload,
+  ProxyRouteOriginTimeouts,
   ProxyRoutePoWConfig,
   ProxyRouteZoneDomain,
   ReleaseChannel,

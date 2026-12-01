@@ -128,6 +128,12 @@ pub struct Route {
     pub origin_url: String,
     #[serde(default)]
     pub origin_host: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_origin_timeouts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin_timeouts: Option<OriginTimeouts>,
     #[serde(default)]
     pub custom_headers: Vec<CustomHeader>,
     #[serde(skip)]
@@ -160,6 +166,59 @@ pub struct Route {
     pub tunnel_id: Option<u64>,
     #[serde(default, rename = "pages_deployment")]
     pub pages: Option<PagesDeployment>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct OriginTimeouts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_connect_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_seconds: Option<u64>,
+}
+
+fn deserialize_origin_timeouts<'de, D>(deserializer: D) -> Result<Option<OriginTimeouts>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // 透過 flatten 限定為物件，避免 Serde 將陣列當成依序排列的欄位。
+    #[derive(Deserialize)]
+    struct Object {
+        #[serde(flatten)]
+        timeouts: OriginTimeouts,
+    }
+
+    let Some(Object { timeouts }) = Option::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    for (field, value) in [
+        ("connect_seconds", timeouts.connect_seconds),
+        ("total_connect_seconds", timeouts.total_connect_seconds),
+        ("read_seconds", timeouts.read_seconds),
+        ("write_seconds", timeouts.write_seconds),
+        ("idle_seconds", timeouts.idle_seconds),
+    ] {
+        if value.is_some_and(|seconds| !(1..=86_400).contains(&seconds)) {
+            return Err(serde::de::Error::custom(format_args!(
+                "origin_timeouts.{field} must be between 1 and 86400 seconds"
+            )));
+        }
+    }
+    if timeouts
+        .connect_seconds
+        .zip(timeouts.total_connect_seconds)
+        .is_some_and(|(connect, total)| total < connect)
+    {
+        return Err(serde::de::Error::custom(
+            "origin_timeouts.total_connect_seconds must be at least connect_seconds",
+        ));
+    }
+    Ok((timeouts != OriginTimeouts::default()).then_some(timeouts))
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

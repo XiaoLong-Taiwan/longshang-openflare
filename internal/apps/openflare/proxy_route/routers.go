@@ -4,6 +4,7 @@
 package proxy_route
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
@@ -72,8 +73,8 @@ func GetProxyRouteHandler(c *gin.Context) {
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/proxy-routes [post]
 func CreateProxyRouteHandler(c *gin.Context) {
-	var input Input
-	if !httpx.BindJSON(c, &input) {
+	input, ok := bindProxyRouteInput(c)
+	if !ok {
 		return
 	}
 	route, err := CreateProxyRoute(c.Request.Context(), input)
@@ -104,8 +105,8 @@ func UpdateProxyRouteHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input Input
-	if !httpx.BindJSON(c, &input) {
+	input, ok := bindProxyRouteInput(c)
+	if !ok {
 		return
 	}
 	route, err := UpdateProxyRoute(c.Request.Context(), id, input)
@@ -113,6 +114,24 @@ func UpdateProxyRouteHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(route))
+}
+
+func bindProxyRouteInput(c *gin.Context) (Input, bool) {
+	// 單獨解碼逾時物件，讓型別錯誤使用固定訊息，不回傳原始輸入。
+	var body struct {
+		Input
+		OriginTimeouts json.RawMessage `json:"origin_timeouts"`
+	}
+	if !httpx.BindJSON(c, &body) {
+		return Input{}, false
+	}
+	if len(body.OriginTimeouts) != 0 {
+		if err := json.Unmarshal(body.OriginTimeouts, &body.Input.OriginTimeouts); err != nil {
+			response.AbortBadRequest(c, errProxyRouteOriginTimeoutFormat)
+			return Input{}, false
+		}
+	}
+	return body.Input, true
 }
 
 // DeleteProxyRouteHandler 删除代理规则。

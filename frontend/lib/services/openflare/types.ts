@@ -375,6 +375,7 @@ export type ProxyRouteConfigSection =
   | 'domains'
   | 'limits'
   | 'proxy'
+  | 'timeouts'
   | 'cache'
   | 'waf'
   | 'pow'
@@ -410,6 +411,14 @@ export interface ProxyRouteZoneDomain {
   cert_id: number | null;
 }
 
+export interface ProxyRouteOriginTimeouts {
+  connect_seconds?: number;
+  total_connect_seconds?: number;
+  read_seconds?: number;
+  write_seconds?: number;
+  idle_seconds?: number;
+}
+
 export interface ProxyRouteItem {
   id: number;
   site_name: string;
@@ -420,6 +429,7 @@ export interface ProxyRouteItem {
   origin_host: string;
   upstreams: string;
   upstream_list: string[];
+  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2: boolean;
@@ -459,6 +469,7 @@ export interface ProxyRouteMutationPayload {
   origin_uri: string;
   origin_host: string;
   upstreams: string[];
+  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2?: boolean;

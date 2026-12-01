@@ -44,6 +44,46 @@ func NormalizeTunnelTargetProtocol(raw string) string {
 	}
 }
 
+var (
+	ErrOriginTimeoutRange = errors.New("origin timeout is outside the allowed range")
+	ErrOriginTimeoutOrder = errors.New("total connect timeout is less than connect timeout")
+)
+
+// Validate 檢查已設定的回源逾時值及兩個連線逾時值的順序。
+func (t *OriginTimeouts) Validate() error {
+	if t == nil {
+		return nil
+	}
+	const maxSeconds = 86400
+	for _, seconds := range []*int{t.ConnectSeconds, t.TotalConnectSeconds, t.ReadSeconds, t.WriteSeconds, t.IdleSeconds} {
+		if seconds != nil && (*seconds < 1 || *seconds > maxSeconds) {
+			return ErrOriginTimeoutRange
+		}
+	}
+	if t.ConnectSeconds != nil && t.TotalConnectSeconds != nil && *t.TotalConnectSeconds < *t.ConnectSeconds {
+		return ErrOriginTimeoutOrder
+	}
+	return nil
+}
+
+// DecodeStoredOriginTimeouts 解碼已儲存的覆寫值；未設定時回傳 nil。
+func DecodeStoredOriginTimeouts(raw string) (*OriginTimeouts, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var timeouts OriginTimeouts
+	if err := json.Unmarshal([]byte(raw), &timeouts); err != nil {
+		return nil, errors.New("invalid stored origin timeouts")
+	}
+	if timeouts == (OriginTimeouts{}) {
+		return nil, nil
+	}
+	if err := timeouts.Validate(); err != nil {
+		return nil, err
+	}
+	return &timeouts, nil
+}
+
 // DecodeStoredCacheRules parses persisted JSON cache rules, trimming blanks and discarding empty entries.
 func DecodeStoredCacheRules(raw string) ([]string, error) {
 	text := strings.TrimSpace(raw)

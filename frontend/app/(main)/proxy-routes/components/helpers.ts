@@ -18,6 +18,7 @@ const proxyRouteConfigSectionKeys = [
   'domains',
   'limits',
   'proxy',
+  'timeouts',
   'cache',
   'waf',
   'pow',
@@ -40,6 +41,11 @@ export function getProxyRouteConfigSections(t: TranslateFn) {
       key: 'proxy' as const,
       label: t('sections.proxy'),
       description: t('sections.proxyDesc'),
+    },
+    {
+      key: 'timeouts' as const,
+      label: t('sections.timeouts'),
+      description: t('sections.timeoutsDesc'),
     },
     {
       key: 'cache' as const,
