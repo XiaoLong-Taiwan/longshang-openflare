@@ -95,7 +95,7 @@ func TestSelectLatestRelease(t *testing.T) {
 		},
 	}
 
-	release, asset, err := selectLatestRelease("Rain-kl/OpenFlare", releases)
+	release, asset, err := selectLatestRelease("Rain-kl/OpenFlare", releases, false)
 	if err != nil {
 		t.Fatalf("selectLatestRelease() error = %v", err)
 	}
@@ -130,7 +130,7 @@ func TestSelectLatestReleaseWithCustomRepo(t *testing.T) {
 		},
 	}
 
-	release, asset, err := selectLatestRelease("Rain-kl/PixezSync", releases)
+	release, asset, err := selectLatestRelease("Rain-kl/PixezSync", releases, false)
 	if err != nil {
 		t.Fatalf("selectLatestRelease() error = %v", err)
 	}
@@ -183,6 +183,29 @@ func TestExtractTarGzAndZip(t *testing.T) {
 	}
 }
 
+func TestExtractForkServerWithBundledNetIntel(t *testing.T) {
+	if runtime.GOOS == windowsOS {
+		t.Skip("Unix release archive")
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "release.tar.gz")
+	createTestTarGz(t, archive, map[string]struct {
+		body []byte
+		mode int64
+	}{
+		"openflare-server_v4.2.2.3_linux_amd64/openflare-server":  {[]byte("server executable"), 0o755},
+		"openflare-server_v4.2.2.3_linux_amd64/data/netintel/ASN": {[]byte("bundled data"), 0o644},
+	})
+	staged, err := extractArchiveBinary(context.Background(), "release.tar.gz", archive, dir, "wavelet", "XiaoLong-Taiwan/longshang-openflare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(staged)
+	if err != nil || string(got) != "server executable" {
+		t.Fatalf("staged executable = %q, error = %v", got, err)
+	}
+}
+
 func TestSafeArchivePathRejectsTraversal(t *testing.T) {
 	dst := t.TempDir()
 	for _, bad := range []string{"../escape", "/etc/passwd", ".", ".."} {
@@ -214,12 +237,12 @@ func TestPrepareUpgradeConcurrencyConflict(t *testing.T) {
 
 	firstDone := make(chan error, 1)
 	go func() {
-		_, _, err := mgr.prepareUpgrade(context.Background())
+		err := mgr.startUpgrade(context.Background(), false)
 		firstDone <- err
 	}()
 
 	<-started
-	_, _, secondErr := mgr.prepareUpgrade(context.Background())
+	secondErr := mgr.startUpgrade(context.Background(), false)
 	var apiErr *apiError
 	if !errors.As(secondErr, &apiErr) || apiErr.status != http.StatusConflict {
 		close(releaseRequest)
@@ -340,6 +363,183 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/update/apply", nil))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("dev apply status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestApplyUpdateContinuesAfterRequestCancellation(t *testing.T) {
+	if runtime.GOOS == windowsOS {
+		t.Skip("Unix in-place upgrade")
+	}
+	const repo = "XiaoLong-Taiwan/longshang-openflare"
+	const tag = "v4.2.2.3"
+	setupUpdaterDB(t, repo)
+	originalVersion, originalManager := buildinfo.Version, defaultManager
+	t.Cleanup(func() { buildinfo.Version, defaultManager = originalVersion, originalManager })
+	buildinfo.Version = "v4.2.2.2"
+	assetName := "openflare-server_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	payload, err := json.Marshal([]githubRelease{{TagName: tag, Assets: []releaseAsset{{
+		Name: assetName, BrowserDownloadURL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + assetName,
+		State: "uploaded", Size: 128,
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	downloadContext := make(chan error, 1)
+	defaultManager = &manager{client: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "api.github.com" {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(payload))}, nil
+		}
+		// Wait until the client has received the acknowledgement and disconnected.
+		<-requestCtx.Done()
+		downloadContext <- req.Context().Err()
+		return nil, errors.New("private transport error")
+	})}
+	r := gin.New()
+	r.Use(response.ErrorHandlerMiddleware())
+	r.POST("/apply", ApplyUpdate)
+	r.GET("/status", GetUpdateStatus)
+	post := func(ctx context.Context) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/apply", nil).WithContext(ctx))
+		return w
+	}
+	accepted := make(chan *httptest.ResponseRecorder, 1)
+	go func() { accepted <- post(requestCtx) }()
+	select {
+	case w := <-accepted:
+		if w.Code != http.StatusOK {
+			t.Fatalf("apply response = %d: %s", w.Code, w.Body)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		<-accepted
+		t.Fatal("apply blocked on the download")
+	}
+	if w := post(context.Background()); w.Code != http.StatusConflict {
+		t.Fatalf("second apply = %d, want 409", w.Code)
+	}
+	cancel()
+	select {
+	case err := <-downloadContext:
+		if err != nil {
+			t.Fatalf("download inherited request cancellation: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("background download did not run")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/status", nil))
+		if strings.Contains(w.Body.String(), `"upgrade_error":"failed to prepare application update"`) &&
+			strings.Contains(w.Body.String(), `"upgrade_in_progress":false`) && !strings.Contains(w.Body.String(), "private transport error") {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("status did not expose the sanitized background failure")
+}
+
+func TestAutoUpdaterChecksImmediatelyAndOnTick(t *testing.T) {
+	if runtime.GOOS == windowsOS {
+		t.Skip("Unix in-place upgrade")
+	}
+	const repo = "XiaoLong-Taiwan/longshang-openflare"
+	setupUpdaterDB(t, repo)
+	originalVersion := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = originalVersion })
+	buildinfo.Version = "v4.2.2.2"
+	const stable = "v4.2.2.3"
+	assetFor := func(tag string) releaseAsset {
+		name := "openflare-server_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+		return releaseAsset{Name: name, BrowserDownloadURL: "https://github.com/" + repo + "/releases/download/" + tag + "/" + name, State: "uploaded", Size: 128}
+	}
+	const preview = "v4.2.2.4-rc.1"
+	checks := make(chan struct{}, 2)
+	download := make(chan string, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	ticks := make(chan time.Time)
+	checked := 0
+	mgr := &manager{client: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "api.github.com" {
+			checked++
+			checks <- struct{}{}
+			tag := "v4.2.2.2"
+			if checked == 2 {
+				tag = stable
+			}
+			payload, err := json.Marshal([]githubRelease{
+				{TagName: preview, Assets: []releaseAsset{assetFor(preview)}},
+				{TagName: tag, Assets: []releaseAsset{assetFor(tag)}},
+			})
+			if err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(payload))}, nil
+		}
+		download <- req.URL.String()
+		return nil, errors.New("fixture stops before installing")
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr.runAutoUpdates(ctx, ticks)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	select {
+	case <-checks:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no initial release check")
+	}
+	select {
+	case ticks <- time.Time{}:
+	case <-time.After(3 * time.Second):
+		t.Fatal("updater did not wait for the next tick")
+	}
+	select {
+	case got := <-download:
+		if want := assetFor(stable).BrowserDownloadURL; got != want {
+			t.Fatalf("automatic download URL = %s, want %s", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("scheduled check did not download the newer stable release")
+	}
+}
+
+func TestReplaceAndRestartRestoresOriginalOnExecFailure(t *testing.T) {
+	if runtime.GOOS == windowsOS {
+		t.Skip("Unix in-place upgrade")
+	}
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "server")
+	original := []byte("original server")
+	if err := os.WriteFile(executable, original, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(staged, []byte("not an executable format"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceAndRestart(context.Background(), executable, staged); err == nil {
+		t.Fatal("expected exec to fail")
+	}
+	got, err := os.ReadFile(executable)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("installed executable = %q, error = %v, want original", got, err)
+	}
+}
+
+func TestDownloadArchiveRejectsSameSizeDigestMismatch(t *testing.T) {
+	asset := releaseAsset{Size: 3, BrowserDownloadURL: "https://github.com/owner/repo/releases/download/v1.0.0/server.tar.gz",
+		Digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"} // SHA-256 of abc.
+	client := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("xyz"))}, nil
+	})
+	err := downloadArchive(context.Background(), client, asset, filepath.Join(t.TempDir(), "server.tar.gz"))
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 digest mismatch") {
+		t.Fatalf("downloadArchive returned %v; want digest mismatch", err)
 	}
 }
 

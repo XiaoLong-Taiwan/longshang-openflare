@@ -460,7 +460,15 @@
       "saveConfig": "Save configuration"
     },
     "info": {
-      "upgradeVerified": "Upgrade package verified. Service is restarting.",
+      "upgradeAccepted": "Upgrade request accepted. Waiting for the target version to start.",
+      "upgradeInProgress": "Upgrade in progress. The service may be temporarily unavailable.",
+      "upgradeReconnecting": "Waiting to reconnect to the service and verify the running version.",
+      "upgradeCompleted": "Upgrade complete. The service is running {version}.",
+      "upgradeUnconfirmed": "Could not confirm that the service is running {version}. Version checks will continue.",
+      "upgradeBackgroundError": "Upgrade failed: {reason}",
+      "upgradePrepareFailed": "Could not prepare the application update.",
+      "upgradeRestartFailed": "Could not replace the application binary and restart the service.",
+      "upgradeUnavailable": "An automatic upgrade is currently unavailable.",
       "applyUpgradeFailed": "Failed to apply upgrade",
       "appUpdate": "Application update",
       "appUpdateDesc": "Check upstream GitHub Actions Release and upgrade the current service",

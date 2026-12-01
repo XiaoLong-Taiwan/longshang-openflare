@@ -8,6 +8,8 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -32,20 +35,23 @@ import (
 )
 
 const (
-	githubAPIBaseURL = "https://api.github.com"
-	maxArchiveSize   = int64(1024 * 1024 * 1024)
-	maxReleaseSize   = int64(4 * 1024 * 1024)
-	repositoryParts  = 2
-	windowsOS        = "windows"
-	archiveFileMode  = 0o600
-	stagedBinaryMode = 0o700
-	restartDelay     = time.Second
+	githubAPIBaseURL  = "https://api.github.com"
+	maxArchiveSize    = int64(1024 * 1024 * 1024)
+	maxReleaseSize    = int64(4 * 1024 * 1024)
+	windowsOS         = "windows"
+	archiveFileMode   = 0o600
+	stagedBinaryMode  = 0o700
+	restartDelay      = time.Second
+	releaseTimeout    = 8 * time.Second
+	upgradeTimeout    = 10 * time.Minute
+	autoCheckInterval = 5 * time.Minute
 )
 
 type releaseAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
 	State              string `json:"state"`
 }
 
@@ -75,6 +81,8 @@ type Status struct {
 	UpstreamRepository string `json:"upstream_repository"`
 	AssetName          string `json:"asset_name"`
 	Platform           string `json:"platform"`
+	UpgradeInProgress  bool   `json:"upgrade_in_progress"`
+	UpgradeError       string `json:"upgrade_error"`
 }
 
 type releaseClient interface {
@@ -85,10 +93,32 @@ type manager struct {
 	client    releaseClient
 	mu        sync.Mutex
 	upgrading bool
+	active    *Status
+	failed    *Status
 }
 
+var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+
 var defaultManager = &manager{
-	client: &http.Client{Timeout: 10 * time.Minute},
+	client: &http.Client{Timeout: upgradeTimeout, CheckRedirect: checkGitHubRedirect},
+}
+
+func checkGitHubRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 || len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" {
+		return errors.New("invalid GitHub redirect")
+	}
+	host := strings.ToLower(req.URL.Hostname())
+	switch via[0].URL.Hostname() {
+	case "api.github.com":
+		if host == "api.github.com" {
+			return nil
+		}
+	case "github.com":
+		if host == "github.com" || host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" {
+			return nil
+		}
+	}
+	return errors.New("unexpected GitHub redirect host")
 }
 
 func normalizeVersion(version string) (githubrelease.Version, bool) {
@@ -101,20 +131,16 @@ func parseRepository(raw string) (string, error) {
 		return "", newBadRequestError(errInvalidRepository)
 	}
 
-	if !strings.Contains(raw, "://") {
-		repo := strings.TrimSuffix(strings.Trim(raw, "/"), ".git")
-		if len(strings.Split(repo, "/")) == repositoryParts {
-			return repo, nil
+	if strings.Contains(raw, "://") {
+		parsed, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(parsed.Host, "github.com") || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return "", newBadRequestError(errInvalidRepository)
 		}
-		return "", newBadRequestError(errInvalidRepository)
+		raw = parsed.Path
 	}
-
-	parsed, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(parsed.Hostname(), "github.com") {
-		return "", newBadRequestError(errInvalidRepository)
-	}
-	repo := strings.TrimSuffix(strings.Trim(parsed.Path, "/"), ".git")
-	if len(strings.Split(repo, "/")) != repositoryParts {
+	repo := strings.TrimSuffix(strings.Trim(raw, "/"), ".git")
+	_, name, _ := strings.Cut(repo, "/")
+	if !repositoryPattern.MatchString(repo) || name == "." || name == ".." {
 		return "", newBadRequestError(errInvalidRepository)
 	}
 	return repo, nil
@@ -145,14 +171,14 @@ func expectedAssetNames(repo, tag string) []string {
 	return names
 }
 
-func selectLatestRelease(repo string, releases []githubRelease) (githubRelease, releaseAsset, error) {
+func selectLatestRelease(repo string, releases []githubRelease, stableOnly bool) (githubRelease, releaseAsset, error) {
 	var selected githubRelease
 	var selectedAsset releaseAsset
 	var selectedVersion githubrelease.Version
 
 	for _, release := range releases {
 		version, ok := normalizeVersion(release.TagName)
-		if release.Draft || !ok {
+		if release.Draft || !ok || (stableOnly && (release.Prerelease || version.IsPrerelease())) {
 			continue
 		}
 		expectedNames := expectedAssetNames(repo, release.TagName)
@@ -175,7 +201,9 @@ func selectLatestRelease(repo string, releases []githubRelease) (githubRelease, 
 	return selected, selectedAsset, nil
 }
 
-func (m *manager) fetchRelease(ctx context.Context, repo string) (githubRelease, releaseAsset, error) {
+func (m *manager) fetchRelease(ctx context.Context, repo string, stableOnly bool) (githubRelease, releaseAsset, error) {
+	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodGet,
@@ -210,11 +238,17 @@ func (m *manager) fetchRelease(ctx context.Context, repo string) (githubRelease,
 		return githubRelease{}, releaseAsset{}, newInternalError(errReleaseResponseInvalid, err)
 	}
 
-	release, asset, err := selectLatestRelease(repo, releases)
+	release, asset, err := selectLatestRelease(repo, releases, stableOnly)
 	if err != nil {
 		return githubRelease{}, releaseAsset{}, err
 	}
-	logger.InfoF(ctx, "[Updater] Selected latest compatible release: %s (Asset: %s)", release.TagName, asset.Name)
+	assetURL, err := url.Parse(asset.BrowserDownloadURL)
+	if err != nil || assetURL.Scheme != "https" || !strings.EqualFold(assetURL.Host, "github.com") ||
+		assetURL.User != nil || assetURL.RawQuery != "" || assetURL.ForceQuery || assetURL.Fragment != "" ||
+		!strings.EqualFold(assetURL.Path, "/"+repo+"/releases/download/"+release.TagName+"/"+asset.Name) ||
+		asset.Size <= 0 || asset.Size > maxArchiveSize {
+		return githubRelease{}, releaseAsset{}, newInternalError(errReleaseResponseInvalid, errors.New("invalid release asset metadata"))
+	}
 	return release, asset, nil
 }
 
@@ -229,12 +263,39 @@ func loadRepository(ctx context.Context) (string, error) {
 	return parseRepository(cfg.Value)
 }
 
-func (m *manager) status(ctx context.Context) (Status, releaseAsset, error) {
+func (m *manager) status(ctx context.Context) (Status, error) {
+	m.mu.Lock()
+	if m.active != nil {
+		status := *m.active
+		m.mu.Unlock()
+		return status, nil
+	}
+	m.mu.Unlock()
+
+	status, _, err := m.checkRelease(ctx, false)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != nil {
+		return *m.active, nil
+	}
+	if err != nil && m.failed != nil {
+		// Report the last upgrade failure even if GitHub is temporarily unavailable.
+		status = *m.failed
+		err = nil
+	}
+	status.UpgradeInProgress = m.upgrading
+	if m.failed != nil {
+		status.UpgradeError = m.failed.UpgradeError
+	}
+	return status, err
+}
+
+func (m *manager) checkRelease(ctx context.Context, stableOnly bool) (Status, releaseAsset, error) {
 	upstreamRepo, err := loadRepository(ctx)
 	if err != nil {
 		return Status{}, releaseAsset{}, err
 	}
-	release, asset, err := m.fetchRelease(ctx, upstreamRepo)
+	release, asset, err := m.fetchRelease(ctx, upstreamRepo, stableOnly)
 	if err != nil {
 		return Status{}, releaseAsset{}, err
 	}
@@ -275,6 +336,11 @@ func downloadArchive(ctx context.Context, client releaseClient, asset releaseAss
 
 	resp, err := client.Do(req)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			// Redirect URLs may contain temporary GitHub download credentials.
+			err = urlErr.Err
+		}
 		return fmt.Errorf("failed to download update asset: %w", err)
 	}
 	defer func() {
@@ -290,7 +356,8 @@ func downloadArchive(ctx context.Context, client releaseClient, asset releaseAss
 		return fmt.Errorf("failed to create update archive: %w", err)
 	}
 
-	written, err := io.Copy(file, io.LimitReader(resp.Body, maxArchiveSize+1))
+	hash := sha256.New()
+	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(resp.Body, asset.Size+1))
 	if err != nil {
 		_ = file.Close()
 		return fmt.Errorf("failed to write update archive: %w", err)
@@ -300,6 +367,9 @@ func downloadArchive(ctx context.Context, client releaseClient, asset releaseAss
 	}
 	if written > maxArchiveSize || written != asset.Size {
 		return fmt.Errorf("update archive size mismatch: got %d, want %d", written, asset.Size)
+	}
+	if asset.Digest != "" && !strings.EqualFold(asset.Digest, "sha256:"+hex.EncodeToString(hash.Sum(nil))) {
+		return errors.New("update archive SHA-256 digest mismatch")
 	}
 	logger.InfoF(ctx, "[Updater] Successfully downloaded release asset to %s", destination)
 	return nil
@@ -349,6 +419,7 @@ func getCandidateBinaryNames(executable, repo string) []string {
 		addName(repoName)
 	}
 	addName("wavelet")
+	addName("openflare-server")
 
 	return names
 }
@@ -463,7 +534,7 @@ func extractTarGz(ctx context.Context, archivePath, destination, targetName stri
 		if err != nil {
 			return "", err
 		}
-		if header.Name != binaryPathInArchive {
+		if header.Typeflag != tar.TypeReg || header.Name != binaryPathInArchive {
 			continue
 		}
 		target, err := writeStagedBinary(destination, targetName, reader)
@@ -486,7 +557,7 @@ func extractZip(ctx context.Context, archivePath, destination, targetName string
 	filesByName := make(map[string]*zip.File, len(reader.File))
 	var binaries []string
 	for _, file := range reader.File {
-		if !file.FileInfo().IsDir() && isLikelyBinary(file.Name, false, file.FileInfo().Mode()) {
+		if file.Mode().IsRegular() && isLikelyBinary(file.Name, false, file.Mode()) {
 			binaries = append(binaries, file.Name)
 			filesByName[file.Name] = file
 		}
@@ -525,38 +596,52 @@ func (m *manager) tryStartUpgrade() bool {
 	return true
 }
 
-func (m *manager) finishUpgrade() {
+func (m *manager) finishUpgrade(message string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.upgrading = false
+	if message != "" && m.active != nil {
+		failed := *m.active
+		failed.UpgradeInProgress = false
+		failed.UpgradeError = message
+		m.failed = &failed
+	}
+	m.active = nil
 }
 
-func (m *manager) prepareUpgrade(ctx context.Context) (string, string, error) {
+func (m *manager) startUpgrade(ctx context.Context, stableOnly bool) error {
 	if runtime.GOOS == windowsOS {
-		return "", "", newBadRequestError(errAutomaticUpgradeBlocked)
+		return newBadRequestError(errAutomaticUpgradeBlocked)
 	}
 	if _, ok := normalizeVersion(buildinfo.Version); !ok {
-		return "", "", newBadRequestError(errDevelopmentBuild)
+		return newBadRequestError(errDevelopmentBuild)
 	}
 	if !m.tryStartUpgrade() {
-		return "", "", newConflictError(errUpgradeAlreadyRunning)
+		return newConflictError(errUpgradeAlreadyRunning)
 	}
-
-	resetUpgrade := true
-	defer func() {
-		if resetUpgrade {
-			m.finishUpgrade()
+	status, asset, err := m.checkRelease(ctx, stableOnly)
+	if err != nil || !status.UpdateAvailable {
+		m.finishUpgrade("")
+		if err != nil {
+			return err
 		}
-	}()
-
-	status, asset, err := m.status(ctx)
-	if err != nil {
-		return "", "", err
+		return newBadRequestError(errAlreadyUpToDate)
 	}
-	if !status.UpdateAvailable {
-		return "", "", newBadRequestError(errAlreadyUpToDate)
-	}
+	status.UpgradeInProgress = true
+	m.mu.Lock()
+	m.active = &status
+	m.failed = nil
+	m.mu.Unlock()
 
+	background := ctx
+	if !stableOnly {
+		background = context.WithoutCancel(ctx)
+	}
+	util.Go(func() { m.runUpgrade(background, status, asset) })
+	return nil
+}
+
+func prepareUpgrade(ctx context.Context, client releaseClient, status Status, asset releaseAsset) (string, string, error) {
 	logger.InfoF(ctx, "[Updater] Preparing upgrade. current: %s, latest: %s", status.CurrentVersion, status.LatestVersion)
 
 	executable, err := os.Executable()
@@ -574,7 +659,7 @@ func (m *manager) prepareUpgrade(ctx context.Context) (string, string, error) {
 	}
 
 	archivePath := filepath.Join(tempDir, asset.Name)
-	if err := downloadArchive(ctx, m.client, asset, archivePath); err != nil {
+	if err := downloadArchive(ctx, client, asset, archivePath); err != nil {
 		// Cleanup is best effort because the download error is the actionable failure.
 		_ = os.RemoveAll(tempDir)
 		return "", "", newInternalError(errUpgradePrepareFailed, err)
@@ -591,8 +676,6 @@ func (m *manager) prepareUpgrade(ctx context.Context) (string, string, error) {
 		return "", "", newInternalError(errUpgradePrepareFailed, fmt.Errorf("extract update asset: %w", err))
 	}
 
-	logger.InfoF(ctx, "[Updater] Staged binary successfully prepared: %s", stagedBinary)
-	resetUpgrade = false
 	return executable, stagedBinary, nil
 }
 
@@ -604,14 +687,57 @@ func extractArchiveBinary(ctx context.Context, assetName, archivePath, tempDir, 
 	return extractTarGz(ctx, archivePath, tempDir, targetName, candidates)
 }
 
-func (m *manager) scheduleRestart(ctx context.Context, executable, stagedBinary string) {
-	logger.InfoF(ctx, "[Updater] upgrade prepared; restarting with %s", stagedBinary)
-	restartCtx := context.WithoutCancel(ctx)
-	util.Go(func() {
-		time.Sleep(restartDelay)
-		if err := replaceAndRestart(restartCtx, executable, stagedBinary); err != nil {
-			m.finishUpgrade()
-			logger.ErrorF(restartCtx, "[Updater] replace and restart failed: %v", err)
+func (m *manager) runUpgrade(ctx context.Context, status Status, asset releaseAsset) {
+	message := errUpgradePrepareFailed
+	defer func() { m.finishUpgrade(message) }()
+	ctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	defer cancel()
+	executable, stagedBinary, err := prepareUpgrade(ctx, m.client, status, asset)
+	if err != nil {
+		logger.ErrorF(ctx, "[Updater] %s: %v", message, errors.Join(err, errors.Unwrap(err)))
+		return
+	}
+	// A successful exec does not return, so remove the directory explicitly before exec as well.
+	defer func() { _ = os.RemoveAll(filepath.Dir(stagedBinary)) }()
+	// Leave time for the acknowledgement to reach the client before replacing the process.
+	timer := time.NewTimer(restartDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		logger.ErrorF(ctx, "[Updater] %s: %v", message, ctx.Err())
+		return
+	case <-timer.C:
+	}
+	message = errUpgradeRestartFailed
+	if err := replaceAndRestart(ctx, executable, stagedBinary); err != nil {
+		logger.ErrorF(ctx, "[Updater] %s: %v", message, err)
+	}
+}
+
+// RunAutoUpdates checks for stable releases until the API service starts shutting down.
+func RunAutoUpdates(ctx context.Context) {
+	if runtime.GOOS == windowsOS {
+		return
+	}
+	if _, ok := normalizeVersion(buildinfo.Version); !ok {
+		return
+	}
+	ticker := time.NewTicker(autoCheckInterval)
+	defer ticker.Stop()
+	defaultManager.runAutoUpdates(ctx, ticker.C)
+}
+
+func (m *manager) runAutoUpdates(ctx context.Context, ticks <-chan time.Time) {
+	for ctx.Err() == nil {
+		if err := m.startUpgrade(ctx, true); err != nil {
+			if err.Error() != errAlreadyUpToDate && err.Error() != errUpgradeAlreadyRunning && ctx.Err() == nil {
+				logger.ErrorF(ctx, "[Updater] automatic check failed: %v", errors.Join(err, errors.Unwrap(err)))
+			}
 		}
-	})
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+	}
 }

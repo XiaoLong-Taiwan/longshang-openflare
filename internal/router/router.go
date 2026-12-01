@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Rain-kl/Wavelet/internal/apps/admin/updater"
 	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
 	"github.com/Rain-kl/Wavelet/internal/infra/config"
 	"github.com/Rain-kl/Wavelet/internal/platform/bootstrap"
@@ -72,7 +73,13 @@ func Serve(onStarted func()) {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	updateCtx, stopUpdates := context.WithCancel(context.Background())
+	if config.Config.App.AutoUpdate {
+		util.Go(func() { updater.RunAutoUpdates(updateCtx) })
+	}
 	<-quit
+	stopUpdates()
+	signal.Stop(quit)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Duration(config.Config.App.GracefulShutdownTimeout)*time.Second)
 

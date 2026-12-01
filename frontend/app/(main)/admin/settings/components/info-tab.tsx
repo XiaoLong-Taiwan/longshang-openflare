@@ -30,27 +30,110 @@ function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
+const UPDATE_CHECK_INTERVAL = 5 * 60 * 1000;
+const UPGRADE_POLL_INTERVAL = 3000;
+// Allow for the backend's ten-minute upgrade deadline plus time to reconnect.
+const UPGRADE_CONFIRM_TIMEOUT = 11 * 60 * 1000;
+
+type UpgradeAttempt = {
+  target: string;
+  acceptedAt: number;
+  state: 'waiting' | 'completed' | 'failed' | 'unconfirmed';
+};
+
+function normalizeVersion(version: string) {
+  return version.trim().replace(/^v/, '').split('+', 1)[0];
+}
+
 export function InfoTab() {
   const t = useTranslations('settings.info');
   const [upgradeDialogOpen, setUpgradeDialogOpen] = useState(false);
+  const [attempt, setAttempt] = useState<UpgradeAttempt>();
+  const awaitingUpgrade = attempt?.state === 'waiting';
+  const unconfirmed = attempt?.state === 'unconfirmed';
   const updateQuery = useQuery({
     queryKey: ['admin', 'update'],
     queryFn: () => services.adminStatus.getUpdateStatus(),
-    refetchInterval: 30 * 60 * 1000,
-    staleTime: 5 * 60 * 1000,
+    refetchInterval: (query) => {
+      const serverUpgrading =
+        query.state.data?.upgrade_in_progress &&
+        !(unconfirmed && query.state.status === 'error');
+      return awaitingUpgrade || serverUpgrading
+        ? UPGRADE_POLL_INTERVAL
+        : UPDATE_CHECK_INTERVAL;
+    },
+    refetchIntervalInBackground: true,
+    staleTime: UPDATE_CHECK_INTERVAL,
+    refetchOnMount: 'always',
+    retry: false,
   });
+  const { data: update, dataUpdatedAt, errorUpdatedAt } = updateQuery;
+  const upgradeInProgress = update?.upgrade_in_progress;
+
+  // Only a status read after acknowledgement can settle this attempt.
+  const targetActive =
+    attempt &&
+    update &&
+    normalizeVersion(update.current_version) ===
+      normalizeVersion(attempt.target);
+  if (attempt && (awaitingUpgrade || unconfirmed)) {
+    const freshStatus = dataUpdatedAt > attempt.acceptedAt && !upgradeInProgress;
+    if (freshStatus && targetActive) {
+      setAttempt({ ...attempt, state: 'completed' });
+    } else if (freshStatus && update?.upgrade_error) {
+      setAttempt({ ...attempt, state: 'failed' });
+    } else if (
+      awaitingUpgrade &&
+      (!upgradeInProgress || updateQuery.isError) &&
+      Math.max(dataUpdatedAt, errorUpdatedAt) - attempt.acceptedAt >=
+        UPGRADE_CONFIRM_TIMEOUT
+    ) {
+      setAttempt({ ...attempt, state: 'unconfirmed' });
+    }
+  }
 
   const applyUpdateMutation = useMutation({
-    mutationFn: () => services.adminStatus.applyUpdate(),
-    onSuccess: () => {
-      toast.success(t('upgradeVerified'));
+    mutationFn: (_target: string) => services.adminStatus.applyUpdate(),
+    onSuccess: (_data, target) => {
+      setAttempt({ target, acceptedAt: Date.now(), state: 'waiting' });
     },
-    onError: (error: Error) => {
+    onError: async (error: Error) => {
       toast.error(error.message || t('applyUpgradeFailed'));
+      await updateQuery.refetch();
     },
   });
 
-  const update = updateQuery.data;
+  const upgrading =
+    awaitingUpgrade ||
+    (upgradeInProgress && !(unconfirmed && updateQuery.isError));
+  const upgradeError = !upgrading ? update?.upgrade_error : undefined;
+  let upgradeStatus: string | undefined;
+  if (upgrading) {
+    if (updateQuery.isError) {
+      upgradeStatus = t('upgradeReconnecting');
+    } else if (upgradeInProgress) {
+      upgradeStatus = t('upgradeInProgress');
+    } else {
+      upgradeStatus = t('upgradeAccepted');
+    }
+  } else if (attempt && targetActive && attempt.state === 'completed') {
+    upgradeStatus = t('upgradeCompleted', { version: attempt.target });
+  } else if (attempt?.state === 'unconfirmed') {
+    upgradeStatus = t('upgradeUnconfirmed', { version: attempt.target });
+  }
+
+  let upgradeErrorReason = upgradeError;
+  if (upgradeError === 'failed to prepare application update') {
+    upgradeErrorReason = t('upgradePrepareFailed');
+  } else if (upgradeError === 'failed to replace and restart application') {
+    upgradeErrorReason = t('upgradeRestartFailed');
+  }
+  const upgradeDisabled =
+    !update?.can_upgrade ||
+    updateQuery.isError ||
+    updateQuery.isFetching ||
+    upgrading ||
+    applyUpdateMutation.isPending;
 
   return (
     <div className='grid grid-cols-1 gap-4 lg:grid-cols-2'>
@@ -78,11 +161,21 @@ export function InfoTab() {
           </div>
         </CardHeader>
         <CardContent className='flex flex-col gap-4 pt-4'>
+          {upgradeStatus && (
+            <p role='status' className='text-xs text-muted-foreground'>
+              {upgradeStatus}
+            </p>
+          )}
+          {upgradeErrorReason && (
+            <p role='alert' className='text-xs text-destructive'>
+              {t('upgradeBackgroundError', { reason: upgradeErrorReason })}
+            </p>
+          )}
           {updateQuery.isLoading ? (
             <div className='flex min-h-32 items-center justify-center'>
               <Spinner />
             </div>
-          ) : updateQuery.isError ? (
+          ) : updateQuery.isError && !upgrading ? (
             <div className='flex min-h-32 flex-col items-center justify-center gap-3 text-center'>
               <p className='text-xs text-muted-foreground'>
                 {updateQuery.error.message || t('cannotGetVersion')}
@@ -158,13 +251,11 @@ export function InfoTab() {
                 <Button
                   type='button'
                   size='sm'
-                  disabled={
-                    !update.can_upgrade || applyUpdateMutation.isPending
-                  }
+                  disabled={upgradeDisabled}
                   onClick={() => setUpgradeDialogOpen(true)}
                 >
-                  {applyUpdateMutation.isPending && (
-                    <Spinner data-icon='inline-start' />
+                  {(applyUpdateMutation.isPending || upgrading) && (
+                    <Spinner aria-hidden='true' data-icon='inline-start' />
                   )}
                   {t('upgradeNow')}
                 </Button>
@@ -177,22 +268,30 @@ export function InfoTab() {
                   confirmLabel={t('confirmUpgrade')}
                   tone='default'
                   loading={applyUpdateMutation.isPending}
+                  disabled={upgradeDisabled}
                   onConfirm={() => {
                     setUpgradeDialogOpen(false);
-                    applyUpdateMutation.mutate();
+                    applyUpdateMutation.mutate(update.latest_version);
                   }}
                 />
               </div>
 
-              {!update.can_upgrade && (
-                <p className='text-xs text-muted-foreground'>
-                  {update.current_version === 'dev'
-                    ? t('devBuildNoUpgrade')
-                    : update.update_available
-                      ? t('platformNotSupported')
-                      : t('noUpgradeNeeded')}
-                </p>
-              )}
+              {!update.can_upgrade &&
+                !upgrading &&
+                !upgradeError &&
+                attempt?.state !== 'unconfirmed' &&
+                !applyUpdateMutation.isPending &&
+                !updateQuery.isFetching && (
+                  <p className='text-xs text-muted-foreground'>
+                    {update.current_version === 'dev'
+                      ? t('devBuildNoUpgrade')
+                      : !update.update_available
+                        ? t('noUpgradeNeeded')
+                        : update.platform.startsWith('windows/')
+                          ? t('platformNotSupported')
+                          : t('upgradeUnavailable')}
+                  </p>
+                )}
             </>
           ) : null}
         </CardContent>

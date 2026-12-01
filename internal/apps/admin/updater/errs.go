@@ -24,6 +24,7 @@ const (
 	errUpgradeAlreadyRunning   = "an update is already in progress"
 	errAutomaticUpgradeBlocked = "automatic binary replacement is not supported on this platform"
 	errUpgradePrepareFailed    = "failed to prepare application update"
+	errUpgradeRestartFailed    = "failed to replace and restart application"
 )
 
 type apiError struct {

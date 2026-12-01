@@ -23,7 +23,7 @@ import (
 // @Failure 500 {object} response.Any "查询失败"
 // @Router /api/v1/admin/update [get]
 func GetUpdateStatus(c *gin.Context) {
-	status, _, err := defaultManager.status(c.Request.Context())
+	status, err := defaultManager.status(c.Request.Context())
 	if err != nil {
 		abortUpdaterError(c, err)
 		return
@@ -33,11 +33,11 @@ func GetUpdateStatus(c *gin.Context) {
 
 // ApplyUpdate 下载并应用应用更新
 // @Summary 下载并应用应用更新
-// @Description 下载当前平台对应的 GitHub Actions Release 资产，替换当前二进制并重启进程
+// @Description 确认有兼容版本后受理升级，后台下载、替换并重启；通过更新状态查询进度与错误
 // @Tags admin
 // @Produce json
 // @Security SessionCookie
-// @Success 200 {object} response.Any "升级已准备并即将重启"
+// @Success 200 {object} response.Any "升级已受理"
 // @Failure 400 {object} response.Any "当前版本不可升级"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 403 {object} response.Any "无管理员权限"
@@ -46,12 +46,10 @@ func GetUpdateStatus(c *gin.Context) {
 // @Router /api/v1/admin/update/apply [post]
 func ApplyUpdate(c *gin.Context) {
 	ctx := c.Request.Context()
-	executable, stagedBinary, err := defaultManager.prepareUpgrade(ctx)
-	if err != nil {
+	if err := defaultManager.startUpgrade(ctx, false); err != nil {
 		abortUpdaterError(c, err)
 		return
 	}
 
 	c.JSON(http.StatusOK, response.OKNil())
-	defaultManager.scheduleRestart(ctx, executable, stagedBinary)
 }
