@@ -493,6 +493,7 @@ func SetupLogStoresForTest(t *testing.T) {
 	gdb := db.DB(context.Background())
 	require.NoError(t, gdb.AutoMigrate(
 		&analyticsmodel.NodeAccessLog{},
+		&analyticsmodel.NodeAccessLogDailySummary{},
 		&analyticsmodel.UserAccessLog{},
 		&analyticsmodel.NodeMetricSnapshot{},
 		&analyticsmodel.NetworkQualitySample{},
