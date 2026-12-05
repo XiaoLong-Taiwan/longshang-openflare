@@ -24,7 +24,7 @@ sidebar: false
 
 ## [Unreleased]
 
-### [v4.3.2.0] 草稿
+## [v4.3.2.0] - 2026-12-06
 
 - 合并上游 OpenFlare 4.3.0 至 4.3.2，采用 Elastic License 2.0。发布产物继续从 `XiaoLong-Taiwan/longshang-openflare` 获取，使用统一的四段版本标签。
 - Edge 直接接入 OpenFlared 和异机 Compute。升级保留隧道令牌及站点绑定，旧中继专属的 TCP/UDP 服务需在 Edge 上重新建立。请参阅[中继迁移指南](../deployment/relay.md)。

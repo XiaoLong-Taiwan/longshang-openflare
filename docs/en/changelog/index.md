@@ -4,7 +4,7 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
-### [v4.3.2.0] draft
+## [v4.3.2.0] - 2026-12-06
 
 - Integrated upstream OpenFlare 4.3.0 through 4.3.2 and adopted the Elastic License 2.0. The `XiaoLong-Taiwan/longshang-openflare` repository remains the release source, with unified four-part version tags.
 - Edge now accepts direct connections from OpenFlared and remote Compute nodes. Upgrades preserve tunnel tokens and site bindings. Recreate legacy relay-only TCP/UDP services on Edge by following the [relay migration guide](../deployment/relay.md).
