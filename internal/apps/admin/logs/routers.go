@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package logs 提供日志查询与分析功能
 package logs
@@ -8,7 +8,7 @@ package logs
 import (
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,6 +38,9 @@ func GetLogs(c *gin.Context) {
 // @Summary 系统日志实时推送
 // @Description 通过 WebSocket 实时推送系统日志，需要管理员权限
 // @Tags admin
+// @Security SessionCookie
+// @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "无管理员权限"
 // @Router /api/v1/admin/logs/ws [get]
 func HandleLogWebSocket(c *gin.Context) {
 	upgrader := getUpgrader()

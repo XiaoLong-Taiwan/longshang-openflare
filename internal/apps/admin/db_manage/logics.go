@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package db_manage
 
@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -21,6 +21,7 @@ const (
 	maxStringLength = 200
 	defaultPage     = 1
 	defaultPageSize = 10
+	maxPageSize     = 100
 )
 
 // DBOverviewResponse 数据库运行概览响应结构体
@@ -182,11 +183,26 @@ func getDBTableData(ctx context.Context, req GetTableDataRequest) (TableDataResp
 		return TableDataResponse{}, err
 	}
 
+	tables, err := listDBTables(ctx)
+	if err != nil {
+		return TableDataResponse{}, err
+	}
+	tableExists := false
+	for _, tableName := range tables {
+		if tableName == req.Table {
+			tableExists = true
+			break
+		}
+	}
+	if !tableExists {
+		return TableDataResponse{}, newBadRequestError(errTableNotFound)
+	}
+
 	quotedTable := `"` + strings.ReplaceAll(req.Table, `"`, `""`) + `"`
 
 	var total int64
 	if err := gormDB.Raw("SELECT count(*) FROM " + quotedTable).Scan(&total).Error; err != nil {
-		return TableDataResponse{}, newBadRequestError(err.Error())
+		return TableDataResponse{}, newInternalError(errQueryRowsFailed, err)
 	}
 
 	page := max(req.Page, defaultPage)
@@ -194,11 +210,14 @@ func getDBTableData(ctx context.Context, req GetTableDataRequest) (TableDataResp
 	if limit <= 0 {
 		limit = defaultPageSize
 	}
+	if limit > maxPageSize {
+		limit = maxPageSize
+	}
 	offset := (page - 1) * limit
 
 	rows, err := gormDB.Raw("SELECT * FROM "+quotedTable+" LIMIT ? OFFSET ?", limit, offset).Rows()
 	if err != nil {
-		return TableDataResponse{}, newBadRequestError(err.Error())
+		return TableDataResponse{}, newInternalError(errQueryRowsFailed, err)
 	}
 	defer func() {
 		_ = rows.Close()

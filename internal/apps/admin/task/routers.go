@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package task
 
@@ -9,11 +9,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/admin"
-	infratask "github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin"
+	infratask "github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,7 +31,8 @@ func abortTaskAPIError(c *gin.Context, err error) {
 		}
 		return
 	}
-	response.AbortInternal(c, err.Error())
+	logger.ErrorF(c.Request.Context(), "[TaskAdmin] unexpected error: %v", err)
+	response.AbortInternal(c, TaskInternalError)
 }
 
 // ListTaskTypes 获取支持的任务类型列表
@@ -73,7 +75,8 @@ type DispatchTaskRequest struct {
 func DispatchTask(c *gin.Context) {
 	var req DispatchTaskRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.AbortBadRequest(c, err.Error())
+		logger.WarnF(c.Request.Context(), "[TaskAdmin] invalid dispatch payload: %v", err)
+		response.AbortBadRequest(c, InvalidTaskParams)
 		return
 	}
 
@@ -105,7 +108,8 @@ func DispatchTask(c *gin.Context) {
 func ListTaskExecutions(c *gin.Context) {
 	var req model.ListTaskExecutionsRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
-		response.AbortBadRequest(c, err.Error())
+		logger.WarnF(c.Request.Context(), "[TaskAdmin] invalid execution query: %v", err)
+		response.AbortBadRequest(c, InvalidTaskParams)
 		return
 	}
 
@@ -221,7 +225,8 @@ type CreateScheduleRequest struct {
 func CreateSchedule(c *gin.Context) {
 	var req CreateScheduleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.AbortBadRequest(c, err.Error())
+		logger.WarnF(c.Request.Context(), "[TaskAdmin] invalid create schedule payload: %v", err)
+		response.AbortBadRequest(c, InvalidTaskParams)
 		return
 	}
 
@@ -267,7 +272,8 @@ func UpdateSchedule(c *gin.Context) {
 	}
 	var req UpdateScheduleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.AbortBadRequest(c, err.Error())
+		logger.WarnF(c.Request.Context(), "[TaskAdmin] invalid update schedule payload: %v", err)
+		response.AbortBadRequest(c, InvalidTaskParams)
 		return
 	}
 

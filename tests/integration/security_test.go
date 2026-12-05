@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package integration
 
@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -35,18 +37,18 @@ func setupSecurityTest(t *testing.T) (*gin.Engine, adminSeed, func()) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, sqliteDB.AutoMigrate(
-		&model.User{},
-		&model.AccessToken{},
-		&model.Origin{},
-		&model.ProxyRoute{},
-		&model.OpenFlareWAFRuleGroup{},
-		&model.OpenFlareWAFRuleGroupBinding{},
-		&model.OpenFlareWAFIPGroup{},
-		&model.TLSCertificate{},
-		&model.Zone{},
-		&model.ZoneDomain{},
-		&model.DNSAccount{},
-		&model.AcmeAccount{},
+		&fixtures.User{},
+		&fixtures.AccessToken{},
+		&fixtures.Origin{},
+		&fixtures.ProxyRoute{},
+		&fixtures.OpenFlareWAFRuleGroup{},
+		&fixtures.OpenFlareWAFRuleGroupBinding{},
+		&fixtures.OpenFlareWAFIPGroup{},
+		&fixtures.TLSCertificate{},
+		&fixtures.Zone{},
+		&fixtures.ZoneDomain{},
+		&fixtures.DNSAccount{},
+		&fixtures.AcmeAccount{},
 		&model.SystemConfig{},
 	))
 
@@ -202,9 +204,9 @@ func TestSecurityWAFTLSMigrationFlow(t *testing.T) {
 
 	t.Run("create proxy route for WAF binding", func(t *testing.T) {
 		// Create Zone and ZoneDomain directly in the DB
-		routeZone := model.Zone{Domain: "example-route.com"}
+		routeZone := fixtures.Zone{Domain: "example-route.com"}
 		require.NoError(t, db.DB(context.Background()).Create(&routeZone).Error)
-		routeZoneDomain := model.ZoneDomain{
+		routeZoneDomain := fixtures.ZoneDomain{
 			ZoneID: routeZone.ID,
 			Domain: "route.example-route.com",
 		}

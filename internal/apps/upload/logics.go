@@ -1,10 +1,9 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,16 +12,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	appshared "github.com/Rain-kl/Wavelet/internal/shared"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	appshared "github.com/Rain-kl/OpenFlare/internal/shared"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -48,7 +52,7 @@ type updateMyFileRequest struct {
 }
 
 type batchDownloadRequest struct {
-	IDs []string `json:"ids" binding:"required,min=1"`
+	IDs []string `json:"ids" binding:"required,min=1,max=100"`
 }
 
 type multipartUploadInput struct {
@@ -80,15 +84,34 @@ func processMultipartUpload(ctx context.Context, input multipartUploadInput) (mo
 		ext = "bin"
 	}
 
+	tmpFile, err := os.CreateTemp("", "openflare-upload-*")
+	if err != nil {
+		return model.Upload{}, internalError(errProcessFileFailed, err)
+	}
+	defer func() {
+		tmpName := tmpFile.Name()
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+	}()
+
 	hashWriter := sha256.New()
-	var buf bytes.Buffer
-	size, err := io.Copy(&buf, io.TeeReader(input.Reader, hashWriter))
+	limited := io.LimitReader(input.Reader, maxUploadSize+1)
+	size, err := io.Copy(tmpFile, io.TeeReader(limited, hashWriter))
 	if err != nil {
 		return model.Upload{}, badRequestError(errProcessFileFailed)
 	}
+	if size > maxUploadSize {
+		return model.Upload{}, badRequestError(errGenericFileTooLarge)
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return model.Upload{}, internalError(errProcessFileFailed, err)
+	}
 
 	fileHash := hex.EncodeToString(hashWriter.Sum(nil))
-	mimeType := detectMimeType(&buf, input.HeaderMIME, size)
+	mimeType := detectMimeTypeFromReader(tmpFile, input.HeaderMIME, size)
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return model.Upload{}, internalError(errProcessFileFailed, err)
+	}
 
 	if isImageExtension(ext) && !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 		return model.Upload{}, badRequestError(errFileContentExtensionMismatch)
@@ -98,7 +121,7 @@ func processMultipartUpload(ctx context.Context, input multipartUploadInput) (mo
 	if uploadType == "" {
 		uploadType = defaultUploadType
 	}
-	if uploadType == ReservedPagesDeploymentType {
+	if isReservedUploadType(uploadType) || uploadType == model.DatabaseBackupUploadType {
 		return model.Upload{}, conflictError(errReservedUploadTypeMsg)
 	}
 
@@ -114,7 +137,7 @@ func processMultipartUpload(ctx context.Context, input multipartUploadInput) (mo
 
 	result, err := Ingest(ctx, IngestRequest{
 		UserID:     input.UserID,
-		Reader:     bytes.NewReader(buf.Bytes()),
+		Reader:     tmpFile,
 		Size:       size,
 		FileName:   origName,
 		MimeType:   mimeType,
@@ -173,8 +196,11 @@ func parseUploadMetadata(raw, mimeType, userAgent, clientIP string) (model.Uploa
 	return meta, nil
 }
 
-func detectMimeType(buf *bytes.Buffer, headerContentType string, size int64) string {
-	mimeType := http.DetectContentType(buf.Bytes()[:min(detectContentBytes, int(size))])
+func detectMimeTypeFromReader(r io.Reader, headerContentType string, size int64) string {
+	sniffLen := min(int64(detectContentBytes), size)
+	header := make([]byte, sniffLen)
+	n, _ := io.ReadFull(r, header)
+	mimeType := http.DetectContentType(header[:n])
 	if mimeType == "application/octet-stream" && headerContentType != "" {
 		mimeType = headerContentType
 	}
@@ -189,7 +215,7 @@ func listUploadFiles(ctx context.Context, req listFilesRequest) (listFilesRespon
 		req.PageSize = defaultListPageSize
 	}
 
-	total, items, err := repository.ListUploads(ctx, repository.UploadListFilter{
+	total, items, err := store.ListUploads(ctx, store.UploadListFilter{
 		UserID:    req.UserID,
 		Keyword:   req.Keyword,
 		Type:      req.Type,
@@ -229,7 +255,7 @@ func updateOwnedUpload(ctx context.Context, userID, uploadID uint64, req updateM
 		return model.Upload{}, conflictError(errStorageReadOnly)
 	}
 
-	upload, err := repository.GetActiveUploadByID(ctx, uploadID)
+	upload, err := store.GetActiveUploadByID(ctx, uploadID)
 	if err != nil {
 		return model.Upload{}, mapMutationError(ctx, err, errUpdateFileFailed)
 	}
@@ -237,9 +263,13 @@ func updateOwnedUpload(ctx context.Context, userID, uploadID uint64, req updateM
 		return model.Upload{}, forbiddenError(errForbidden)
 	}
 
+	if upload.Type == ReservedComputeDeploymentType {
+		return model.Upload{}, conflictError(errReservedUploadTypeMsg)
+	}
+
 	updates := make(map[string]any)
 	if req.FileName != "" {
-		updates["file_name"] = req.FileName
+		updates["file_name"] = safeArchiveEntryName(req.FileName)
 	}
 	if req.AccessMode != nil {
 		updates["access_mode"] = *req.AccessMode
@@ -248,7 +278,7 @@ func updateOwnedUpload(ctx context.Context, userID, uploadID uint64, req updateM
 		return upload, nil
 	}
 
-	if err := repository.UpdateUpload(ctx, &upload, updates); err != nil {
+	if err := store.UpdateUpload(ctx, &upload, updates); err != nil {
 		logger.ErrorF(ctx, "Failed to update upload record %d: %v", uploadID, err)
 		return model.Upload{}, internalError(errUpdateFileFailed, err)
 	}
@@ -279,7 +309,7 @@ func mapMutationError(ctx context.Context, err error, fallbackMsg string) error 
 }
 
 func listDistinctUploadTypes(ctx context.Context) ([]string, error) {
-	types, err := repository.ListDistinctUploadTypes(ctx)
+	types, err := store.ListDistinctUploadTypes(ctx)
 	if err != nil {
 		logger.ErrorF(ctx, "Failed to query distinct upload types: %v", err)
 		return nil, internalError(errQueryUploadTypesFailed, err)
@@ -288,7 +318,7 @@ func listDistinctUploadTypes(ctx context.Context) ([]string, error) {
 	return types, nil
 }
 
-func resolveUploadForServe(ctx context.Context, uploadID uint64, resolveViewer func() *model.User) (model.Upload, error) {
+func resolveUploadForServe(ctx context.Context, uploadID uint64, resolveViewer func() *identity.User) (model.Upload, error) {
 	upload, err := GetUploadByID(ctx, uploadID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -316,7 +346,7 @@ func resolveDownloadFileName(upload *model.Upload, quality string) string {
 	return fileName
 }
 
-func prepareBatchDownloadEntries(ctx context.Context, rawIDs []string, resolveViewer func() *model.User) ([]batchArchiveEntry, error) {
+func prepareBatchDownloadEntries(ctx context.Context, rawIDs []string, resolveViewer func() *identity.User) ([]batchArchiveEntry, error) {
 	ids := make([]uint64, 0, len(rawIDs))
 	for _, idStr := range rawIDs {
 		id, err := httpx.ParseUint64(idStr)
@@ -326,7 +356,7 @@ func prepareBatchDownloadEntries(ctx context.Context, rawIDs []string, resolveVi
 		ids = append(ids, id)
 	}
 
-	uploads, err := repository.ListUploadsByIDs(ctx, ids)
+	uploads, err := store.ListUploadsByIDs(ctx, ids)
 	if err != nil {
 		logger.ErrorF(ctx, "Failed to retrieve uploads for batch download: %v", err)
 		return nil, internalError(errRetrieveUploadRecordsFailed, err)
@@ -350,18 +380,58 @@ func prepareBatchDownloadEntries(ctx context.Context, rawIDs []string, resolveVi
 	return entries, nil
 }
 
-func resolveUniqueArchiveEntryName(fileName string, usedNames map[string]int) string {
-	if count, exists := usedNames[fileName]; exists {
-		usedNames[fileName] = count + 1
-		ext := filepath.Ext(fileName)
-		base := strings.TrimSuffix(fileName, ext)
-		return fmt.Sprintf("%s_%d%s", base, count, ext)
+func safeArchiveEntryName(fileName string) string {
+	name := path.Base(strings.ReplaceAll(fileName, "\\", "/"))
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	if name = strings.TrimRight(name, " ."); name == "" {
+		return "file"
 	}
-	usedNames[fileName] = 1
-	return fileName
+	// ZIP archives can be extracted on Windows, where device names are reserved even with an extension.
+	device, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch strings.TrimSpace(device) {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
+		return "_" + name
+	}
+	return name
 }
 
-func authorizeUploadAccess(ctx context.Context, upload *model.Upload, resolveViewer func() *model.User) error {
+func resolveUniqueArchiveEntryName(fileName string, usedNames map[string]int) string {
+	fileName = safeArchiveEntryName(fileName)
+	key := strings.ToLower(fileName)
+	if usedNames[key] == 0 {
+		usedNames[key] = 1
+		return fileName
+	}
+	ext := filepath.Ext(fileName)
+	base := strings.TrimSuffix(fileName, ext)
+	for suffix := usedNames[key]; ; suffix++ {
+		candidate := fmt.Sprintf("%s_%d%s", base, suffix, ext)
+		candidateKey := strings.ToLower(candidate)
+		if usedNames[candidateKey] == 0 {
+			usedNames[candidateKey] = 1
+			usedNames[key] = suffix + 1
+			return candidate
+		}
+	}
+}
+
+func authorizeUploadAccess(ctx context.Context, upload *model.Upload, resolveViewer func() *identity.User) error {
+	if upload.Type == model.DatabaseBackupUploadType {
+		if viewer := resolveViewer(); viewer == nil || !viewer.IsAdmin {
+			return ErrIngestForbidden
+		}
+		return nil
+	}
+	if upload.Type == ReservedComputeDeploymentType {
+		return ErrReservedUploadType
+	}
 	if upload.AccessMode == 0 {
 		viewer := resolveViewer()
 		if viewer == nil {

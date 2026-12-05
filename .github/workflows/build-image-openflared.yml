@@ -1,16 +1,23 @@
 name: Build Image (openflared)
+run-name: "Publish OpenFlared image (${{ github.event_name == 'workflow_run' && format('from build #{0}', github.event.workflow_run.run_number) || 'manual' }})"
 
 on:
+  workflow_run:
+    workflows: [Build Release (OpenFlare Tunnel)]
+    types: [completed]
   workflow_dispatch:
     inputs:
       version:
-        description: "Image version/tag (e.g. tunnel-v0.1.0); leave empty to publish as canary"
+        description: "Existing tunnel-v* tag; leave empty or enter canary for a preview"
         required: false
         type: string
-  push:
-    tags: ["tunnel-v*"]
+
+concurrency:
+  group: flared-image-publish-${{ github.event_name == 'workflow_run' && format('{0}-{1}', github.event.workflow_run.head_branch, github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.id || 'push') || format('dispatch-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'canary' }}
 
 permissions:
+  actions: read
   contents: read
   packages: write
   attestations: write
@@ -21,8 +28,97 @@ env:
   DOCKERFILE: docker/Dockerfile.flared
 
 jobs:
+  prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/build-release-openflare-tunnel.yml' &&
+        (github.event.workflow_run.event == 'workflow_dispatch' ||
+          (github.event.workflow_run.event == 'push' &&
+            (github.event.workflow_run.head_branch == 'canary' ||
+             startsWith(github.event.workflow_run.head_branch, 'tunnel-v')))))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolved.outputs.version }}
+      source_sha: ${{ steps.resolved.outputs.source_sha }}
+      channel: ${{ steps.resolved.outputs.channel }}
+      docker: ${{ steps.resolved.outputs.docker }}
+      image: ${{ steps.registry.outputs.image }}
+    steps:
+      - name: Check build artifacts
+        if: github.event_name == 'workflow_run'
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/artifacts" --jq '[.artifacts[] | select(.name == "tunnel-build-info")] | length')"
+          echo "has_build_info=$([[ "$count" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'workflow_dispatch' || steps.check.outputs.has_build_info == 'true'
+        with:
+          fetch-tags: true
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/actions/tunnel-build-info
+
+      - uses: ./.github/actions/tunnel-build-info
+        if: github.event_name == 'workflow_run' && steps.check.outputs.has_build_info == 'true'
+        id: tunnel
+        with:
+          token: ${{ github.token }}
+
+      - name: Resolve dispatch metadata
+        if: github.event_name == 'workflow_dispatch'
+        id: dispatch
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-canary}"
+          if [[ "$version" == canary ]]; then
+            source_sha="$(git rev-parse HEAD)"
+          elif [[ "$version" =~ ^tunnel-v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
+            source_sha="$(git rev-parse --verify "refs/tags/${version}^{commit}")"
+          else
+            printf 'Invalid or reserved image tag: %s\n' "$version" >&2
+            exit 1
+          fi
+          printf 'version=%s\nsource_sha=%s\nchannel=\ndocker=true\n' \
+            "$version" "$source_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Export metadata
+        if: github.event_name == 'workflow_dispatch' || steps.check.outputs.has_build_info == 'true'
+        id: resolved
+        env:
+          WF_VERSION: ${{ steps.tunnel.outputs.version }}
+          WF_SHA: ${{ steps.tunnel.outputs.source_sha }}
+          WF_CHANNEL: ${{ steps.tunnel.outputs.channel }}
+          WF_DOCKER: ${{ steps.tunnel.outputs.docker }}
+          DP_VERSION: ${{ steps.dispatch.outputs.version }}
+          DP_SHA: ${{ steps.dispatch.outputs.source_sha }}
+          DP_CHANNEL: ${{ steps.dispatch.outputs.channel }}
+          DP_DOCKER: ${{ steps.dispatch.outputs.docker }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            printf 'version=%s\nsource_sha=%s\nchannel=%s\ndocker=%s\n' \
+              "$WF_VERSION" "$WF_SHA" "$WF_CHANNEL" "$WF_DOCKER" >> "$GITHUB_OUTPUT"
+          else
+            printf 'version=%s\nsource_sha=%s\nchannel=%s\ndocker=%s\n' \
+              "$DP_VERSION" "$DP_SHA" "$DP_CHANNEL" "$DP_DOCKER" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve image name
+        if: github.event_name == 'workflow_dispatch' || steps.check.outputs.has_build_info == 'true'
+        id: registry
+        run: printf 'image=ghcr.io/%s/%s\n' "${GITHUB_REPOSITORY_OWNER,,}" "$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.docker == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -36,171 +132,145 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-tags: true
-          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
+          sparse-checkout: |
+            .dockerignore
+            LICENSE
+            NOTICE
+            docker/Dockerfile.flared
+            components/tunnel
+            components/shared/compute-call
+            components/shared/rathole-client
+          sparse-checkout-cone-mode: false
 
-      - name: Set image metadata
-        shell: bash
+      - name: Restore musl Cargo cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .ci-cache/cargo/registry
+            .ci-cache/cargo/git
+            .ci-cache/target
+          key: musl-${{ env.IMAGE_NAME }}-${{ matrix.arch }}-${{ hashFiles('components/tunnel/Cargo.lock', 'docker/Dockerfile.flared') }}
+          restore-keys: |
+            musl-${{ env.IMAGE_NAME }}-${{ matrix.arch }}-
+
+      - name: Build static musl binary
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          POINTED_TAG="$(git tag --points-at HEAD --list 'tunnel-v*' | sort -V | tail -n1)"
-          INPUT_VERSION="${INPUT_VERSION//[[:space:]]/}"
-
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF_NAME}"
-          elif [[ -n "$INPUT_VERSION" ]]; then
-            VERSION="$INPUT_VERSION"
-          elif [[ -n "$POINTED_TAG" ]]; then
-            VERSION="$POINTED_TAG"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            VERSION="canary"
-          else
-            echo "unable to determine image version/tag" >&2
-            exit 1
-          fi
-
-          echo "IMAGE=ghcr.io/${OWNER}/${IMAGE_NAME}" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          set -euo pipefail
+          mkdir -p .ci-cache/cargo .ci-cache/target .ci-prebuilt/out
+          ver="${VERSION#tunnel-v}"
+          ver="${ver#v}"
+          docker run --rm \
+            -e OPENFLARE_TUNNEL_VERSION="$ver" \
+            -e CARGO_HOME=/cargo \
+            -e CARGO_TARGET_DIR=/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e CARGO_PROFILE_RELEASE_STRIP=symbols \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${{ github.workspace }}:/work" \
+            -v "${{ github.workspace }}/.ci-cache/cargo:/cargo" \
+            -v "${{ github.workspace }}/.ci-cache/target:/target" \
+            -w /work/components/tunnel \
+            rust:1.95-alpine3.23 \
+            sh -ec '
+              trap '\''chown -R "${HOST_UID}:${HOST_GID}" /cargo /target /work/.ci-prebuilt'\'' EXIT
+              apk add --no-cache build-base ca-certificates git
+              cargo build --locked --release -p openflared
+              install -D -m 0755 /target/release/openflared /work/.ci-prebuilt/out/openflared
+              elf="$(readelf --program-headers --dynamic --wide /work/.ci-prebuilt/out/openflared)"
+              ! printf "%s\n" "$elf" | grep -E "INTERP|\(NEEDED\)"
+            '
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log into registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ${{ env.DOCKERFILE }}
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            VERSION=${{ env.VERSION }}
+            VERSION=${{ needs.prepare.outputs.version }}
             SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,ignore-error=true,timeout=20m,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
+          build-contexts: |
+            builder=.ci-prebuilt
 
       - name: Export digest
         shell: bash
-        run: |
-          mkdir -p "/tmp/${{ env.IMAGE_NAME }}-digests"
-          touch "/tmp/${{ env.IMAGE_NAME }}-digests/${DIGEST#sha256:}"
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "/tmp/${{ env.IMAGE_NAME }}-digests"
+          printf '%s\n' "$DIGEST" > "/tmp/${{ env.IMAGE_NAME }}-digests/image-digest-${{ matrix.arch }}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ env.IMAGE_NAME }}-digests-${{ matrix.arch }}
-          path: /tmp/${{ env.IMAGE_NAME }}-digests/*
+          path: /tmp/${{ env.IMAGE_NAME }}-digests/image-digest-${{ matrix.arch }}
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
 
       - name: Generate artifact attestation
         if: ${{ !github.event.repository.private || vars.ENABLE_ARTIFACT_ATTESTATIONS == 'true' }}
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
-          subject-name: ${{ env.IMAGE }}
+          subject-name: ${{ needs.prepare.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
   merge:
     name: Merge multi-arch manifest
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [prepare, build]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-tags: true
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set image metadata
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-        run: |
-          POINTED_TAG="$(git tag --points-at HEAD --list 'tunnel-v*' | sort -V | tail -n1)"
-          INPUT_VERSION="${INPUT_VERSION//[[:space:]]/}"
-
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF_NAME}"
-          elif [[ -n "$INPUT_VERSION" ]]; then
-            VERSION="$INPUT_VERSION"
-          elif [[ -n "$POINTED_TAG" ]]; then
-            VERSION="$POINTED_TAG"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            VERSION="canary"
-          else
-            echo "unable to determine image version/tag" >&2
-            exit 1
-          fi
-
-          echo "IMAGE=ghcr.io/${OWNER}/${IMAGE_NAME}" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          path: /tmp/${{ env.IMAGE_NAME }}-digests
+          path: digests
           pattern: ${{ env.IMAGE_NAME }}-digests-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log into registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Create and push manifest list
-        working-directory: /tmp/${{ env.IMAGE_NAME }}-digests
-        shell: bash
-        run: |
-          shopt -s nullglob
-          references=()
-          for digest in *; do
-            references+=("${IMAGE}@sha256:${digest}")
-          done
-
-          if [ ${#references[@]} -eq 0 ]; then
-            echo "No digests found in /tmp/${{ env.IMAGE_NAME }}-digests" >&2
-            exit 1
-          fi
-
-          # 統一版本標籤與 latest 由 Build Release 發佈。
-          if [[ "$VERSION" != canary && ! "$VERSION" =~ ^tunnel-v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
-            printf 'Invalid or reserved image tag: %s\n' "$VERSION" >&2
-            exit 1
-          fi
-
-          tags=(-t "${IMAGE}:${VERSION}")
-          if [[ "$VERSION" == *canary* && "$VERSION" != canary ]]; then
-            tags+=(-t "${IMAGE}:canary")
-          elif [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
-            tags+=(-t "${IMAGE}:beta")
-          fi
-          docker buildx imagetools create "${tags[@]}" "${references[@]}"
         env:
-          IMAGE: ${{ env.IMAGE }}
-
-      - name: Inspect image
-        run: docker buildx imagetools inspect "${{ env.IMAGE }}:${{ env.VERSION }}"
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          set -euo pipefail
+          tags=(-t "${IMAGE}:${VERSION}")
+          if [[ -n "$CHANNEL" ]]; then
+            tags+=(-t "${IMAGE}:${CHANNEL}")
+          fi
+          docker buildx imagetools create "${tags[@]}" \
+            "${IMAGE}@$(cat digests/image-digest-amd64)" \
+            "${IMAGE}@$(cat digests/image-digest-arm64)"
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"

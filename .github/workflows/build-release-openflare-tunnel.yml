@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 env:
-  CARGO_MANIFEST: tunnel/Cargo.toml
+  CARGO_MANIFEST: components/tunnel/Cargo.toml
   CARGO_INCREMENTAL: "0"
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       source_sha: ${{ steps.meta.outputs.source_sha }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -52,12 +52,20 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/canary ]]; then
             source_sha="$(git rev-parse HEAD)"
             if [[ -n "${BEFORE:-}" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-              if git diff --quiet "$BEFORE" "$source_sha" -- tunnel/; then
-                echo "No changes under tunnel/ between $BEFORE and $source_sha; skipping Tunnel canary build."
+              if git diff --quiet "$BEFORE" "$source_sha" -- \
+                components/tunnel/ \
+                components/shared/compute-call/ \
+                components/shared/rathole-client/ \
+                docker/Dockerfile.flared \
+                scripts/install-openflared.sh \
+                scripts/update-openflared.sh \
+                scripts/uninstall-openflared.sh; then
+                echo "No changes under Tunnel paths between $BEFORE and $source_sha; skipping Tunnel canary build."
                 echo "build=false" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
             fi
+            channel=canary
             version="$(git tag --points-at HEAD --list "tunnel-v*-canary.${GITHUB_RUN_NUMBER}")"
             if [[ -z "$version" ]]; then
               stable="$(git tag --merged HEAD --sort=-version:refname --list 'tunnel-v*' |
@@ -72,10 +80,20 @@ jobs:
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             version="$GITHUB_REF_NAME"
             source_sha="$(git rev-parse HEAD)"
+            # The unified release owns :latest for longshang-openflared.
+            if [[ "$version" == *canary* ]]; then
+              channel=canary
+            elif [[ "$version" =~ (alpha|beta|rc) ]]; then
+              channel=beta
+            else
+              channel=
+            fi
           elif [[ -n "$input_version" ]]; then
             version="$input_version"
             source_sha="$(git rev-parse --verify "refs/tags/${version}^{commit}" 2>/dev/null || git rev-parse HEAD)"
+            channel=
           else
+            channel=canary
             source_sha="$(git rev-parse HEAD)"
             version="$(git tag --points-at HEAD --list "tunnel-v*-canary.${GITHUB_RUN_NUMBER}")"
             if [[ -z "$version" ]]; then
@@ -101,6 +119,15 @@ jobs:
             prerelease=true
           fi
 
+          docker=false
+          if git cat-file -e "${source_sha}:docker/Dockerfile.flared" 2>/dev/null; then
+            docker=true
+          fi
+          jq -n --arg version "$version" --arg source_sha "$source_sha" \
+            --arg channel "${channel:-}" --argjson docker "$docker" \
+            '{version: $version, source_sha: $source_sha, channel: $channel, docker: $docker}' \
+            > tunnel-build.json
+
           {
             echo "build=true"
             echo "version=$version"
@@ -108,6 +135,16 @@ jobs:
             echo "source_sha=$source_sha"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Upload publish metadata
+        if: steps.meta.outputs.build == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tunnel-build-info
+          path: tunnel-build.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   build:
     name: Build Tunnel (${{ matrix.arch }})
@@ -125,19 +162,19 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache Tunnel dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: tunnel
+          workspaces: components/tunnel
           shared-key: openflare-tunnel-release-${{ matrix.target }}
           cache-bin: false
 
@@ -156,17 +193,11 @@ jobs:
         run: |
           set -euo pipefail
           export OPENFLARE_TUNNEL_VERSION="$CLEAN_VERSION"
-          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
+          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET" -p openflared
 
-          relay_bin="tunnel/target/${TARGET}/release/openflare-relay"
-          flared_bin="tunnel/target/${TARGET}/release/openflared"
+          flared_bin="components/tunnel/target/${TARGET}/release/openflared"
 
-          relay_ver="$("$relay_bin" --version)"
           flared_ver="$("$flared_bin" --version)"
-          [[ "$relay_ver" == "openflare-relay $CLEAN_VERSION" ]] || {
-            echo "unexpected openflare-relay version: $relay_ver" >&2
-            exit 1
-          }
           [[ "$flared_ver" == "openflared $CLEAN_VERSION" ]] || {
             echo "unexpected openflared version: $flared_ver" >&2
             exit 1
@@ -175,16 +206,15 @@ jobs:
           pkg_name="openflare-tunnel_${VERSION}_linux_${ARCH}"
           staging="dist/${pkg_name}"
           mkdir -p "${staging}/scripts"
-          install -m 0755 "$relay_bin" "${staging}/openflare-relay"
           install -m 0755 "$flared_bin" "${staging}/openflared"
           cp LICENSE NOTICE "${staging}/"
-          cp scripts/{install,update,uninstall}-{openflare-relay,openflared}.sh "${staging}/scripts/"
+          cp scripts/{install,update,uninstall}-openflared.sh "${staging}/scripts/"
           printf '%s\n' "$VERSION" > "${staging}/VERSION"
-          (cd "$staging" && sha256sum openflare-relay openflared > SHA256SUMS)
+          (cd "$staging" && sha256sum openflared > SHA256SUMS)
           tar -C dist -czf "dist/${pkg_name}.tar.gz" "$pkg_name"
 
       - name: Upload packaged archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tunnel-archive-${{ matrix.arch }}
           path: dist/openflare-tunnel_${{ needs.prepare.outputs.version }}_linux_${{ matrix.arch }}.tar.gz
@@ -198,14 +228,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download packaged archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: tunnel-archive-*
           path: dist
           merge-multiple: true
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.prepare.outputs.version }}
           target_commitish: ${{ needs.prepare.outputs.source_sha }}

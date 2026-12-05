@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package option
 
@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"gorm.io/gorm"
 )
 
@@ -32,8 +32,8 @@ var protectedConfigKeys = map[string]bool{
 
 func isProtectedConfigKey(key string) bool { return protectedConfigKeys[key] }
 
-func buildOptionValidationState(ctx context.Context, options []model.OpenFlareOption) (map[string]string, error) {
-	configs, err := repository.ListAdminSystemConfigs(ctx, "business")
+func buildOptionValidationState(ctx context.Context, options []OpenFlareOption) (map[string]string, error) {
+	configs, err := settings.ListAdminSystemConfigs(ctx, "business")
 	if err != nil {
 		return nil, err
 	}
@@ -47,13 +47,14 @@ func buildOptionValidationState(ctx context.Context, options []model.OpenFlareOp
 	return state, nil
 }
 
-func validateOptionWithState(ctx context.Context, option model.OpenFlareOption, state map[string]string) error {
+func validateOptionWithState(ctx context.Context, option OpenFlareOption, state map[string]string) error {
 	validators := []func() error{
 		func() error { return validateEdgeOption(option.Key, option.Value) },
 		func() error { return validateGeoIPOption(option.Key, option.Value) },
 		func() error { return validateLogRetentionOption(option.Key, option.Value) },
 		func() error { return validateAgentOption(option.Key, option.Value) },
 		func() error { return validatePagesOption(option.Key, option.Value) },
+		func() error { return validateNetworkQualityOption(option.Key, option.Value) },
 	}
 	for _, check := range validators {
 		if err := check(); err != nil {
@@ -116,6 +117,13 @@ func validateAgentOption(key, value string) error {
 	return nil
 }
 
+func validateNetworkQualityOption(key, value string) error {
+	if key == model.ConfigKeyNetworkQualityEnabled {
+		return validateBooleanOption(key, strings.TrimSpace(value))
+	}
+	return nil
+}
+
 func validatePagesOption(key, value string) error {
 	trimmed := strings.TrimSpace(value)
 	switch key {
@@ -166,7 +174,7 @@ func validateUptimeKumaEnabled(ctx context.Context, key, trimmed string, state m
 		return badRequestError("uptime Kuma username is required when the integration is enabled")
 	}
 	if strings.TrimSpace(state[model.ConfigKeyUptimeKumaPassword]) == "" {
-		existingPwd, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaPassword)
+		existingPwd, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaPassword)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -198,7 +206,7 @@ func validateUptimeKumaMonitorScope(trimmed string) error {
 	return nil
 }
 
-func validateOptions(ctx context.Context, options []model.OpenFlareOption) error {
+func validateOptions(ctx context.Context, options []OpenFlareOption) error {
 	if len(options) == 0 {
 		return badRequestError(errInvalidParams)
 	}

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -12,10 +12,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+	cpdns "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/smartdns"
+
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -36,7 +44,7 @@ var (
 
 // ListNodeOptions lists edge nodes selectable by pointing groups.
 func ListNodeOptions(ctx context.Context) ([]NodeOption, error) {
-	nodes, err := repository.ListOpenFlareNodes(ctx)
+	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +60,7 @@ func ListNodeOptions(ctx context.Context) ([]NodeOption, error) {
 
 // ListGroups returns pointing group summaries.
 func ListGroups(ctx context.Context) ([]GroupItem, error) {
-	groups, err := repository.ListCFPointingGroups(ctx)
+	groups, err := pointing.ListCFPointingGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -73,10 +81,10 @@ func CreateGroup(ctx context.Context, input GroupInput) (*GroupItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = repository.CreateCFPointingGroup(ctx, group); err != nil {
+	if err = pointing.CreateCFPointingGroup(ctx, group); err != nil {
 		return nil, err
 	}
-	if group.TargetMode == model.CFPointingTargetModeSmartDNS {
+	if group.TargetMode == pointing.CFPointingTargetModeSmartDNS {
 		listener.EmitSmartDNSSnapshotDirty(ctx, listener.SmartDNSSnapshotDirty{Reason: "cloudflare_group_create"})
 	}
 	return buildGroupItem(ctx, group)
@@ -84,7 +92,7 @@ func CreateGroup(ctx context.Context, input GroupInput) (*GroupItem, error) {
 
 // UpdateGroup updates a pointing group and queues reconciliation when enabled.
 func UpdateGroup(ctx context.Context, id uint, input GroupInput) (*GroupItem, error) {
-	existing, err := repository.GetCFPointingGroup(ctx, id)
+	existing, err := pointing.GetCFPointingGroup(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -93,18 +101,18 @@ func UpdateGroup(ctx context.Context, id uint, input GroupInput) (*GroupItem, er
 	if err != nil {
 		return nil, err
 	}
-	if err = repository.SaveCFPointingGroup(ctx, group); err != nil {
+	if err = pointing.SaveCFPointingGroup(ctx, group); err != nil {
 		return nil, err
 	}
-	if group.TargetMode == model.CFPointingTargetModeSmartDNS {
-		if err = repository.UpdateCFPointingGroupMembersProxied(ctx, id, false); err != nil {
+	if group.TargetMode == pointing.CFPointingTargetModeSmartDNS {
+		if err = pointing.UpdateCFPointingGroupMembersProxied(ctx, id, false); err != nil {
 			return nil, err
 		}
 	}
-	if err = repository.MarkCFPointingGroupMembersPending(ctx, id); err != nil {
+	if err = pointing.MarkCFPointingGroupMembersPending(ctx, id); err != nil {
 		return nil, err
 	}
-	if previousMode == model.CFPointingTargetModeSmartDNS || group.TargetMode == model.CFPointingTargetModeSmartDNS {
+	if previousMode == pointing.CFPointingTargetModeSmartDNS || group.TargetMode == pointing.CFPointingTargetModeSmartDNS {
 		listener.EmitSmartDNSSnapshotDirty(ctx, listener.SmartDNSSnapshotDirty{Reason: "cloudflare_group_update"})
 	}
 	if group.Enabled {
@@ -117,7 +125,7 @@ func UpdateGroup(ctx context.Context, id uint, input GroupInput) (*GroupItem, er
 
 // GetGroup returns a group and its members.
 func GetGroup(ctx context.Context, id uint) (*GroupDetail, error) {
-	group, err := repository.GetCFPointingGroup(ctx, id)
+	group, err := pointing.GetCFPointingGroup(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -134,11 +142,11 @@ func GetGroup(ctx context.Context, id uint) (*GroupDetail, error) {
 
 // DeleteGroup removes every managed remote DNS record and then local state.
 func DeleteGroup(ctx context.Context, groupID uint) error {
-	group, err := repository.GetCFPointingGroup(ctx, groupID)
+	group, err := pointing.GetCFPointingGroup(ctx, groupID)
 	if err != nil {
 		return err
 	}
-	members, err := repository.ListCFPointingMembersByGroupID(ctx, groupID)
+	members, err := pointing.ListCFPointingMembersByGroupID(ctx, groupID)
 	if err != nil {
 		return err
 	}
@@ -148,10 +156,10 @@ func DeleteGroup(ctx context.Context, groupID uint) error {
 			return newValidationError(errDeleteRemoteFailed)
 		}
 	}
-	if err = repository.DeleteCFPointingGroupAndMembers(ctx, groupID); err != nil {
+	if err = pointing.DeleteCFPointingGroupAndMembers(ctx, groupID); err != nil {
 		return err
 	}
-	if group.TargetMode == model.CFPointingTargetModeSmartDNS {
+	if group.TargetMode == pointing.CFPointingTargetModeSmartDNS {
 		listener.EmitSmartDNSSnapshotDirty(ctx, listener.SmartDNSSnapshotDirty{Reason: "cloudflare_group_delete"})
 	}
 	return nil
@@ -159,11 +167,11 @@ func DeleteGroup(ctx context.Context, groupID uint) error {
 
 // ListAvailableDomains returns ZoneDomains not yet assigned to a group.
 func ListAvailableDomains(ctx context.Context) ([]AvailableDomain, error) {
-	domains, err := repository.ListAvailableCFZoneDomains(ctx)
+	domains, err := pointing.ListAvailableCFZoneDomains(ctx)
 	if err != nil {
 		return nil, err
 	}
-	zones, err := repository.ListZones(ctx)
+	zones, err := cpsite.ListZones(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -189,34 +197,34 @@ func GetOverview(ctx context.Context) (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
-	groups, err := repository.ListCFPointingGroups(ctx)
+	groups, err := pointing.ListCFPointingGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := repository.ListDNSAccounts(ctx)
+	accounts, err := dnsaccount.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	overview := &Overview{Connection: *connection, GroupCount: len(groups)}
-	overview.DNSReady = connection.Ready && connection.Source == model.CFConnectionSourceStandalone
+	overview.DNSReady = connection.Ready && connection.Source == pointing.CFConnectionSourceStandalone
 	for _, account := range accounts {
-		if (account.VerificationStatus == model.DNSAccountStatusReady && len(account.Scopes) > 0) ||
+		if (account.VerificationStatus == dnsaccount.StatusReady && len(account.Scopes) > 0) ||
 			(connection.Ready && connection.DNSAccountID != nil && account.ID == *connection.DNSAccountID && account.LastCheckedAt == nil) {
 			overview.DNSReady = true
 			break
 		}
 	}
 	for _, group := range groups {
-		members, listErr := repository.ListCFPointingMembersByGroupID(ctx, group.ID)
+		members, listErr := pointing.ListCFPointingMembersByGroupID(ctx, group.ID)
 		if listErr != nil {
 			return nil, listErr
 		}
 		for _, member := range members {
 			overview.MemberCount++
 			switch member.SyncStatus {
-			case model.CFMemberSyncOK:
+			case pointing.CFMemberSyncOK:
 				overview.OKCount++
-			case model.CFMemberSyncError:
+			case pointing.CFMemberSyncError:
 				overview.ErrorCount++
 			default:
 				overview.PendingCount++
@@ -226,7 +234,7 @@ func GetOverview(ctx context.Context) (*Overview, error) {
 	return overview, nil
 }
 
-func groupFromInput(ctx context.Context, existing *model.CFPointingGroup, input GroupInput) (*model.CFPointingGroup, error) {
+func groupFromInput(ctx context.Context, existing *pointing.CFPointingGroup, input GroupInput) (*pointing.CFPointingGroup, error) {
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return nil, newValidationError(errGroupNameRequired)
@@ -248,7 +256,7 @@ func groupFromInput(ctx context.Context, existing *model.CFPointingGroup, input 
 		return nil, err
 	}
 	defaultProxied := input.DefaultProxied
-	if targetMode == model.CFPointingTargetModeSmartDNS {
+	if targetMode == pointing.CFPointingTargetModeSmartDNS {
 		recordType = recordTypeCNAME
 		recordContent = smartDNSTargetHost
 		defaultProxied = false
@@ -258,7 +266,7 @@ func groupFromInput(ctx context.Context, existing *model.CFPointingGroup, input 
 		return nil, err
 	}
 	if existing == nil {
-		existing = &model.CFPointingGroup{}
+		existing = &pointing.CFPointingGroup{}
 	}
 	existing.Name = name
 	existing.TargetMode = targetMode
@@ -278,9 +286,9 @@ func groupFromInput(ctx context.Context, existing *model.CFPointingGroup, input 
 func resolveGroupTargetMode(raw string) (string, error) {
 	targetMode := strings.TrimSpace(raw)
 	if targetMode == "" {
-		return model.CFPointingTargetModeNode, nil
+		return pointing.CFPointingTargetModeNode, nil
 	}
-	if targetMode != model.CFPointingTargetModeNode && targetMode != model.CFPointingTargetModeCustom && targetMode != model.CFPointingTargetModeSmartDNS {
+	if targetMode != pointing.CFPointingTargetModeNode && targetMode != pointing.CFPointingTargetModeCustom && targetMode != pointing.CFPointingTargetModeSmartDNS {
 		return "", newValidationError(errGroupTargetModeInvalid)
 	}
 	return targetMode, nil
@@ -288,12 +296,12 @@ func resolveGroupTargetMode(raw string) (string, error) {
 
 func resolveSmartDNSGroupTarget(
 	ctx context.Context,
-	existing *model.CFPointingGroup,
+	existing *pointing.CFPointingGroup,
 	targetMode string,
 	groupName string,
 	input GroupInput,
 ) (*uint, string, error) {
-	if targetMode != model.CFPointingTargetModeSmartDNS {
+	if targetMode != pointing.CFPointingTargetModeSmartDNS {
 		return nil, "", nil
 	}
 	delegation, err := loadSmartDNSDelegationDomain(ctx)
@@ -312,7 +320,7 @@ func resolveSmartDNSGroupTarget(
 }
 
 func loadSmartDNSDelegationDomain(ctx context.Context) (string, error) {
-	cfg, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeySmartDNSDelegationDomain)
+	cfg, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeySmartDNSDelegationDomain)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
 	}
@@ -327,17 +335,18 @@ func validateSmartDNSPolicyRef(ctx context.Context, policyID *uint) error {
 	if policyID == nil || *policyID == 0 {
 		return newValidationError(errSmartDNSPolicyInvalid)
 	}
-	if _, err := repository.GetDNSPolicyByID(ctx, *policyID); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return newValidationError(errSmartDNSPolicyInvalid)
-		}
+	_, exists, err := cpdns.LookupPolicyName(ctx, *policyID)
+	if err != nil {
 		return err
+	}
+	if !exists {
+		return newValidationError(errSmartDNSPolicyInvalid)
 	}
 	return nil
 }
 
 func resolveSmartDNSTargetHost(
-	existing *model.CFPointingGroup,
+	existing *pointing.CFPointingGroup,
 	delegation string,
 	groupName string,
 	requestedHost string,
@@ -370,7 +379,7 @@ func buildDefaultSmartDNSLabel(groupName string) string {
 	return label
 }
 
-func resolveGroupTTL(existing *model.CFPointingGroup, explicit *int) (int, error) {
+func resolveGroupTTL(existing *pointing.CFPointingGroup, explicit *int) (int, error) {
 	ttl := automaticTTL
 	if existing != nil {
 		ttl = groupTTL(existing)
@@ -390,7 +399,7 @@ func resolveCustomGroupRecord(targetMode, rawType, rawContent string) (string, s
 		recordType = "A"
 	}
 	recordContent := strings.TrimSpace(rawContent)
-	if targetMode != model.CFPointingTargetModeCustom {
+	if targetMode != pointing.CFPointingTargetModeCustom {
 		return recordType, recordContent, nil
 	}
 	if !validCustomRecordType(recordType) {
@@ -402,8 +411,8 @@ func resolveCustomGroupRecord(targetMode, rawType, rawContent string) (string, s
 	return recordType, recordContent, nil
 }
 
-func resolveGroupAssignment(ctx context.Context, existing *model.CFPointingGroup, targetMode string, input GroupInput) (uint, uint, *uint, error) {
-	if targetMode != model.CFPointingTargetModeNode {
+func resolveGroupAssignment(ctx context.Context, existing *pointing.CFPointingGroup, targetMode string, input GroupInput) (uint, uint, *uint, error) {
+	if targetMode != pointing.CFPointingTargetModeNode {
 		return 0, 0, nil, nil
 	}
 	primaryNodeID, backupNodeID, err := resolveGroupNodes(ctx, input)
@@ -418,7 +427,7 @@ func resolveGroupAssignment(ctx context.Context, existing *model.CFPointingGroup
 }
 
 // groupTTL preserves the 300s legacy default; zero in DB is normalized before sending to Cloudflare.
-func groupTTL(group *model.CFPointingGroup) int {
+func groupTTL(group *pointing.CFPointingGroup) int {
 	if group.TTL == 0 {
 		return legacyDefaultTTL
 	}
@@ -480,8 +489,8 @@ func validCNAMEContent(content string) bool {
 	return len(host) > 0 && len(host) <= 253 && net.ParseIP(host) == nil && cnameHostPattern.MatchString(host)
 }
 
-func validEdgeNode(ctx context.Context, id uint, requireIPv4 bool) (*model.OpenFlareNode, error) {
-	node, err := repository.GetOpenFlareNodeByID(ctx, id)
+func validEdgeNode(ctx context.Context, id uint, requireIPv4 bool) (*cpnode.OpenFlareNode, error) {
+	node, err := cpnode.GetNodeByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, newValidationError(errNodeInvalid)
@@ -503,15 +512,15 @@ func validEdgeNode(ctx context.Context, id uint, requireIPv4 bool) (*model.OpenF
 	return node, nil
 }
 
-func buildGroupItem(ctx context.Context, group *model.CFPointingGroup) (*GroupItem, error) {
+func buildGroupItem(ctx context.Context, group *pointing.CFPointingGroup) (*GroupItem, error) {
 	targetMode := group.TargetMode
 	if targetMode == "" {
-		targetMode = model.CFPointingTargetModeNode
+		targetMode = pointing.CFPointingTargetModeNode
 	}
-	primary := (*model.OpenFlareNode)(nil)
-	active := (*model.OpenFlareNode)(nil)
+	primary := (*cpnode.OpenFlareNode)(nil)
+	active := (*cpnode.OpenFlareNode)(nil)
 	var err error
-	if targetMode == model.CFPointingTargetModeNode {
+	if targetMode == pointing.CFPointingTargetModeNode {
 		primary, err = lookupGroupNode(ctx, group.ID, group.PrimaryNodeID)
 		if err != nil {
 			return nil, err
@@ -521,7 +530,7 @@ func buildGroupItem(ctx context.Context, group *model.CFPointingGroup) (*GroupIt
 			return nil, err
 		}
 	}
-	count, err := repository.CountCFPointingMembersByGroupID(ctx, group.ID)
+	count, err := pointing.CountCFPointingMembersByGroupID(ctx, group.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -535,20 +544,18 @@ func buildGroupItem(ctx context.Context, group *model.CFPointingGroup) (*GroupIt
 		SmartDNSTargetHost: group.SmartDNSTargetHost,
 		PrimaryNode:        nodeOptionForID(group.PrimaryNodeID, primary),
 		ActiveNode:         nodeOptionForID(group.ActiveNodeID, active),
-		DefaultProxied:     group.DefaultProxied && targetMode != model.CFPointingTargetModeSmartDNS,
+		DefaultProxied:     group.DefaultProxied && targetMode != pointing.CFPointingTargetModeSmartDNS,
 		Enabled:            group.Enabled,
 		MemberCount:        count,
 		CreatedAt:          group.CreatedAt,
 		UpdatedAt:          group.UpdatedAt,
 	}
-	if targetMode == model.CFPointingTargetModeSmartDNS && group.SmartDNSPolicyID != nil {
-		policy, pErr := repository.GetDNSPolicyByID(ctx, *group.SmartDNSPolicyID)
-		if pErr != nil && !errors.Is(pErr, gorm.ErrRecordNotFound) {
-			return nil, pErr
+	if targetMode == pointing.CFPointingTargetModeSmartDNS && group.SmartDNSPolicyID != nil {
+		name, _, err := cpdns.LookupPolicyName(ctx, *group.SmartDNSPolicyID)
+		if err != nil {
+			return nil, err
 		}
-		if policy != nil {
-			item.SmartDNSPolicyName = policy.Name
-		}
+		item.SmartDNSPolicyName = name
 	}
 	item.TTL = groupTTL(group)
 	if group.BackupNodeID != nil {
@@ -562,8 +569,8 @@ func buildGroupItem(ctx context.Context, group *model.CFPointingGroup) (*GroupIt
 	return item, nil
 }
 
-func lookupGroupNode(ctx context.Context, groupID, nodeID uint) (*model.OpenFlareNode, error) {
-	node, err := repository.GetOpenFlareNodeByID(ctx, nodeID)
+func lookupGroupNode(ctx context.Context, groupID, nodeID uint) (*cpnode.OpenFlareNode, error) {
+	node, err := cpnode.GetNodeByID(ctx, nodeID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.WarnF(ctx, "[Cloudflare] pointing group references missing node: group_id=%d node_id=%d", groupID, nodeID)
 		return nil, nil
@@ -571,13 +578,13 @@ func lookupGroupNode(ctx context.Context, groupID, nodeID uint) (*model.OpenFlar
 	return node, err
 }
 
-func nodeOptionForID(id uint, node *model.OpenFlareNode) NodeOption {
+func nodeOptionForID(id uint, node *cpnode.OpenFlareNode) NodeOption {
 	if node == nil {
 		return NodeOption{ID: id}
 	}
 	return nodeOption(node)
 }
 
-func nodeOption(node *model.OpenFlareNode) NodeOption {
+func nodeOption(node *cpnode.OpenFlareNode) NodeOption {
 	return NodeOption{ID: node.ID, Name: node.Name, IP: node.IP}
 }

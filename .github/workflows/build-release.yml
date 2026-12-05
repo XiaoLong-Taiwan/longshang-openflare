@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "既有標籤，如 v4.2.2；手動補建不更新浮動標籤"
+        description: "既有標籤，如 v4.3.2.0；手動補建預設不更新浮動標籤"
         required: true
         type: string
       promote_latest:
@@ -52,7 +52,7 @@ jobs:
       prerelease: ${{ steps.metadata.outputs.prerelease }}
       release_notes: ${{ steps.metadata.outputs.release_notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -66,7 +66,8 @@ jobs:
         run: |
           set -euo pipefail
           number='(0|[1-9][0-9]*)'
-          pattern="^v${number}(\\.${number}){2,3}(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+          # Keep the accepted tags compatible with the Compute archive packager.
+          pattern="^v${number}(\\.${number}){2,3}(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$"
           if [[ ! "$VERSION" =~ $pattern || ${#VERSION} -gt 64 ]]; then
             echo '版本標籤必須使用 vX.Y.Z 或 vX.Y.Z.N，可加預發行後綴。' >&2
             exit 1
@@ -196,8 +197,18 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       source_sha: ${{ needs.prepare.outputs.source_sha }}
 
-  build-images:
+  build-compute:
     needs: prepare
+    uses: ./.github/workflows/build-release-openflare-compute.yml
+    permissions:
+      contents: write
+      packages: write
+    with:
+      unified_version: ${{ needs.prepare.outputs.version }}
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+
+  build-images:
+    needs: [prepare, build-compute]
     uses: ./.github/workflows/build-release-images.yml
     permissions:
       contents: read
@@ -327,6 +338,12 @@ jobs:
             cp -R "dist/netintel" "$staging_dir/data/netintel"
           fi
 
+          (
+            cd "$staging_dir"
+            find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum
+          ) > "$staging_dir.SHA256SUMS"
+          mv "$staging_dir.SHA256SUMS" "$staging_dir/SHA256SUMS"
+
           if [[ "$ARCHIVE_FORMAT" == "zip" ]]; then
             (cd dist && zip -r "${package_name}.zip" "$package_name")
             artifact="dist/${package_name}.zip"
@@ -342,13 +359,21 @@ jobs:
           cp LICENSE NOTICE "dist/$cli_package/"
           if [[ "$ARCHIVE_FORMAT" == "zip" ]]; then
             cp dist/openflare.exe "dist/$cli_package/"
+            (cd "dist/$cli_package" && sha256sum openflare.exe > SHA256SUMS)
             (cd dist && zip -r "${cli_package}.zip" "$cli_package")
             cli_artifact="dist/${cli_package}.zip"
           else
             cp dist/openflare "dist/$cli_package/"
+            (cd "dist/$cli_package" && sha256sum openflare > SHA256SUMS)
             tar -C dist -czf "dist/${cli_package}.tar.gz" "$cli_package"
             cli_artifact="dist/${cli_package}.tar.gz"
           fi
+          (
+            cd dist
+            for archive in "${artifact#dist/}" "${cli_artifact#dist/}"; do
+              sha256sum "$archive" > "$archive.sha256"
+            done
+          )
           echo "cli_artifact=$cli_artifact" >> "$GITHUB_OUTPUT"
 
       - name: Upload packaged archives
@@ -357,7 +382,9 @@ jobs:
           name: release-server-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
             ${{ steps.package.outputs.artifact }}
+            ${{ steps.package.outputs.artifact }}.sha256
             ${{ steps.package.outputs.cli_artifact }}
+            ${{ steps.package.outputs.cli_artifact }}.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -366,7 +393,7 @@ jobs:
   publish:
     name: Publish verified archives and images
     runs-on: ubuntu-latest
-    needs: [prepare, build-binaries, build-components, build-images]
+    needs: [prepare, build-binaries, build-components, build-compute, build-images]
     permissions:
       contents: write
       packages: write
@@ -424,10 +451,11 @@ jobs:
             extension=tar.gz
             [[ "$platform" != windows_* ]] || extension=zip
             for component in openflare-server openflare_cli; do
-              archives+=("release-archives/${component}_${VERSION}_${platform}.${extension}")
+              archive="${component}_${VERSION}_${platform}.${extension}"
+              archives+=("release-archives/$archive" "release-archives/$archive.sha256")
             done
           done
-          for component in edge dns tunnel; do
+          for component in edge dns tunnel compute; do
             for arch in amd64 arm64; do
               archives+=("release-archives/openflare-${component}_${VERSION}_linux_${arch}.tar.gz")
             done
@@ -438,6 +466,7 @@ jobs:
               exit 1
             fi
           done
+          (cd release-archives && sha256sum -c -- *.sha256)
 
           repo_api="repos/$GITHUB_REPOSITORY"
           [[ $(gh api "$repo_api/git/ref/tags/$VERSION" --jq .object.sha) == "$TAG_SHA" ]] || {
@@ -458,6 +487,7 @@ jobs:
           draft=$(jq -r '.draft' <<< "$release")
           [[ $(jq -r '.prerelease' <<< "$release") == "$PRERELEASE" ]]
           missing=()
+          missing_checksums=()
           for archive in "${archives[@]}"; do
             status=$(jq -er --arg name "${archive##*/}" '
               [.assets[] | select(.name == $name)] |
@@ -466,11 +496,29 @@ jobs:
               else error("incomplete or duplicate asset: " + $name) end
             ' <<< "$release")
             if [[ "$status" == missing ]]; then
-              missing+=("$archive")
+              if [[ "$archive" == *.sha256 ]]; then
+                missing_checksums+=("$archive")
+              else
+                missing+=("$archive")
+              fi
             fi
           done
           if (( ${#missing[@]} > 0 )); then
             gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing[@]}"
+          fi
+          if (( ${#missing_checksums[@]} > 0 )); then
+            # On retries, write checksums for the already uploaded archives.
+            release=$(gh api "$repo_api/releases/$release_id")
+            for checksum in "${missing_checksums[@]}"; do
+              name=${checksum##*/}
+              name=${name%.sha256}
+              digest=$(jq -er --arg name "$name" '
+                .assets[] | select(.name == $name and .state == "uploaded") |
+                .digest | strings | select(test("^sha256:[0-9a-f]{64}$"))
+              ' <<< "$release")
+              printf '%s  %s\n' "${digest#sha256:}" "$name" > "$checksum"
+            done
+            gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${missing_checksums[@]}"
           fi
           release=$(gh api "$repo_api/releases/$release_id")
           for archive in "${archives[@]}"; do

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package origin
 
@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 )
 
 func normalizeOriginName(name string, address string) string {

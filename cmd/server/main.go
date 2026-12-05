@@ -1,10 +1,10 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package main 是 OpenFlare 平台的程序入口
 package main
 
-import "github.com/Rain-kl/Wavelet/cmd/server/cli"
+import "github.com/Rain-kl/OpenFlare/cmd/server/cli"
 
 // @title OpenFlare API
 // @version 1.0.0
@@ -17,6 +17,12 @@ import "github.com/Rain-kl/Wavelet/cmd/server/cli"
 // @securityDefinitions.apikey SessionCookie
 // @in cookie
 // @name session
+// @securityDefinitions.apikey AgentTokenAuth
+// @in header
+// @name X-Agent-Token
+// @securityDefinitions.apikey AccessTokenAuth
+// @in header
+// @name X-Access-Token
 // @securityDefinitions.apikey AutomationBearer
 // @in header
 // @name Authorization

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -16,11 +16,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
-
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 )
 
 type activeConfigSnapshot struct {
@@ -103,11 +102,11 @@ func buildAgentWAFIPGroups(ctx context.Context, ids []uint) ([]protocol.WAFIPGro
 		return []protocol.WAFIPGroup{}, nil
 	}
 	slices.Sort(ids)
-	groups, err := repository.ListOpenFlareWAFIPGroupsByIDs(ctx, ids)
+	groups, err := cpsecurity.ListWAFIPGroupsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	groupByID := make(map[uint]*model.OpenFlareWAFIPGroup, len(groups))
+	groupByID := make(map[uint]*cpsecurity.WAFIPGroup, len(groups))
 	for _, group := range groups {
 		groupByID[group.ID] = group
 	}
@@ -126,7 +125,7 @@ func buildAgentWAFIPGroups(ctx context.Context, ids []uint) ([]protocol.WAFIPGro
 	return result, nil
 }
 
-func buildAgentWAFIPGroup(group *model.OpenFlareWAFIPGroup) (protocol.WAFIPGroup, error) {
+func buildAgentWAFIPGroup(group *cpsecurity.WAFIPGroup) (protocol.WAFIPGroup, error) {
 	if group == nil {
 		return protocol.WAFIPGroup{}, errors.New("IP group was not found")
 	}
@@ -165,14 +164,14 @@ func checksumAgentWAFIPGroup(group protocol.WAFIPGroup) string {
 }
 
 func activeConfigWAFIPGroupIDs(ctx context.Context, engine string) ([]uint, error) {
-	version, err := repository.GetActiveConfigVersionByEngine(ctx, engine)
+	version, err := publication.ActiveSiteRelease(ctx, engine)
 	if err != nil {
 		if isActiveConfigNotFound(err) {
 			return []uint{}, nil
 		}
 		return nil, err
 	}
-	source, err := repository.GetConfigVersionSource(ctx, version)
+	source, err := publication.SiteReleaseSource(ctx, version)
 	if err != nil {
 		return nil, err
 	}

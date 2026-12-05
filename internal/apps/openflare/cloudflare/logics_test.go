@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -9,40 +9,42 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 )
 
 func TestCheckNodeFailoverContinuesAfterDispatchError(t *testing.T) {
 	ctx, memberID := setupCloudflareLogicDB(t)
-	member, err := repository.GetCFPointingMemberByID(ctx, memberID)
+	member, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
-	group, err := repository.GetCFPointingGroup(ctx, member.GroupID)
+	group, err := pointing.GetCFPointingGroup(ctx, member.GroupID)
 	if err != nil {
 		t.Fatalf("GetCFPointingGroup() error = %v", err)
 	}
 
 	lastSeen := time.Now()
-	backup := model.OpenFlareNode{Name: "backup", NodeID: "node-backup", NodeType: "edge_node", IP: "203.0.113.11", Status: "online", OpenrestyStatus: "healthy", LastSeenAt: &lastSeen}
+	backup := fixtures.OpenFlareNode{Name: "backup", NodeID: "node-backup", NodeType: "edge_node", IP: "203.0.113.11", Status: "online", OpenrestyStatus: "healthy", LastSeenAt: &lastSeen}
 	if err := db.DB(ctx).Create(&backup).Error; err != nil {
 		t.Fatalf("Create(backup) error = %v", err)
 	}
-	if err := db.DB(ctx).Model(group).Update("backup_node_id", backup.ID).Error; err != nil {
+	if err := db.DB(ctx).Model(&fixtures.CFPointingGroup{ID: group.ID}).Update("backup_node_id", backup.ID).Error; err != nil {
 		t.Fatalf("Update(group backup) error = %v", err)
 	}
 
-	zoneDomain := model.ZoneDomain{ZoneID: 1, Domain: "second.example.com"}
+	zoneDomain := fixtures.ZoneDomain{ZoneID: 1, Domain: "second.example.com"}
 	if err := db.DB(ctx).Create(&zoneDomain).Error; err != nil {
 		t.Fatalf("Create(zoneDomain) error = %v", err)
 	}
-	secondGroup := model.CFPointingGroup{Name: "secondary", PrimaryNodeID: group.PrimaryNodeID, BackupNodeID: &backup.ID, ActiveNodeID: group.PrimaryNodeID, Enabled: true}
+	secondGroup := fixtures.CFPointingGroup{Name: "secondary", PrimaryNodeID: group.PrimaryNodeID, BackupNodeID: &backup.ID, ActiveNodeID: group.PrimaryNodeID, Enabled: true}
 	if err := db.DB(ctx).Create(&secondGroup).Error; err != nil {
 		t.Fatalf("Create(secondGroup) error = %v", err)
 	}
-	secondMember := model.CFPointingMember{GroupID: secondGroup.ID, ZoneDomainID: zoneDomain.ID, SyncStatus: model.CFMemberSyncPending}
+	secondMember := fixtures.CFPointingMember{GroupID: secondGroup.ID, ZoneDomainID: zoneDomain.ID, SyncStatus: pointing.CFMemberSyncPending}
 	if err := db.DB(ctx).Create(&secondMember).Error; err != nil {
 		t.Fatalf("Create(secondMember) error = %v", err)
 	}
@@ -69,7 +71,7 @@ func TestCheckNodeFailoverContinuesAfterDispatchError(t *testing.T) {
 		t.Errorf("CheckNodeFailover() dispatch calls = %d, want 2", dispatchCalls)
 	}
 	for _, groupID := range []uint{group.ID, secondGroup.ID} {
-		updated, err := repository.GetCFPointingGroup(ctx, groupID)
+		updated, err := pointing.GetCFPointingGroup(ctx, groupID)
 		if err != nil {
 			t.Fatalf("GetCFPointingGroup(%d) error = %v", groupID, err)
 		}
@@ -81,15 +83,15 @@ func TestCheckNodeFailoverContinuesAfterDispatchError(t *testing.T) {
 
 func TestBatchEnableProxyContinuesAfterDispatchError(t *testing.T) {
 	ctx, firstMemberID := setupCloudflareLogicDB(t)
-	firstMember, err := repository.GetCFPointingMemberByID(ctx, firstMemberID)
+	firstMember, err := pointing.GetCFPointingMemberByID(ctx, firstMemberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
-	zoneDomain := model.ZoneDomain{ZoneID: 1, Domain: "second.example.com"}
+	zoneDomain := fixtures.ZoneDomain{ZoneID: 1, Domain: "second.example.com"}
 	if err := db.DB(ctx).Create(&zoneDomain).Error; err != nil {
 		t.Fatalf("Create(zoneDomain) error = %v", err)
 	}
-	secondMember := model.CFPointingMember{GroupID: firstMember.GroupID, ZoneDomainID: zoneDomain.ID}
+	secondMember := fixtures.CFPointingMember{GroupID: firstMember.GroupID, ZoneDomainID: zoneDomain.ID}
 	if err := db.DB(ctx).Create(&secondMember).Error; err != nil {
 		t.Fatalf("Create(secondMember) error = %v", err)
 	}
@@ -113,7 +115,7 @@ func TestBatchEnableProxyContinuesAfterDispatchError(t *testing.T) {
 		t.Errorf("BatchEnableProxy() dispatch calls = %d, want 2", dispatchCalls)
 	}
 	for _, memberID := range []uint{firstMember.ID, secondMember.ID} {
-		updated, err := repository.GetCFPointingMemberByID(ctx, memberID)
+		updated, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 		if err != nil {
 			t.Fatalf("GetCFPointingMemberByID(%d) error = %v", memberID, err)
 		}
@@ -125,7 +127,7 @@ func TestBatchEnableProxyContinuesAfterDispatchError(t *testing.T) {
 
 func TestBatchEnableProxyContinuesAfterMemberLookupError(t *testing.T) {
 	ctx, memberID := setupCloudflareLogicDB(t)
-	member, err := repository.GetCFPointingMemberByID(ctx, memberID)
+	member, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
@@ -143,7 +145,7 @@ func TestBatchEnableProxyContinuesAfterMemberLookupError(t *testing.T) {
 	if dispatchCalls != 1 {
 		t.Errorf("BatchEnableProxy() dispatch calls = %d, want 1", dispatchCalls)
 	}
-	updated, err := repository.GetCFPointingMemberByID(ctx, member.ID)
+	updated, err := pointing.GetCFPointingMemberByID(ctx, member.ID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
@@ -166,14 +168,14 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 	restoreClient := SetClientFactoryForTest(func(string) Client { return fake })
 	t.Cleanup(restoreClient)
 
-	member1, err := repository.GetCFPointingMemberByID(ctx, member1ID)
+	member1, err := pointing.GetCFPointingMemberByID(ctx, member1ID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
 	sourceGroupID := member1.GroupID
 
 	// Create target group
-	targetGroup := model.CFPointingGroup{
+	targetGroup := fixtures.CFPointingGroup{
 		Name:           "secondary",
 		PrimaryNodeID:  1,
 		ActiveNodeID:   1,
@@ -210,15 +212,15 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 			t.Fatalf("MoveMember() returned item group ID = %v, want %d", item, targetGroup.ID)
 		}
 
-		updated, err := repository.GetCFPointingMemberByID(ctx, member1.ID)
+		updated, err := pointing.GetCFPointingMemberByID(ctx, member1.ID)
 		if err != nil {
 			t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 		}
 		if updated.GroupID != targetGroup.ID {
 			t.Errorf("member GroupID = %d, want %d", updated.GroupID, targetGroup.ID)
 		}
-		if updated.SyncStatus != model.CFMemberSyncPending {
-			t.Errorf("member SyncStatus = %s, want %s", updated.SyncStatus, model.CFMemberSyncPending)
+		if updated.SyncStatus != pointing.CFMemberSyncPending {
+			t.Errorf("member SyncStatus = %s, want %s", updated.SyncStatus, pointing.CFMemberSyncPending)
 		}
 		if updated.LastError != "" {
 			t.Errorf("member LastError = %q, want empty", updated.LastError)
@@ -246,16 +248,16 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 		}
 
 		// Create 2 additional members in sourceGroup
-		domain2 := model.ZoneDomain{ZoneID: 1, Domain: "test2.example.com"}
-		domain3 := model.ZoneDomain{ZoneID: 1, Domain: "test3.example.com"}
+		domain2 := fixtures.ZoneDomain{ZoneID: 1, Domain: "test2.example.com"}
+		domain3 := fixtures.ZoneDomain{ZoneID: 1, Domain: "test3.example.com"}
 		if err := db.DB(ctx).Create(&domain2).Error; err != nil {
 			t.Fatalf("Create(domain2) error = %v", err)
 		}
 		if err := db.DB(ctx).Create(&domain3).Error; err != nil {
 			t.Fatalf("Create(domain3) error = %v", err)
 		}
-		member2 := model.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: model.CFMemberSyncOK}
-		member3 := model.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain3.ID, Proxied: true, SyncStatus: model.CFMemberSyncOK}
+		member2 := fixtures.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: pointing.CFMemberSyncOK}
+		member3 := fixtures.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain3.ID, Proxied: true, SyncStatus: pointing.CFMemberSyncOK}
 		if err := db.DB(ctx).Create(&member2).Error; err != nil {
 			t.Fatalf("Create(member2) error = %v", err)
 		}
@@ -273,15 +275,15 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 
 		// Verify updated in DB
 		for _, mid := range []uint{member2.ID, member3.ID} {
-			m, err := repository.GetCFPointingMemberByID(ctx, mid)
+			m, err := pointing.GetCFPointingMemberByID(ctx, mid)
 			if err != nil {
 				t.Fatalf("GetCFPointingMemberByID(%d) error = %v", mid, err)
 			}
 			if m.GroupID != targetGroup.ID {
 				t.Errorf("member %d GroupID = %d, want %d", mid, m.GroupID, targetGroup.ID)
 			}
-			if m.SyncStatus != model.CFMemberSyncPending {
-				t.Errorf("member %d SyncStatus = %s, want %s", mid, m.SyncStatus, model.CFMemberSyncPending)
+			if m.SyncStatus != pointing.CFMemberSyncPending {
+				t.Errorf("member %d SyncStatus = %s, want %s", mid, m.SyncStatus, pointing.CFMemberSyncPending)
 			}
 			if m.LastError != "" {
 				t.Errorf("member %d LastError = %q, want empty", mid, m.LastError)
@@ -298,16 +300,16 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 		}
 
 		// Create members to remove
-		domain4 := model.ZoneDomain{ZoneID: 1, Domain: "test4.example.com"}
-		domain5 := model.ZoneDomain{ZoneID: 1, Domain: "test5.example.com"}
+		domain4 := fixtures.ZoneDomain{ZoneID: 1, Domain: "test4.example.com"}
+		domain5 := fixtures.ZoneDomain{ZoneID: 1, Domain: "test5.example.com"}
 		if err := db.DB(ctx).Create(&domain4).Error; err != nil {
 			t.Fatalf("Create(domain4) error = %v", err)
 		}
 		if err := db.DB(ctx).Create(&domain5).Error; err != nil {
 			t.Fatalf("Create(domain5) error = %v", err)
 		}
-		member4 := model.CFPointingMember{GroupID: targetGroup.ID, ZoneDomainID: domain4.ID, Proxied: false, SyncStatus: model.CFMemberSyncOK}
-		member5 := model.CFPointingMember{GroupID: targetGroup.ID, ZoneDomainID: domain5.ID, Proxied: true, SyncStatus: model.CFMemberSyncOK}
+		member4 := fixtures.CFPointingMember{GroupID: targetGroup.ID, ZoneDomainID: domain4.ID, Proxied: false, SyncStatus: pointing.CFMemberSyncOK}
+		member5 := fixtures.CFPointingMember{GroupID: targetGroup.ID, ZoneDomainID: domain5.ID, Proxied: true, SyncStatus: pointing.CFMemberSyncOK}
 		if err := db.DB(ctx).Create(&member4).Error; err != nil {
 			t.Fatalf("Create(member4) error = %v", err)
 		}
@@ -324,7 +326,7 @@ func TestMoveMemberAndBatchOperations(t *testing.T) {
 
 		// Verify deleted from DB
 		for _, mid := range []uint{member4.ID, member5.ID} {
-			_, err := repository.GetCFPointingMemberByID(ctx, mid)
+			_, err := pointing.GetCFPointingMemberByID(ctx, mid)
 			if err == nil {
 				t.Errorf("GetCFPointingMemberByID(%d) should be deleted, but found", mid)
 			}

@@ -1,14 +1,14 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tls
 
 import (
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/dnsaccount"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,7 +39,7 @@ func GetCertificates(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "证书详情"
+// @Success 200 {object} response.Any{data=CertificateView} "证书详情"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -90,7 +90,7 @@ func GetCertificateContentHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param request body tls.CertificateInput true "证书参数"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "创建成功的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "创建成功的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
@@ -118,7 +118,7 @@ func CreateCertificateHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
 // @Param request body tls.CertificateInput true "证书参数"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "更新后的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "更新后的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -152,7 +152,7 @@ func UpdateCertificateHandler(c *gin.Context) {
 // @Param remark formData string false "备注"
 // @Param cert_file formData file true "证书文件"
 // @Param key_file formData file true "私钥文件"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "导入成功的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "导入成功的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
@@ -212,7 +212,7 @@ func DeleteCertificateHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param request body tls.ApplyInput true "ACME 申请参数"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "申请中的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "申请中的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
@@ -240,7 +240,7 @@ func ApplyCertificateHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
 // @Param request body tls.ApplyInput true "ACME 申请参数"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "更新后的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "更新后的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -272,7 +272,7 @@ func UpdateACMECertificateHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
 // @Param request body tls.ApplyInput true "ACME 申请参数"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "转换后的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "转换后的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -302,7 +302,7 @@ func ConvertCertificateToACMEHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "续期后的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "续期后的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -328,7 +328,7 @@ func RenewCertificateHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param id path int true "证书 ID"
-// @Success 200 {object} response.Any{data=model.TLSCertificate} "轮换中的证书"
+// @Success 200 {object} response.Any{data=CertificateView} "轮换中的证书"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
@@ -353,18 +353,44 @@ func RotateCompromisedCertificateHandler(c *gin.Context) {
 // @Tags openflare-tls
 // @Produce json
 // @Security SessionCookie
-// @Success 200 {object} response.Any{data=[]model.DNSAccount} "DNS 账号列表"
+// @Success 200 {object} response.Any{data=[]dnsaccount.View} "DNS 账号列表"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/dns-accounts [get]
 func GetDNSAccounts(c *gin.Context) {
-	accounts, err := ListDNSAccounts(c.Request.Context())
+	accounts, err := dnsaccount.List(c.Request.Context())
 	if handleDNSAccountError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(accounts))
+}
+
+// ListDNSAccountDomainsHandler 查询 DNS 服务商当前为该账号列出的域名。
+// @Summary 查询 DNS 账号的域名
+// @Description 从 DNS 服务商实时查询，仅返回域名，不更新保存的账号作用域或验证状态
+// @Tags openflare-tls
+// @Produce json
+// @Security SessionCookie
+// @Param id path int true "DNS 账号 ID"
+// @Success 200 {object} response.Any{data=[]string} "按名称排序的域名"
+// @Failure 400 {object} response.Any "参数错误"
+// @Failure 401 {object} response.Any "未登录"
+// @Failure 404 {object} response.Any "无权限或账号不存在"
+// @Failure 500 {object} response.Any "域名查询失败"
+// @Router /api/v1/d/dns-accounts/{id}/domains [get]
+func ListDNSAccountDomainsHandler(c *gin.Context) {
+	id, ok := httpx.IDParam(c)
+	if !ok {
+		return
+	}
+	names, err := dnsaccount.ListDomains(c.Request.Context(), id)
+	if handleDNSAccountError(c, err) {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, response.OK(names))
 }
 
 // CreateDNSAccountHandler 创建 DNS 账号。
@@ -374,19 +400,19 @@ func GetDNSAccounts(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Security SessionCookie
-// @Param request body tls.DNSAccountInput true "DNS 账号参数"
-// @Success 200 {object} response.Any{data=model.DNSAccount} "创建成功的 DNS 账号"
+// @Param request body dnsaccount.Input true "DNS 账号参数"
+// @Success 200 {object} response.Any{data=dnsaccount.View} "创建成功的 DNS 账号"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/dns-accounts [post]
 func CreateDNSAccountHandler(c *gin.Context) {
-	var input DNSAccountInput
+	var input dnsaccount.Input
 	if !httpx.BindJSON(c, &input) {
 		return
 	}
-	account, err := CreateDNSAccount(c.Request.Context(), input)
+	account, err := dnsaccount.Create(c.Request.Context(), input)
 	if handleDNSAccountError(c, err) {
 		return
 	}
@@ -401,8 +427,8 @@ func CreateDNSAccountHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param id path int true "DNS 账号 ID"
-// @Param request body tls.DNSAccountInput true "DNS 账号参数"
-// @Success 200 {object} response.Any{data=model.DNSAccount} "更新后的 DNS 账号"
+// @Param request body dnsaccount.Input true "DNS 账号参数"
+// @Success 200 {object} response.Any{data=dnsaccount.View} "更新后的 DNS 账号"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"
@@ -413,11 +439,11 @@ func UpdateDNSAccountHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var input DNSAccountInput
+	var input dnsaccount.Input
 	if !httpx.BindJSON(c, &input) {
 		return
 	}
-	account, err := UpdateDNSAccount(c.Request.Context(), id, input)
+	account, err := dnsaccount.Update(c.Request.Context(), id, input)
 	if handleDNSAccountError(c, err) {
 		return
 	}
@@ -430,7 +456,7 @@ func UpdateDNSAccountHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param id path int true "DNS 账号 ID"
-// @Success 200 {object} response.Any{data=model.DNSAccount} "验证状态和作用域"
+// @Success 200 {object} response.Any{data=dnsaccount.View} "验证状态和作用域"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或不存在"
@@ -479,7 +505,7 @@ func DeleteDNSAccountHandler(c *gin.Context) {
 // @Tags openflare-tls
 // @Produce json
 // @Security SessionCookie
-// @Success 200 {object} response.Any{data=model.AcmeAccount} "默认 ACME 账号"
+// @Success 200 {object} response.Any{data=AcmeAccountView} "默认 ACME 账号"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或记录不存在"

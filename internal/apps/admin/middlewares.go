@@ -1,16 +1,16 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package admin
 
 import (
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	otel_trace "github.com/Rain-kl/Wavelet/pkg/trace"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	otel_trace "github.com/Rain-kl/OpenFlare/pkg/trace"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,7 +21,7 @@ func LoginAdminRequired() gin.HandlerFunc {
 		ctx, span := otel_trace.Start(c.Request.Context(), "LoginAdminRequired")
 		defer span.End()
 
-		user, _ := oauth.GetFromContext[*model.User](c, oauth.UserObjKey)
+		user, _ := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey)
 
 		// 如果是通过 Access Token 鉴权，需要检查令牌本身是否具有管理员权限
 		if tokenAuth, _ := oauth.GetFromContext[bool](c, oauth.TokenAuthKey); tokenAuth {
@@ -32,7 +32,7 @@ func LoginAdminRequired() gin.HandlerFunc {
 			}
 		}
 
-		if !user.IsAdmin {
+		if user == nil || !user.IsAdmin {
 			response.AbortNotFound(c, AdminRequired)
 			return
 		}

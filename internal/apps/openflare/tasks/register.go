@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package tasks hosts shared OpenFlare background job logic, metadata, and Asynq handlers.
 package tasks
@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/uptimekuma"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/waf"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/uptimekuma"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/waf"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -90,7 +90,7 @@ var LogDBSwitchMeta = task.TaskMeta{
 	Name:         "Switch log database",
 	Description:  "Copy log data and switch the log database on success; log writes are paused during migration",
 	SupportsTime: false,
-	MaxRetry:     task.DefaultMaxRetry,
+	MaxRetry:     0,
 	Queue:        task.QueueDefault,
 	Retryable:    true,
 	Params: []task.TaskParam{
@@ -134,7 +134,7 @@ type UptimeKumaSyncHandler struct{}
 
 // Execute runs Uptime Kuma sync when integration is enabled and the interval has elapsed.
 func (h *UptimeKumaSyncHandler) Execute(ctx context.Context, _ []byte) (*task.TaskResult, error) {
-	enabled, err := repository.GetBoolByKey(ctx, model.ConfigKeyUptimeKumaEnabled)
+	enabled, err := settings.GetBoolByKey(ctx, model.ConfigKeyUptimeKumaEnabled)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.ErrorF(ctx, "[OpenFlareTasks] failed to read Uptime Kuma enabled flag: %v", err)
 		return nil, err
@@ -145,7 +145,7 @@ func (h *UptimeKumaSyncHandler) Execute(ctx context.Context, _ []byte) (*task.Ta
 		return &task.TaskResult{Message: msg}, nil
 	}
 
-	interval, err := repository.GetIntByKey(ctx, model.ConfigKeyUptimeKumaSyncInterval)
+	interval, err := settings.GetIntByKey(ctx, model.ConfigKeyUptimeKumaSyncInterval)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.ErrorF(ctx, "[OpenFlareTasks] failed to read Uptime Kuma sync interval: %v", err)
 	}

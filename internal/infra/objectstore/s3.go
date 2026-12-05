@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package objectstore
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -72,13 +73,16 @@ func (b *s3Backend) Put(ctx context.Context, key string, body io.Reader, size in
 }
 
 func (b *s3Backend) Get(ctx context.Context, key string) (*Object, error) {
-	key = b.key(key)
 	if b.cdnURL != "" {
-		return getHTTPObject(ctx, b.cdnURL, key)
+		return getHTTPObject(ctx, b.cdnURL, b.key(key))
 	}
+	return b.getFromOrigin(ctx, key)
+}
+
+func (b *s3Backend) getFromOrigin(ctx context.Context, key string) (*Object, error) {
 	output, err := b.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(b.bucket),
-		Key:    aws.String(key),
+		Key:    aws.String(b.key(key)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("get S3 object: %w", err)
@@ -112,6 +116,22 @@ func (b *s3Backend) getRange(ctx context.Context, key string, span ByteRange) (*
 		return nil, fmt.Errorf("S3 response does not match object range %s", span.contentRange())
 	}
 	return &Object{Body: output.Body, ContentLength: span.Length, ContentType: aws.ToString(output.ContentType)}, nil
+}
+
+// PresignRead exposes one immutable object for a short, bounded read window.
+// Other backends use the controller's regular byte-range path.
+func PresignRead(ctx context.Context, backend Backend, key string, ttl time.Duration) (string, error) {
+	b, ok := backend.(*s3Backend)
+	if !ok {
+		return "", nil
+	}
+	request, err := s3.NewPresignClient(b.client).PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(b.bucket), Key: aws.String(b.key(key)),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", fmt.Errorf("sign storage read: %w", err)
+	}
+	return request.URL, nil
 }
 
 func (b *s3Backend) Delete(ctx context.Context, key string) error {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package exec
 
@@ -14,6 +14,12 @@ type validationError struct {
 }
 
 func (e *validationError) Error() string { return e.msg }
+
+// IsValidationError reports whether the command was rejected before dispatch.
+func IsValidationError(err error) bool {
+	var validation *validationError
+	return errors.As(err, &validation)
+}
 
 func newValidationError(msg string) error {
 	return &validationError{msg: msg}

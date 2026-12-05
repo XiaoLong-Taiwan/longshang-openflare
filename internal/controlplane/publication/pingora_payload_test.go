@@ -1,0 +1,226 @@
+// Copyright 2026 Arctel.net
+// SPDX-License-Identifier: Elastic-2.0
+
+package publication
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+
+	oftls "github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/waf"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRefreshSiteSnapshotEncodesOriginTimeoutOverrides(t *testing.T) {
+	t.Cleanup(setupConfigVersionTestDB(t))
+	ctx := context.Background()
+	zone := &fixtures.Zone{Domain: "timeout.example.com"}
+	require.NoError(t, db.DB(ctx).Create(zone).Error)
+	for _, tc := range []struct{ name, stored string }{
+		{"inherits", ""},
+		{"overrides", `{"connect_seconds":1,"total_connect_seconds":86400,"read_seconds":null,"write_seconds":2,"idle_seconds":3,"unknown":"do-not-publish"}`},
+	} {
+		route := &cpsite.ProxyRoute{SiteName: tc.name, OriginURL: "http://origin.example.com", Enabled: true, OriginTimeoutsJSON: tc.stored}
+		require.NoError(t, cpsite.CreateProxyRouteRecord(ctx, route))
+		require.NoError(t, db.DB(ctx).Create(&fixtures.ZoneDomain{
+			ZoneID: zone.ID, ProxyRouteID: &route.ID, Domain: tc.name + ".timeout.example.com",
+		}).Error)
+	}
+	require.NoError(t, RefreshSiteSnapshot(ctx))
+	version, err := ActiveSiteRelease(ctx, "pingora")
+	require.NoError(t, err)
+	payload, err := edgeconfig.Encode(version.SnapshotJSON, version.SupportFilesJSON)
+	require.NoError(t, err)
+	assert.NotContains(t, payload, "do-not-publish")
+	assert.NotContains(t, payload, "origin_timeouts_json")
+	var envelope edgeconfig.Envelope
+	require.NoError(t, json.Unmarshal([]byte(payload), &envelope))
+	var snapshot struct {
+		Routes []map[string]json.RawMessage `json:"routes"`
+	}
+	require.NoError(t, json.Unmarshal(envelope.Snapshot, &snapshot))
+	require.Len(t, snapshot.Routes, 2)
+	for _, route := range snapshot.Routes {
+		switch string(route["site_name"]) {
+		case `"inherits"`:
+			assert.NotContains(t, route, "origin_timeouts")
+		case `"overrides"`:
+			assert.JSONEq(t, `{"connect_seconds":1,"total_connect_seconds":86400,"write_seconds":2,"idle_seconds":3}`, string(route["origin_timeouts"]))
+		default:
+			t.Fatalf("unexpected site_name: %s", route["site_name"])
+		}
+	}
+	var document edgeconfig.Document
+	require.NoError(t, json.Unmarshal(envelope.Snapshot, &document))
+	for _, route := range document.Routes {
+		if route.SiteName == "inherits" {
+			assert.Nil(t, route.OriginTimeouts)
+		} else {
+			require.NotNil(t, route.OriginTimeouts)
+			assert.Nil(t, route.OriginTimeouts.ReadSeconds)
+			require.NotNil(t, route.OriginTimeouts.IdleSeconds)
+			assert.Equal(t, 3, *route.OriginTimeouts.IdleSeconds)
+		}
+	}
+}
+
+func TestRefreshSiteSnapshotCreatesAlignedPingoraPayload(t *testing.T) {
+	cleanup := setupConfigVersionTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.TLSCertificate{}))
+
+	oldSecret := config.Config.App.SessionSecret
+	config.Config.App.SessionSecret = "pingora-payload-test-secret"
+	t.Cleanup(func() { config.Config.App.SessionSecret = oldSecret })
+
+	certPEM, keyPEM := generateTestCertKeyPairForSnapshotForDomain(t, "pingora.example.com")
+	certificate, err := oftls.CreateCertificate(ctx, oftls.CertificateInput{
+		Name: "pingora-cert", CertPEM: certPEM, KeyPEM: keyPEM,
+	})
+	require.NoError(t, err)
+
+	route := &cpsite.ProxyRoute{
+		SiteName: "pingora-site", OriginURL: "http://origin.ping.example:8080",
+		Upstreams: `["http://origin.ping.example:8080"]`, Enabled: true,
+		EnableHTTPS: true, EnableHTTP2: true, RedirectHTTP: true,
+	}
+	require.NoError(t, cpsite.CreateProxyRouteRecord(ctx, route))
+	zone := &fixtures.Zone{Domain: "ping.example.com"}
+	require.NoError(t, db.DB(ctx).Create(zone).Error)
+	require.NoError(t, db.DB(ctx).Create(&fixtures.ZoneDomain{
+		ZoneID: zone.ID, ProxyRouteID: &route.ID, Domain: "pingora.example.com", CertID: &certificate.ID,
+	}).Error)
+
+	require.NoError(t, db.DB(ctx).Create(&model.SystemConfig{
+		Key: model.ConfigKeyPoWPage, Value: `{"template":"shield","widget":"turnstile","html":"<main>{{host}}{{widget}}</main>"}`, Type: "business", Visibility: 0,
+		Description: "PoW challenge page",
+	}).Error)
+
+	require.NoError(t, RefreshSiteSnapshot(ctx))
+	pingoraVersion, err := ActiveSiteRelease(ctx, "pingora")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), pingoraVersion.ReleaseSequence)
+
+	require.Empty(t, pingoraVersion.SourceVersion)
+	require.NotEmpty(t, pingoraVersion.SnapshotJSON)
+	assert.NotContains(t, pingoraVersion.SupportFilesJSON, "PRIVATE KEY")
+	assert.NotContains(t, pingoraVersion.SupportFilesJSON, ".key")
+
+	payloadJSON, err := edgeconfig.Encode(pingoraVersion.SnapshotJSON, pingoraVersion.SupportFilesJSON)
+	require.NoError(t, err)
+	assert.NotContains(t, payloadJSON, "PRIVATE KEY")
+	assert.NotContains(t, payloadJSON, "key_pem")
+
+	var payload edgeconfig.Envelope
+	require.NoError(t, json.Unmarshal([]byte(payloadJSON), &payload))
+	assert.Equal(t, edgeconfig.ContractVersion, payload.ContractVersion)
+	assert.JSONEq(t, pingoraVersion.SnapshotJSON, string(payload.Snapshot))
+	var snapshot snapshotDocument
+	require.NoError(t, json.Unmarshal(payload.Snapshot, &snapshot))
+	require.Len(t, snapshot.Routes, 1)
+	assert.Equal(t, []string{"tls-sni-h2-v1", "policy-runtime-v1", "shared-snapshot-v1", "tls-memory-keys-v1"}, payload.RequiredCapabilities)
+	assert.Equal(t, "shield", snapshot.EdgeSettings.PoWPage.Template)
+	assert.Equal(t, "turnstile", snapshot.EdgeSettings.PoWPage.Widget)
+	assert.Equal(t, "<main>{{host}}{{widget}}</main>", snapshot.EdgeSettings.PoWPage.HTML)
+	certAsset, ok := payload.Assets.Certificates[strconv.FormatUint(uint64(certificate.ID), 10)]
+	require.True(t, ok)
+	assert.Equal(t, edgeconfig.CertificatePEMDigest(certPEM), certAsset.CertSHA256)
+
+	digest := sha256.Sum256([]byte(payloadJSON))
+	assert.Equal(t, hex.EncodeToString(digest[:]), pingoraVersion.PayloadChecksum)
+
+}
+
+func TestWAFWhitelistHandlersAffectEdgePayload(t *testing.T) {
+	cleanup := setupConfigVersionTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	router := gin.New()
+	router.Use(response.ErrorHandlerMiddleware())
+	router.GET("/whitelist", waf.ListRequestWhitelistHandler)
+	router.POST("/whitelist", waf.CreateRequestWhitelistHandler)
+	router.POST("/whitelist/:id/update", waf.UpdateRequestWhitelistHandler)
+	router.POST("/whitelist/:id/delete", waf.DeleteRequestWhitelistHandler)
+	send := func(method, url, body string, status int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		return rec.Body.Bytes()
+	}
+	send(http.MethodPost, "/whitelist", `{"domain":"*.example.test","path_match":"regex","path":"["}`, http.StatusBadRequest)
+	send(http.MethodPost, "/whitelist", `{"domain":"*.example.test","path_match":"regex","path":"^/hooks/\\p{L}{1000}$"}`, http.StatusBadRequest)
+	send(http.MethodPost, "/whitelist", `{"domain":"a.*.example.test","path_match":"prefix","path":"/public/"}`, http.StatusBadRequest)
+	send(http.MethodPost, "/whitelist", `{"domain":"example.test","path_match":"exact","path":"/hooks?id=1"}`, http.StatusBadRequest)
+
+	var created struct {
+		Data cpsecurity.WAFWhitelistEntry
+	}
+	raw := send(http.MethodPost, "/whitelist", `{"domain":"*.Example.Test.","path_match":"exact","path":"/health"}`, http.StatusOK)
+	require.NoError(t, json.Unmarshal(raw, &created))
+	require.NotZero(t, created.Data.ID)
+	url := "/whitelist/" + strconv.FormatUint(uint64(created.Data.ID), 10)
+	send(http.MethodPost, url+"/update", `{"domain":"*.Example.Test.","path_match":"regex","path":"^/hooks/(?P<id>\\d+)$"}`, http.StatusOK)
+
+	var listed struct {
+		Data []cpsecurity.WAFWhitelistEntry
+	}
+	require.NoError(t, json.Unmarshal(send(http.MethodGet, "/whitelist", "", http.StatusOK), &listed))
+	require.Len(t, listed.Data, 1)
+	assert.Equal(t, "*.example.test", listed.Data[0].Domain)
+	assert.Equal(t, `^/hooks/(?P<id>\d+)$`, listed.Data[0].Path)
+
+	payload := func() edgeconfig.Envelope {
+		t.Helper()
+		bundle, err := buildCurrentConfigBundle(ctx)
+		require.NoError(t, err)
+		raw, err := edgeconfig.Encode(bundle.SnapshotJSON, bundle.SupportFilesJSON)
+		require.NoError(t, err)
+		var envelope edgeconfig.Envelope
+		require.NoError(t, json.Unmarshal([]byte(raw), &envelope))
+		return envelope
+	}
+	const capability = "waf-request-whitelist-v1"
+	envelope := payload()
+	assert.Contains(t, envelope.RequiredCapabilities, capability)
+	var snapshot edgeconfig.Document
+	require.NoError(t, json.Unmarshal(envelope.Snapshot, &snapshot))
+	require.Len(t, snapshot.WAF.RequestWhitelist, 1)
+	entry := snapshot.WAF.RequestWhitelist[0]
+	assert.Equal(t, "*.example.test", entry.Domain)
+	assert.Equal(t, "regex", entry.PathMatch)
+	assert.NotContains(t, entry.Path, "?P<")
+	pattern, err := regexp.Compile(entry.Path)
+	require.NoError(t, err)
+	assert.True(t, pattern.MatchString("/hooks/42"))
+	assert.False(t, pattern.MatchString("/hooks/42/details"))
+
+	send(http.MethodPost, url+"/delete", "", http.StatusOK)
+	envelope = payload()
+	assert.NotContains(t, envelope.RequiredCapabilities, capability)
+	assert.NotContains(t, string(envelope.Snapshot), "request_whitelist")
+}

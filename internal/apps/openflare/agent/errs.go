@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	errInvalidEdgeSnapshotDigest     = "published edge snapshot checksum does not match"
 	errMissingAgentToken             = "missing agent token"                                  //nolint:gosec // false positive: this is an error message, not hardcoded credentials
 	errInvalidAgentToken             = "Operation not authorized: invalid agent token"        //nolint:gosec // false positive: this is an error message, not hardcoded credentials
 	errInvalidDiscoveryToken         = "Operation not authorized: invalid registration token" //nolint:gosec // false positive: this is an error message, not hardcoded credentials
@@ -19,8 +18,10 @@ const (
 	errPagesPackageVersionMismatch   = "pagesPackageVersionMismatch"
 	errPagesPackageRangeInvalid      = "pagesPackageRangeInvalid"
 	errPagesPackageRangeUnsupported  = "pagesPackageRangeUnsupported"
+	errPagesDeliveryUnavailable      = "pagesDeliveryUnavailable"
 	errPingoraNodeRequired           = "node engine must be OpenFlare Edge"
 	errNodeNotFound                  = "node was not found"
+	errComputeNodeRequired           = "computeNodeRequired"
 	errNodeIDRequired                = "node_id must not be empty"
 	errVersionRequired               = "version must not be empty"
 	errInvalidApplyResult            = "result must be success, warning or failed"

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package integration
 
@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	v1 "github.com/Rain-kl/Wavelet/internal/router/v1"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	v1 "github.com/Rain-kl/OpenFlare/internal/router/v1"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

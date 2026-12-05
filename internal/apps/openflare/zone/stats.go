@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package zone
 
@@ -9,8 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"gorm.io/gorm"
 )
 
@@ -80,11 +81,11 @@ func GetStats(ctx context.Context, id uint, rangeRaw string) (*Stats, error) {
 		return nil, err
 	}
 
-	if _, err := repository.GetZoneByID(ctx, id); err != nil {
+	if _, err := cpsite.GetZoneByID(ctx, id); err != nil {
 		return nil, err
 	}
 
-	domains, err := repository.ListZoneDomainsByZoneID(ctx, id)
+	domains, err := cpsite.ListZoneDomainsByZoneID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +120,7 @@ func GetStats(ctx context.Context, id uint, rangeRaw string) (*Stats, error) {
 		return result, nil
 	}
 
-	requestCount, uniqueVisitors, totalBytesSent, err := repository.CountOpenFlareAccessLogs(ctx, model.OpenFlareAccessLogQuery{
+	requestCount, uniqueVisitors, totalBytesSent, err := cpobs.CountAccessLogs(ctx, model.OpenFlareAccessLogQuery{
 		Hosts: hosts,
 		Since: since,
 		Until: now,
@@ -135,7 +136,7 @@ func GetStats(ctx context.Context, id uint, rangeRaw string) (*Stats, error) {
 	result.UniqueVisitors = uniqueVisitors
 	result.BytesSent = totalBytesSent
 
-	buckets, err := repository.ListOpenFlareAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
+	buckets, err := cpobs.ListAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
 		Hosts:       hosts,
 		Since:       since,
 		Until:       now,

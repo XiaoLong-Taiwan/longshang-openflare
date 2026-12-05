@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package i18n translates built-in server text at presentation boundaries.
 // Runtime diagnostics and stored task text remain English.
@@ -217,12 +217,10 @@ func supportedLocale(value string) (string, bool) {
 // Both English and historical translated templates are recognized. Unknown text
 // is returned unchanged; this function must only be used for system-owned fields.
 func Translate(locale, text string) string {
-	// Authentication responses include stable control prefixes consumed by the
-	// login UI. Translate their human-readable suffix, preserving the protocol.
-	for _, prefix := range []string{"smtp_invalid:", "need_email_code:"} {
-		if suffix, ok := strings.CutPrefix(text, prefix); ok {
-			return prefix + translate(locale, suffix)
-		}
+	// Preserve the control prefix consumed by the login form.
+	const prefix = "need_email_code:"
+	if suffix, ok := strings.CutPrefix(text, prefix); ok {
+		return prefix + translate(locale, suffix)
 	}
 	return translate(locale, text)
 }

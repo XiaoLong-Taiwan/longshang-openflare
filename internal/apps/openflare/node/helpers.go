@@ -1,14 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +17,10 @@ import (
 	"strings"
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 )
 
 const (
@@ -36,7 +35,6 @@ const (
 	nodeTypeEdgeNode         = "edge_node"
 	enginePingora            = "pingora"
 
-	nodeTokenByteLength  = 16
 	maxNodeIPLength      = 64
 	maxNodeGeoNameLength = 128
 )
@@ -63,29 +61,16 @@ type githubReleaseResponse struct {
 	} `json:"assets"`
 }
 
-func newRandomToken() (string, error) {
-	buf := make([]byte, nodeTokenByteLength)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
-}
-
 func tokenEqual(got, want string) bool {
 	sumGot := sha256.Sum256([]byte(got))
 	sumWant := sha256.Sum256([]byte(want))
 	return subtle.ConstantTimeCompare(sumGot[:], sumWant[:]) == 1
 }
 
-func newServerNodeID() (string, error) {
-	token, err := newRandomToken()
-	if err != nil {
-		return "", err
+func normalizeNodeType(value string) string {
+	if value == cpnode.OpenFlareComputeNodeType {
+		return cpnode.OpenFlareComputeNodeType
 	}
-	return "node-" + token, nil
-}
-
-func normalizeNodeType(_ string) string {
 	return nodeTypeEdgeNode
 }
 
@@ -124,7 +109,7 @@ func cloneCoordinate(value *float64) *float64 {
 	return &cloned
 }
 
-func resolveNodeIPManualOverride(input Input, existing *model.OpenFlareNode, normalizedIP string) bool {
+func resolveNodeIPManualOverride(input Input, existing *cpnode.OpenFlareNode, normalizedIP string) bool {
 	if input.IPManualOverride != nil {
 		return *input.IPManualOverride
 	}
@@ -187,11 +172,11 @@ func validateNodeGeoCoordinates(geoLatitude, geoLongitude *float64) error {
 	return nil
 }
 
-func computeNodeStatus(node *model.OpenFlareNode) string {
+func computeNodeStatus(node *cpnode.OpenFlareNode) string {
 	return computeNodeStatusAt(node, time.Now())
 }
 
-func computeNodeStatusAt(node *model.OpenFlareNode, now time.Time) string {
+func computeNodeStatusAt(node *cpnode.OpenFlareNode, now time.Time) string {
 	if node == nil {
 		return nodeStatusOffline
 	}
@@ -201,16 +186,18 @@ func computeNodeStatusAt(node *model.OpenFlareNode, now time.Time) string {
 	if node.LastSeenAt == nil || node.LastSeenAt.IsZero() {
 		return nodeStatusPending
 	}
-	// 默认离线阈值 60 秒（与 node_offline_threshold 默认一致），避免在这里读取配置
-	// 实际阈值会在需要精确判断的地方通过 getNodeOfflineThreshold 读取
-	threshold := 60 * time.Second
-	if now.Sub(*node.LastSeenAt) > threshold {
+	if now.Sub(*node.LastSeenAt) > cpnode.OpenFlareNodeHeartbeatTimeout {
 		return nodeStatusOffline
 	}
 	return nodeStatusOnline
 }
 
-func nodeViewLastSeenAt(node *model.OpenFlareNode) any {
+// StatusAt reports whether the node is registered, online, offline, or quarantined.
+func StatusAt(node *cpnode.OpenFlareNode, now time.Time) string {
+	return computeNodeStatusAt(node, now)
+}
+
+func nodeViewLastSeenAt(node *cpnode.OpenFlareNode) any {
 	if node == nil {
 		return time.Time{}
 	}
@@ -223,16 +210,44 @@ func nodeViewLastSeenAt(node *model.OpenFlareNode) any {
 	return *node.LastSeenAt
 }
 
-func buildNodeView(node *model.OpenFlareNode) *View {
+func setOFCPeerListenPort(node *cpnode.OpenFlareNode, port *uint16) error {
+	if port == nil {
+		return nil
+	}
+	if node.NodeType != nodeTypeEdgeNode || *port == 0 {
+		return newValidationError(errOFCPeerListenPort)
+	}
+	node.OFCPeerListenPort = *port
+	return nil
+}
+
+type routingSettings struct {
+	peerPort uint16
+	peerIP   string
+}
+
+func nodeRoutingSettings(node *cpnode.OpenFlareNode) routingSettings {
+	var settings routingSettings
+	if node.NodeType == nodeTypeEdgeNode {
+		settings.peerPort = node.OFCPeerListenPort
+		settings.peerIP = strings.TrimSpace(node.IP)
+	}
+	return settings
+}
+
+func buildNodeView(node *cpnode.OpenFlareNode) *View {
 	if node == nil {
 		return nil
 	}
 	status := computeNodeStatus(node)
 	view := &View{
 		ID:                        node.ID,
+		OwnerUserID:               node.OwnerUserID,
 		NodeID:                    node.NodeID,
 		Name:                      node.Name,
 		IP:                        node.IP,
+		TunnelIngressPort:         node.TunnelIngressPort,
+		TunnelIngressLivePort:     node.TunnelIngressLivePort,
 		IPManualOverride:          node.IPManualOverride,
 		ASN:                       node.ASN,
 		ASNOrg:                    strings.TrimSpace(node.ASNOrg),
@@ -241,11 +256,10 @@ func buildNodeView(node *model.OpenFlareNode) *View {
 		GeoLongitude:              node.GeoLongitude,
 		GeoManualOverride:         node.GeoManualOverride,
 		GeoSource:                 strings.TrimSpace(node.GeoSource),
-		NetworkGroup:              strings.TrimSpace(node.NetworkGroup),
 		CapacityBandwidthMbps:     node.CapacityBandwidthMbps,
 		CapacityConnections:       node.CapacityConnections,
 		CapacityWeight:            normalizeNodeCapacityWeight(node.CapacityWeight),
-		Tags:                      []model.NodeTagSummary{},
+		Tags:                      []cpnode.TagSummary{},
 		AccessToken:               node.AccessToken,
 		UpdateChannel:             strings.TrimSpace(node.UpdateChannel),
 		UpdateTag:                 strings.TrimSpace(node.UpdateTag),
@@ -262,12 +276,19 @@ func buildNodeView(node *model.OpenFlareNode) *View {
 		CreatedAt:                 node.CreatedAt,
 		UpdatedAt:                 node.UpdatedAt,
 		AutoUpdateEnabled:         node.AutoUpdateEnabled,
-		EdgeUpdateSupported:       node.HasCapability(model.EdgeUpdateCapability),
+		EdgeUpdateSupported:       node.HasCapability(cpnode.EdgeUpdateCapability),
 		UpdateRequested:           node.UpdateRequested,
 		NodeType:                  node.NodeType,
+		ComputeInvokeSocket:       node.ComputeInvokeSocket,
+		ComputeTargetExecutor:     cpnode.IsComputeTargetExecutor(node.Engine, node.NodeType, node.IsQuarantined(), node.HasCapability(protocol.ComputeExecutorCapability)),
+		HostFingerprint:           node.HostFingerprint,
 		QuarantinedAt:             node.QuarantinedAt,
 		QuarantineReason:          strings.TrimSpace(node.QuarantineReason),
 		IsQuarantined:             node.IsQuarantined(),
+	}
+	if capacity := cpnode.CurrentComputeCapacity(node, time.Now()); capacity != nil {
+		view.ComputeCapacity = capacity
+		view.ComputeCapacityAt = node.ComputeCapacityAt
 	}
 	if view.IsQuarantined {
 		view.AccessToken = ""
@@ -278,10 +299,13 @@ func buildNodeView(node *model.OpenFlareNode) *View {
 	if view.NodeType == "" {
 		view.NodeType = nodeTypeEdgeNode
 	}
+	if node.NodeType == nodeTypeEdgeNode {
+		view.OFCPeerListenPort = node.OFCPeerListenPort
+	}
 	return view
 }
 
-func buildNodeAgentReleaseView(node *model.OpenFlareNode, release *githubReleaseResponse, channel releaseChannel) *AgentReleaseInfo {
+func buildNodeAgentReleaseView(node *cpnode.OpenFlareNode, release *githubReleaseResponse, channel releaseChannel) *AgentReleaseInfo {
 	currentVersion := strings.TrimSpace(node.Version)
 	view := &AgentReleaseInfo{
 		CurrentVersion:   currentVersion,

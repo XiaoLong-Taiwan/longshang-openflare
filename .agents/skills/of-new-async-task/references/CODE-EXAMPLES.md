@@ -10,7 +10,7 @@
 package upload
 
 import (
-    "github.com/Rain-kl/Wavelet/internal/infra/task"
+    "github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 // 异步任务类型标识。格式建议为 "{module}:{action}"。
@@ -83,7 +83,7 @@ package upload
 import (
     "context"
 
-    "github.com/Rain-kl/Wavelet/internal/infra/task"
+    "github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 type CleanupUnusedUploadsHandler struct{}
@@ -91,7 +91,7 @@ type CleanupUnusedUploadsHandler struct{}
 func (h *CleanupUnusedUploadsHandler) Execute(ctx context.Context, payload []byte) (*task.TaskResult, error) {
     task.AppendLog(ctx, "开始扫描未使用上传")
 
-    // 调用 model/service 完成业务逻辑。
+    // 调用所属控制面模块用例或 upload 等域服务完成业务逻辑；不要在 apps/openflare 直接调用 db.DB(。
     // 批量处理时按批次记录日志，不要每条记录都 AppendLog。
 
     msg := "清理完成"
@@ -114,7 +114,7 @@ import (
     "fmt"
     "strings"
 
-    "github.com/Rain-kl/Wavelet/internal/infra/task"
+    "github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 type SendEmailPayload struct {
@@ -169,14 +169,14 @@ func (h *SendEmailHandler) Execute(ctx context.Context, payload []byte) (*task.T
 package bootstrap
 
 import (
-    "github.com/Rain-kl/Wavelet/internal/apps/upload"
-    "github.com/Rain-kl/Wavelet/internal/apps/user"
-    "github.com/Rain-kl/Wavelet/internal/infra/task"
+    "github.com/Rain-kl/OpenFlare/internal/apps/upload"
+    "github.com/Rain-kl/OpenFlare/internal/apps/user"
+    "github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 func registerDomainTasks() {
-    task.RegisterHandler(task.CleanupUnusedUploadsTask, &upload.CleanupUnusedUploadsHandler{})
-    task.RegisterHandler(task.SendEmailTask, &user.SendEmailHandler{})
+    task.RegisterHandler(upload.CleanupUnusedUploadsTask, &upload.CleanupUnusedUploadsHandler{})
+    task.RegisterHandler(user.SendEmailTask, &user.SendEmailHandler{})
 }
 ```
 

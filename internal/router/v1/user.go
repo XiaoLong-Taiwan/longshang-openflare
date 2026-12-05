@@ -1,15 +1,15 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package v1 contains router registrations for API V1
 package v1
 
 import (
-	capApp "github.com/Rain-kl/Wavelet/internal/apps/cap"
-	publicconfig "github.com/Rain-kl/Wavelet/internal/apps/config"
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/apps/upload"
-	"github.com/Rain-kl/Wavelet/internal/apps/user"
+	capApp "github.com/Rain-kl/OpenFlare/internal/apps/cap"
+	publicconfig "github.com/Rain-kl/OpenFlare/internal/apps/config"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload"
+	"github.com/Rain-kl/OpenFlare/internal/apps/user"
 	"github.com/gin-gonic/gin"
 )
 

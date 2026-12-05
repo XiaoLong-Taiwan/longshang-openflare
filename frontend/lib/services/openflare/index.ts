@@ -16,6 +16,7 @@ export { ZoneDomainService, ZoneService, zoneQueryKey } from './zone.service';
 export { TlsCertificateService } from './tls-certificate.service';
 export { DnsAccountService, dnsAccountsQueryKey } from './dns-account.service';
 export { PagesService } from './pages.service';
+export * from './compute';
 export { OriginService } from './origin.service';
 export { AccessLogService } from './access-log.service';
 export { OptionService } from './option.service';
@@ -74,10 +75,9 @@ export type {
   CompactDashboardCountryLatency,
   DashboardCountryLatency,
   DashboardOverview,
+  DashboardPressure,
   DashboardNodeHealth,
-  DashboardSummary,
   DashboardTraffic,
-  DashboardCapacity,
   DistributionItem,
   TrafficDistributions,
   TrafficTrendPoint,
@@ -186,13 +186,7 @@ export type {
   TunnelDeployView,
   TunnelDetailView,
   TunnelInput,
-  TunnelPoolInput,
-  TunnelPoolView,
-  TunnelRelayBootstrapView,
-  TunnelRelayDeployView,
-  TunnelRelayDrainInput,
-  TunnelRelayInput,
-  TunnelRelayView,
+  TunnelIngressEdgeView,
   TunnelReleaseInfo,
   TunnelServiceInput,
   TunnelServiceView,
@@ -234,6 +228,12 @@ export type {
   NetToolsProbeTargetQuery,
   NetToolsProbeTargetUpdateInput,
   NetToolsProbeTaskState,
+  NetworkTopologySnapshot,
+  TopologyComputeAccess,
+  TopologyNode,
+  TopologyNodeKind,
+  TopologyLink,
+  ComputeConnectivitySample,
   NetToolsQualityMatrixItem,
   NetToolsQualityMatrixPage,
   NetToolsQualityMatrixQuery,
@@ -253,6 +253,7 @@ export type {
   NodeTagColor,
   NodeTagInput,
   NodeTagItem,
+  NodeTagKind,
   NodeTagSummary,
   SmartDNSCandidateTrace,
   SmartDNSDelegationVerifyResult,
@@ -261,6 +262,7 @@ export type {
   SmartDNSFlowGraph,
   SmartDNSFlowNode,
   SmartDNSFlowNodeData,
+  SmartDNSFlowPredicate,
   SmartDNSFlowSwitchCase,
   SmartDNSInstance,
   SmartDNSUpdateChannel,
@@ -301,6 +303,7 @@ import { StatusService } from './status.service';
 import { UptimeKumaService } from './uptimekuma.service';
 import { OriginService } from './origin.service';
 import { PagesService } from './pages.service';
+import { ComputeService } from './compute';
 import { ProxyRouteService } from './proxy-route.service';
 import { TlsCertificateService } from './tls-certificate.service';
 import { WafService } from './waf.service';
@@ -322,6 +325,7 @@ export const openflareServices = {
   tlsCertificate: TlsCertificateService,
   dnsAccount: DnsAccountService,
   pages: PagesService,
+  compute: ComputeService,
   origin: OriginService,
   accessLog: AccessLogService,
   option: OptionService,

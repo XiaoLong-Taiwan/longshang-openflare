@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -7,9 +7,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
+
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 type trendItem struct {
@@ -33,7 +34,7 @@ type fileStatsResponse struct {
 }
 
 func loadUploadStatsSummary(ctx context.Context) (fileStatsResponse, error) {
-	stats, err := repository.ListUploadStats(ctx)
+	stats, err := store.ListUploadStats(ctx)
 	if err != nil {
 		logger.ErrorF(ctx, "Failed to query upload statistics: %v", err)
 		return fileStatsResponse{}, internalError(errQueryFileStatsFailed, err)
@@ -110,4 +111,9 @@ func aggregateUploadStats(stats []model.UploadStat, now time.Time) fileStatsResp
 		Categories: categoryItems,
 		Types:      types,
 	}
+}
+
+// CountActiveUploads counts files included in upload statistics.
+func CountActiveUploads(ctx context.Context) (int64, error) {
+	return store.CountActiveUploads(ctx)
 }

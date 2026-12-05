@@ -1,15 +1,16 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
 import (
 	"context"
 
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
+
 	"gorm.io/gorm"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 // Remove soft-deletes an ordinary upload and decrements incremental stats once.
@@ -29,18 +30,18 @@ func remove(ctx context.Context, userID, uploadID uint64, owned bool) (model.Upl
 
 	var upload model.Upload
 	// Multi-step: FOR UPDATE lock + ownership/type checks + soft-delete + stats delta.
-	if err := repository.RunInTransaction(ctx, func(tx *gorm.DB) error {
-		locked, err := repository.GetUploadByIDForUpdateTx(tx, uploadID)
+	if err := store.RunInTransaction(ctx, func(tx *gorm.DB) error {
+		locked, err := store.GetUploadByIDForUpdateTx(tx, uploadID)
 		if err != nil {
 			return err
 		}
 		if owned && locked.UserID != userID {
 			return ErrIngestForbidden
 		}
-		if locked.Type == ReservedPagesDeploymentType {
+		if isReservedUploadType(locked.Type) {
 			return ErrReservedUploadType
 		}
-		if _, err := RemoveLockedTx(tx, &locked); err != nil {
+		if _, err := removeLockedTx(tx, &locked); err != nil {
 			return err
 		}
 		upload = locked
@@ -54,10 +55,10 @@ func remove(ctx context.Context, userID, uploadID uint64, owned bool) (model.Upl
 	return upload, nil
 }
 
-// RemoveLockedTx performs the idempotent active-to-deleted transition for a row
+// removeLockedTx performs the idempotent active-to-deleted transition for a row
 // that the caller has already locked in its surrounding transaction.
-func RemoveLockedTx(tx *gorm.DB, upload *model.Upload) (bool, error) {
-	rowsAffected, err := repository.SoftDeleteUploadTx(tx, upload)
+func removeLockedTx(tx *gorm.DB, upload *model.Upload) (bool, error) {
+	rowsAffected, err := store.SoftDeleteUploadTx(tx, upload)
 	if err != nil {
 		return false, err
 	}

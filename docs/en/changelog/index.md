@@ -4,6 +4,13 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [Unreleased]
 
+### [v4.3.2.0] draft
+
+- Integrated upstream OpenFlare 4.3.0 through 4.3.2 and adopted the Elastic License 2.0. The `XiaoLong-Taiwan/longshang-openflare` repository remains the release source, with unified four-part version tags.
+- Edge now accepts direct connections from OpenFlared and remote Compute nodes. Upgrades preserve tunnel tokens and site bindings. Recreate legacy relay-only TCP/UDP services on Edge by following the [relay migration guide](../deployment/relay.md).
+- Added WASI HTTP edge compute, SmartDNS branch routing, and CLI/MCP operation audit history.
+- Production rejects empty or placeholder session secrets. Complete [credential rotation](../guide/session-secret-rotation.md) first if you already have encrypted credentials. Server containers run as UID/GID `10001:10001`, so check write permissions on bind-mounted directories before upgrading.
+
 ## [v4.2.2.5] - 2026-12-01
 
 - Daily maintenance compacts ordinary PostgreSQL and SQLite node access logs older than seven days into daily summaries shown in the access log overview. WAF and audit details keep their existing retention.

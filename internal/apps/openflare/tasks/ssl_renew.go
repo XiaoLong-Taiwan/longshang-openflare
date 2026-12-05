@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tasks
 
@@ -7,17 +7,17 @@ import (
 	"context"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/tls"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 // RunSSLRenewJob renews all TLS certificates that are due for renewal.
 func RunSSLRenewJob(ctx context.Context) error {
 	logger.InfoF(ctx, "[OpenFlareTasks] SSL renew job started")
 
-	certificates, err := repository.ListTLSCertificates(ctx)
+	certificates, err := cpcert.ListCertificates(ctx)
 	if err != nil {
 		logger.ErrorF(ctx, "[OpenFlareTasks] list certificates failed: %v", err)
 		return err

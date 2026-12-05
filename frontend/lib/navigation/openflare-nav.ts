@@ -1,7 +1,9 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   Bell,
+  Cpu,
   Database,
+  FileSearch,
   FileText,
   FolderOpen,
   Gauge,
@@ -18,6 +20,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   UserRound,
+  Workflow,
 } from 'lucide-react';
 
 export interface OpenFlareNavItem {
@@ -45,7 +48,9 @@ export type OpenFlareSidebarNavEntry =
   | ({ kind: 'item' } & OpenFlareNavItem)
   | ({ kind: 'group' } & OpenFlareNavGroup);
 
-/** 节点管理折叠组 */
+export const computeInstancesPath = '/nodes/compute';
+
+/** 边缘节点折叠组 */
 export const openflareNodeNavGroup: OpenFlareNavGroup = {
   titleKey: 'nodes',
   icon: Server,
@@ -58,6 +63,20 @@ export const openflareNodeNavGroup: OpenFlareNavGroup = {
     },
     { titleKey: 'nodePing', url: '/nodes/ping' },
     { titleKey: 'nodeExec', url: '/nodes/exec' },
+  ],
+};
+
+export const openflareComputeNavGroup: OpenFlareNavGroup = {
+  titleKey: 'compute',
+  icon: Cpu,
+  items: [
+    { titleKey: 'computeInstances', url: computeInstancesPath },
+    {
+      titleKey: 'computeApplications',
+      url: '/compute',
+      exact: true,
+      childUrls: ['/compute/detail'],
+    },
   ],
 };
 
@@ -135,10 +154,16 @@ export const openflareSidebarNav: OpenFlareSidebarNavEntry[] = [
   { kind: 'group', ...openflareNodeNavGroup },
   {
     kind: 'item',
+    titleKey: 'networkTopology',
+    url: '/network-topology',
+    icon: Workflow,
+  },
+  {
+    kind: 'item',
     titleKey: 'tunnels',
     url: '/tunnels',
     icon: Network,
-    childUrls: ['/tunnels/detail', '/tunnels/relays/detail'],
+    childUrls: ['/tunnels/detail'],
   },
   {
     kind: 'item',
@@ -148,9 +173,7 @@ export const openflareSidebarNav: OpenFlareSidebarNavEntry[] = [
     childUrls: ['/proxy-routes/detail'],
   },
   { kind: 'group', ...openflareWebsiteNavGroup },
-  { kind: 'group', ...openflareDNSNavGroup },
-  { kind: 'group', ...openflareNetworkToolsNavGroup },
-  { kind: 'group', ...openflareSecurityNavGroup },
+  { kind: 'group', ...openflareComputeNavGroup },
   {
     kind: 'item',
     titleKey: 'pages',
@@ -158,6 +181,9 @@ export const openflareSidebarNav: OpenFlareSidebarNavEntry[] = [
     icon: FileText,
     childUrls: ['/pages/detail'],
   },
+  { kind: 'group', ...openflareDNSNavGroup },
+  { kind: 'group', ...openflareNetworkToolsNavGroup },
+  { kind: 'group', ...openflareSecurityNavGroup },
   {
     kind: 'item',
     titleKey: 'attackLogs',
@@ -274,6 +300,11 @@ export const openflareAdminNavItems: SidebarSectionNavItem[] = [
   { titleKey: 'storage', url: '/admin/files', icon: FolderOpen },
   { titleKey: 'database', url: '/admin/database', icon: Database },
   { titleKey: 'push', url: '/admin/push', icon: Bell },
+  {
+    titleKey: 'securityAudit',
+    url: '/admin/security-audit',
+    icon: FileSearch,
+  },
   { titleKey: 'system', url: '/admin/system', icon: ShieldCheck },
   { titleKey: 'adminSettings', url: '/admin/settings', icon: Settings },
 ];

@@ -1,7 +1,7 @@
 //go:build embed_frontend
 
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package root
 
@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -70,7 +70,7 @@ func init() {
 
 			// 只处理 GET 和 HEAD 请求
 			if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
-				c.JSON(http.StatusMethodNotAllowed, response.Err("Method not allowed"))
+				response.AbortWithError(c, http.StatusMethodNotAllowed, "Method not allowed")
 				return
 			}
 

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -17,18 +17,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/geoip/iputil"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/internal/integration/artifactfetch"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/geoip/iputil"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 
 	exprlang "github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
 	"gorm.io/gorm"
 )
 
-const maxWAFIPGroupSubscriptionBytes = 2 * 1024 * 1024
+const (
+	maxWAFIPGroupSubscriptionBytes = 2 * 1024 * 1024
+	ipGroupSubscriptionTimeout     = 15 * time.Second
+)
 
 type ipGroupAutoRuleEnv struct {
 	IP               string  `expr:"ip"`
@@ -135,7 +140,7 @@ type ipGroupAutoAccumulator struct {
 // SyncDueWAFIPGroups syncs all enabled automatic/subscription IP groups that are due.
 func SyncDueWAFIPGroups(ctx context.Context) error {
 	now := time.Now().UTC()
-	groups, err := repository.ListDueOpenFlareWAFIPGroups(ctx, now)
+	groups, err := cpsecurity.ListDueWAFIPGroups(ctx, now)
 	if err != nil {
 		return err
 	}
@@ -149,7 +154,7 @@ func SyncDueWAFIPGroups(ctx context.Context) error {
 	return errors.Join(syncErrs...)
 }
 
-func syncOpenFlareWAFIPGroup(ctx context.Context, group *model.OpenFlareWAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
+func syncOpenFlareWAFIPGroup(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
 	if group == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -163,7 +168,7 @@ func syncOpenFlareWAFIPGroup(ctx context.Context, group *model.OpenFlareWAFIPGro
 	}
 }
 
-func syncIPGroupSubscription(ctx context.Context, group *model.OpenFlareWAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
+func syncIPGroupSubscription(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
 	content, err := downloadIPGroupSubscription(ctx, group.SubscriptionURL)
 	if err != nil {
 		recordIPGroupSyncFailure(ctx, group, now, err)
@@ -184,7 +189,7 @@ func syncIPGroupSubscription(ctx context.Context, group *model.OpenFlareWAFIPGro
 	group.NextSyncAt = &nextSyncAt
 	group.LastSyncStatus = "success"
 	group.LastSyncMessage = fmt.Sprintf("Synchronization completed; %d IP addresses or ranges", len(ips))
-	if err := repository.UpdateOpenFlareWAFIPGroupSyncResult(ctx, group); err != nil {
+	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
 		return nil, err
 	}
 	websocket.NotifyAgentConfigChanged(ctx)
@@ -202,7 +207,7 @@ func syncIPGroupSubscription(ctx context.Context, group *model.OpenFlareWAFIPGro
 	}, nil
 }
 
-func syncIPGroupAutomatic(ctx context.Context, group *model.OpenFlareWAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
+func syncIPGroupAutomatic(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
 	config, err := parseIPGroupAutoConfig(json.RawMessage(group.AutoConfig))
 	if err != nil {
 		recordIPGroupSyncFailure(ctx, group, now, err)
@@ -277,7 +282,7 @@ func syncIPGroupAutomatic(ctx context.Context, group *model.OpenFlareWAFIPGroup,
 	group.NextSyncAt = &nextSyncAt
 	group.LastSyncStatus = "success"
 	group.LastSyncMessage = fmt.Sprintf("Automatic rules completed; matched %d IPs, currently active %d IPs", len(ips), len(finalIPs))
-	if err := repository.UpdateOpenFlareWAFIPGroupSyncResult(ctx, group); err != nil {
+	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
 		return nil, err
 	}
 	websocket.NotifyAgentConfigChanged(ctx)
@@ -295,13 +300,13 @@ func syncIPGroupAutomatic(ctx context.Context, group *model.OpenFlareWAFIPGroup,
 	}, nil
 }
 
-func recordIPGroupSyncFailure(ctx context.Context, group *model.OpenFlareWAFIPGroup, now time.Time, syncErr error) {
+func recordIPGroupSyncFailure(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time, syncErr error) {
 	nextSyncAt := now.Add(time.Duration(normalizeIPGroupSyncInterval(group.SyncIntervalMinutes)) * time.Minute)
 	group.LastSyncedAt = &now
 	group.NextSyncAt = &nextSyncAt
 	group.LastSyncStatus = "failed"
 	group.LastSyncMessage = syncErr.Error()
-	if err := repository.UpdateOpenFlareWAFIPGroupSyncResult(ctx, group); err != nil {
+	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
 		logger.WarnF(ctx, "[OpenFlareWAF] persist sync failure status for IP group %d failed: %v", group.ID, err)
 	}
 }
@@ -322,7 +327,7 @@ func evaluateParsedIPGroupAutoConfig(ctx context.Context, config ipGroupAutoConf
 	if lookback <= 0 {
 		lookback = defaultWAFIPGroupAutoLookbackDur
 	}
-	aggregates, err := repository.ListOpenFlareAccessLogWAFIPAggregates(ctx, model.OpenFlareAccessLogQuery{
+	aggregates, err := cpobs.ListAccessLogWAFIPAggregates(ctx, model.OpenFlareAccessLogQuery{
 		Since: now.Add(-lookback),
 		Until: now,
 	})
@@ -415,18 +420,22 @@ func normalizeIPLiteral(value string) (string, bool) {
 	return addr.String(), true
 }
 
+var ipGroupSubscriptionClient = artifactfetch.NewPublicClient(ipGroupSubscriptionTimeout, true)
+
 func downloadIPGroupSubscription(ctx context.Context, rawURL string) ([]byte, error) {
 	if err := validateSubscriptionURL(rawURL); err != nil {
 		return nil, err
 	}
-	client := http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download subscription: %w", err)
 	}
-	resp, err := client.Do(req)
+	if req.URL.User != nil || req.URL.Fragment != "" {
+		return nil, errors.New("invalid subscription URL")
+	}
+	resp, err := ipGroupSubscriptionClient.Do(req) //nolint:gosec // transport and redirects only allow public addresses
 	if err != nil {
-		return nil, fmt.Errorf("failed to download subscription: %w", err)
+		return nil, errors.New("failed to download subscription")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

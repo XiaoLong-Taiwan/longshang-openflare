@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
@@ -13,9 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	ofgeoip "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 	"github.com/google/uuid"
 	"github.com/miekg/dns"
 )
@@ -180,13 +181,7 @@ func executeDirectDNSQuery(
 			},
 		}
 		if rtype == "A" || rtype == "AAAA" {
-			if info := netintel.LookupIP(val); info != nil {
-				entry.CountryISO = info.CountryISO
-				entry.CityName = info.CityName
-				entry.ASN = info.ASN
-				entry.ASNName = info.ASNName
-				entry.ASNTags = info.ASNTags
-			}
+			enrichDirectDNSRecord(&entry, val)
 		}
 		records = append(records, entry)
 	}
@@ -207,6 +202,25 @@ func executeDirectDNSQuery(
 		LatencyMs:     math.Round(float64(rtt.Microseconds())/usPerCentisecond) / centisPerSecond,
 		Records:       records,
 	}, nil
+}
+
+func enrichDirectDNSRecord(entry *EnrichedDNSRecord, rawIP string) {
+	if entry == nil {
+		return
+	}
+	if info := netintel.LookupIP(rawIP); info != nil && (info.ASN > 0 || info.CountryISO != "") {
+		entry.CountryISO = info.CountryISO
+		entry.CityName = info.CityName
+		entry.ASN = info.ASN
+		entry.ASNName = info.ASNName
+		entry.ASNTags = info.ASNTags
+		return
+	}
+	if parsed := net.ParseIP(rawIP); parsed != nil {
+		if geoInfo, err := ofgeoip.GeoInfoFromIP(parsed); err == nil && geoInfo != nil {
+			entry.CountryISO = strings.ToUpper(strings.TrimSpace(geoInfo.ISOCode))
+		}
+	}
 }
 
 func formatDNSRecordValue(rr dns.RR) string {

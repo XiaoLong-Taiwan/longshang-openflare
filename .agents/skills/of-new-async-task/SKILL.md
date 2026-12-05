@@ -20,7 +20,7 @@ description: "Wavelet 项目专用：新增或修改 Asynq 异步任务、后台
 - `internal/infra/task/scheduler/scheduler.go`：定时调度
 - `internal/apps/admin/task/routers.go`：Admin 任务 API
 - `internal/model/task_execution.go`：执行记录实体与 DTO
-- `internal/repository/task_execution.go`：执行记录和日志持久化
+- `internal/infra/task/task_execution.go`：执行记录和日志持久化
 
 需要模板时阅读 [references/CODE-EXAMPLES.md](references/CODE-EXAMPLES.md)。
 
@@ -28,7 +28,7 @@ description: "Wavelet 项目专用：新增或修改 Asynq 异步任务、后台
 
 ### 任务定义
 
-- 在 `internal/apps/<module>/tasks.go` 定义任务类型、Admin 任务类型和 `TaskMeta`。
+- 在 `internal/apps/<module>/tasks.go`（或 `internal/apps/openflare/<module>/tasks.go`）定义任务类型、Admin 任务类型和 `TaskMeta`。
 - Asynq 任务类型使用 `<module>:<action>` 格式。
 - 完整设置 `Type`、`AsynqTask`、`Name`、`Description`、`MaxRetry`、`Queue`、`Retryable`。
 - 有参数任务必须定义 payload struct。
@@ -43,7 +43,7 @@ description: "Wavelet 项目专用：新增或修改 Asynq 异步任务、后台
 - 成功返回 `&task.TaskResult{Message: ..., Detail: ...}`。
 - 失败返回 error，由任务框架处理状态和重试。
 - 不要吞掉关键错误。
-- 持久化只通过 `internal/repository/`（唯一入口）；业务编排放模块内 `logics.go` / `service.go`。`internal/model` 仅实体/DTO，禁止 CRUD 与 DB 访问。
+- 任务处理器通过所属控制面模块用例（`internal/controlplane/<domain>`）或自有业务逻辑读写数据，不在 `internal/store` 外直接调用 `db.DB(`。任务执行记录和任务日志通过 `internal/infra/task` 管理。
 
 ### 注册
 

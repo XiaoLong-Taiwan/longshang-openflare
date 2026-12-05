@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package system_config
 
@@ -14,20 +14,23 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/infra/objectstore"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-gonic/gin"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 )
 
-func setupTestRouter(authUser *model.User) *gin.Engine {
+func setupTestRouter(authUser *identity.User) *gin.Engine {
 	r := testhelper.NewTestGinEngine()
 	adminGroup := r.Group("/api/v1/admin")
 
@@ -55,7 +58,7 @@ func TestCreateSystemConfig(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("create successfully", func(t *testing.T) {
@@ -86,14 +89,14 @@ func TestCreateSystemConfig(t *testing.T) {
 		// Verify caches are invalidated after create and repopulate on read
 		_, err = db.Redis.HGet(
 			context.Background(),
-			db.PrefixedKey(repository.SystemConfigRedisHashKey),
+			db.PrefixedKey(settings.SystemConfigRedisHashKey),
 			"custom_key",
 		).Result()
 		if err == nil {
 			t.Fatal("expected redis cache miss immediately after create")
 		}
 
-		loaded, err := repository.GetSystemConfigByKey(context.Background(), "custom_key")
+		loaded, err := settings.GetSystemConfigByKey(context.Background(), "custom_key")
 		if err != nil {
 			t.Fatalf("GetSystemConfigByKey(custom_key) error = %v", err)
 		}
@@ -129,7 +132,7 @@ func TestListSystemConfigs(t *testing.T) {
 	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("list all seeded configurations", func(t *testing.T) {
@@ -196,7 +199,7 @@ func TestGetSystemConfig(t *testing.T) {
 	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("get existing configuration", func(t *testing.T) {
@@ -235,7 +238,7 @@ func TestUpdateSystemConfig(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("update successfully", func(t *testing.T) {
@@ -265,14 +268,14 @@ func TestUpdateSystemConfig(t *testing.T) {
 		// Verify caches are invalidated after update and repopulate on read
 		_, err := db.Redis.HGet(
 			context.Background(),
-			db.PrefixedKey(repository.SystemConfigRedisHashKey),
+			db.PrefixedKey(settings.SystemConfigRedisHashKey),
 			model.ConfigKeySiteName,
 		).Result()
 		if err == nil {
 			t.Fatal("expected redis cache miss immediately after update")
 		}
 
-		loaded, err := repository.GetSystemConfigByKey(context.Background(), model.ConfigKeySiteName)
+		loaded, err := settings.GetSystemConfigByKey(context.Background(), model.ConfigKeySiteName)
 		if err != nil {
 			t.Fatalf("GetSystemConfigByKey(site_name) error = %v", err)
 		}
@@ -374,7 +377,7 @@ func TestTestSMTP(t *testing.T) {
 	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	r := setupTestRouter(adminUser)
 	r.POST("/api/v1/admin/system-configs/smtp/test", TestSMTP)
 
@@ -477,7 +480,7 @@ func TestUpdateStorageConfigValidation(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("update storage config successfully", func(t *testing.T) {
@@ -628,4 +631,64 @@ func TestUpdateStorageConfigValidation(t *testing.T) {
 			t.Fatalf("staged local root = %q, want %q", savedCfg.Local.Root, tempDir)
 		}
 	})
+}
+
+func TestUpdateNetworkQualityEnabledConfigValidationAndEvent(t *testing.T) {
+	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	defer cleanup()
+	t.Cleanup(func() {
+		_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyNetworkQualityEnabled)
+	})
+
+	if err := settings.SaveOrUpdateBusinessSystemConfig(context.Background(), model.ConfigKeyNetworkQualityEnabled, "false"); err != nil {
+		t.Fatalf("seed network_quality_enabled failed: %v", err)
+	}
+
+	var active atomic.Bool
+	active.Store(true)
+	defer active.Store(false)
+
+	var events atomic.Int32
+	var lastEnabled atomic.Bool
+	listener.OnNetworkQualityToggled(func(_ context.Context, ev listener.NetworkQualityToggled) {
+		if !active.Load() {
+			return
+		}
+		lastEnabled.Store(ev.Enabled)
+		events.Add(1)
+	})
+
+	router := setupTestRouter(&identity.User{ID: 1001, Username: "admin", IsAdmin: true})
+
+	invalidBody, _ := json.Marshal(UpdateSystemConfigRequest{Value: "not-a-bool"})
+	invalidReq, _ := http.NewRequest(http.MethodPut, "/api/v1/admin/system-configs/network_quality_enabled", bytes.NewBuffer(invalidBody))
+	invalidReq.Header.Set("Content-Type", "application/json")
+	invalidW := httptest.NewRecorder()
+	router.ServeHTTP(invalidW, invalidReq)
+	if invalidW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid bool value, got %d: %s", invalidW.Code, invalidW.Body.String())
+	}
+	if events.Load() != 0 {
+		t.Fatalf("expected no toggle event on rejected update")
+	}
+
+	okBody, _ := json.Marshal(UpdateSystemConfigRequest{Value: "true"})
+	okReq, _ := http.NewRequest(http.MethodPut, "/api/v1/admin/system-configs/network_quality_enabled", bytes.NewBuffer(okBody))
+	okReq.Header.Set("Content-Type", "application/json")
+	okW := httptest.NewRecorder()
+	router.ServeHTTP(okW, okReq)
+	if okW.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid bool update, got %d: %s", okW.Code, okW.Body.String())
+	}
+	if events.Load() != 1 || !lastEnabled.Load() {
+		t.Fatalf("expected toggle event Enabled=true, got count=%d enabled=%t", events.Load(), lastEnabled.Load())
+	}
+
+	var cfg model.SystemConfig
+	if err := dbConn.Where("key = ?", model.ConfigKeyNetworkQualityEnabled).First(&cfg).Error; err != nil {
+		t.Fatalf("load saved config failed: %v", err)
+	}
+	if cfg.Value != "true" {
+		t.Fatalf("saved value = %q, want true", cfg.Value)
+	}
 }

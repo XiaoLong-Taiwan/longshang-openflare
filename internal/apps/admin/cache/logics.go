@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cache
 
@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/diskcache"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/infra/diskcache"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 var getDiskCache = diskcache.GetGlobalCache
@@ -38,7 +38,7 @@ func applyCacheConfig(ctx context.Context, req updateCacheConfigRequest) error {
 		{model.ConfigKeyDiskCacheLRUEnabled, strconv.FormatBool(req.LRUEnabled)},
 	}
 	for _, u := range updates {
-		if err := repository.SaveOrUpdateSystemConfig(ctx, u.key, u.value); err != nil {
+		if err := settings.SaveOrUpdateSystemConfig(ctx, u.key, u.value); err != nil {
 			return &apiError{
 				status: http.StatusInternalServerError,
 				msg:    errUpdateCacheConfigFailed,

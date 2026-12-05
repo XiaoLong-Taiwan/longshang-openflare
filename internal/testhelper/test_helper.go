@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package testhelper 提供测试辅助工具
 package testhelper
@@ -9,11 +9,17 @@ import (
 	"context"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	"github.com/redis/go-redis/v9"
@@ -49,16 +55,16 @@ func SetupTestEnvironment(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func())
 
 	// AutoMigrate all tables
 	err = sqliteDB.AutoMigrate(
-		&model.User{},
-		&model.AuthSource{},
-		&model.ExternalAccount{},
+		&fixtures.User{},
+		&fixtures.AuthSource{},
+		&fixtures.ExternalAccount{},
 		&model.SystemConfig{},
-		&model.OpenFlarePoWPolicy{},
+		&fixtures.OpenFlarePoWPolicy{},
 		&model.Upload{},
 		&model.UploadStat{},
 		&model.TaskExecution{},
 		&model.Template{},
-		&model.AccessToken{},
+		&fixtures.AccessToken{},
 		&model.Schedule{},
 	)
 	if err != nil {
@@ -89,9 +95,10 @@ func SetupTestEnvironment(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func())
 	// Cleanup function
 	cleanup := func() {
 		runExtraCleanups()
-		repository.StopSystemConfigCacheListener()
-		repository.StopAuthSourceCacheListener()
-		repository.ResetSystemConfigRAMCacheForTest()
+		settings.StopSystemConfigCacheListener()
+		identity.StopAuthSourceCacheListener()
+		objectstore.StopPubSubListener()
+		settings.ResetSystemConfigRAMCacheForTest()
 		_ = redisClient.Close()
 		mr.Close()
 		// Reset database and Redis references
@@ -290,12 +297,6 @@ func getSeedConfigsPart2() []model.SystemConfig {
 			Description: "文件存储驱动及连接配置（JSON）",
 		},
 		{
-			Key:         model.ConfigKeyRelayDiscoveryToken,
-			Value:       "",
-			Type:        configTypeSystem,
-			Description: "中继节点自动发现注册令牌",
-		},
-		{
 			Key:         model.ConfigKeyTunnelUpdateRepo,
 			Value:       defaultOpenFlareRepo,
 			Type:        configTypeSystem,
@@ -348,6 +349,12 @@ func getSeedConfigsPart2() []model.SystemConfig {
 			Value:       "90",
 			Type:        configTypeBusiness,
 			Description: "ClickHouse 日志保留天数",
+		},
+		{
+			Key:         model.ConfigKeyNetworkQualityEnabled,
+			Value:       configValueFalse,
+			Type:        configTypeBusiness,
+			Description: "是否启用网络质量矩阵、情报数据集与 SmartDNS 延迟质量分析",
 		},
 		{
 			Key:         model.ConfigKeyNetIntelDataDir,
@@ -455,6 +462,7 @@ func seedDefaultConfigs(t *testing.T, tx *gorm.DB) {
 		model.ConfigKeyMenuDisplayConfig:                {},
 		model.ConfigKeySearchEngineIndexingEnabled:      {},
 		model.ConfigKeyFileAccessWhitelist:              {},
+		model.ConfigKeyNetworkQualityEnabled:            {},
 	}
 	keys := make([]string, 0, len(publicKeys))
 	for key := range publicKeys {
@@ -472,7 +480,7 @@ func seedDefaultConfigs(t *testing.T, tx *gorm.DB) {
 		if _, ok := publicKeys[config.Key]; ok {
 			config.Visibility = model.ConfigVisibilityVisible
 		}
-		_ = db.HSetJSON(context.Background(), repository.SystemConfigRedisHashKey, config.Key, &config)
+		_ = db.HSetJSON(context.Background(), settings.SystemConfigRedisHashKey, config.Key, &config)
 	}
 }
 

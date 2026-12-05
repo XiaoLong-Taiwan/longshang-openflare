@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -21,19 +21,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/credential"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/credential"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func generateAgentTestCertPair(t *testing.T, cn string) (string, string) {
@@ -56,32 +56,19 @@ func generateAgentTestCertPair(t *testing.T, cn string) (string, string) {
 	return certPEM, keyPEM
 }
 
-func setupTLSKeysTest(t *testing.T) (*gin.Engine, *model.OpenFlareNode, model.TLSCertificate, model.TLSCertificate, string, func()) {
+func setupTLSKeysTest(t *testing.T) (*gin.Engine, *fixtures.OpenFlareNode, fixtures.TLSCertificate, fixtures.TLSCertificate, string, func()) {
 	t.Helper()
 
-	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		DisableForeignKeyConstraintWhenMigrating: true,
-	})
-	require.NoError(t, err)
-	sqlDB, err := sqliteDB.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, sqliteDB.AutoMigrate(
-		&model.OpenFlareNode{},
-		&model.ConfigVersion{},
-		&model.TLSCertificate{},
-		&model.OpenFlareNodeCertDelivery{},
-	))
+	sqliteDB := testdb.OpenMigratedSQLite(t)
 
 	previousSecret := config.Config.App.SessionSecret
 	config.Config.App.SessionSecret = "test_session_secret_for_agent_tls_keys"
-	db.SetDB(sqliteDB)
 	ResetAuthCacheForTest()
 
 	cert1PEM, key1PEM := generateAgentTestCertPair(t, "active.example.com")
 	sealed1, err := credential.Seal(key1PEM)
 	require.NoError(t, err)
-	cert1 := model.TLSCertificate{
+	cert1 := fixtures.TLSCertificate{
 		Name:          "Active Cert",
 		Provider:      "upload",
 		PrimaryDomain: "active.example.com",
@@ -94,7 +81,7 @@ func setupTLSKeysTest(t *testing.T) (*gin.Engine, *model.OpenFlareNode, model.TL
 	cert2PEM, key2PEM := generateAgentTestCertPair(t, "unused.example.com")
 	sealed2, err := credential.Seal(key2PEM)
 	require.NoError(t, err)
-	cert2 := model.TLSCertificate{
+	cert2 := fixtures.TLSCertificate{
 		Name:          "Unused Cert",
 		Provider:      "upload",
 		PrimaryDomain: "unused.example.com",
@@ -127,7 +114,7 @@ func setupTLSKeysTest(t *testing.T) (*gin.Engine, *model.OpenFlareNode, model.TL
 	supportBytes, err := json.Marshal(files)
 	require.NoError(t, err)
 
-	version := model.ConfigVersion{
+	version := fixtures.ConfigVersion{
 		Version:          "v4-test-1",
 		ReleaseSequence:  1,
 		SnapshotJSON:     string(snapshotBytes),
@@ -138,7 +125,7 @@ func setupTLSKeysTest(t *testing.T) (*gin.Engine, *model.OpenFlareNode, model.TL
 	}
 	require.NoError(t, sqliteDB.Create(&version).Error)
 
-	node := &model.OpenFlareNode{
+	node := &fixtures.OpenFlareNode{
 		NodeID:      "node-tls-1",
 		Name:        "Edge TLS 1",
 		AccessToken: "token-tls-1-00000000000000000000",
@@ -156,9 +143,7 @@ func setupTLSKeysTest(t *testing.T) (*gin.Engine, *model.OpenFlareNode, model.TL
 
 	cleanup := func() {
 		ResetAuthCacheForTest()
-		db.SetDB(nil)
 		config.Config.App.SessionSecret = previousSecret
-		_ = sqlDB.Close()
 	}
 	return router, node, cert1, cert2, strings.TrimSpace(key1PEM) + "\n", cleanup
 }
@@ -212,7 +197,7 @@ func TestFetchTLSKeysEndpointAndQuarantineGuards(t *testing.T) {
 		},
 	})
 	require.Equal(t, http.StatusOK, resp2.Code)
-	deliveries, err := repository.ListNodeCertDeliveriesByNodeID(ctx, node.NodeID)
+	deliveries, err := cpcert.ListNodeCertDeliveriesByNodeID(ctx, node.NodeID)
 	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
 	assert.Equal(t, int64(2), deliveries[0].DeliveryCount)
@@ -248,7 +233,7 @@ func TestFetchTLSKeysEndpointAndQuarantineGuards(t *testing.T) {
 
 	// 5. Quarantined node: FetchNodeTLSKeys primary-DB check blocks even when auth cache is warm.
 	quarantinedAt := time.Now().UTC()
-	require.NoError(t, db.DB(ctx).Model(&model.OpenFlareNode{}).Where("id = ?", node.ID).Updates(map[string]any{
+	require.NoError(t, db.DB(ctx).Model(&fixtures.OpenFlareNode{}).Where("id = ?", node.ID).Updates(map[string]any{
 		"quarantined_at":    &quarantinedAt,
 		"quarantine_reason": "test quarantine",
 		"status":            "quarantined",

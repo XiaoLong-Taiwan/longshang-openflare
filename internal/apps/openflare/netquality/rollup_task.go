@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netquality
 
@@ -12,13 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 const (
@@ -84,6 +86,14 @@ func (h *RollupHandler) Execute(ctx context.Context, _ []byte) (*task.TaskResult
 		return nil, err
 	}
 	detailBytes, _ := json.Marshal(summary)
+	if summary.Skipped {
+		msg := "Network quality analysis is disabled; skipped quality matrix rollup"
+		task.AppendLog(ctx, "%s", msg)
+		return &task.TaskResult{
+			Message: msg,
+			Detail:  string(detailBytes),
+		}, nil
+	}
 	msg := fmt.Sprintf(
 		"Network quality rollup finished: samples=%d measured_rows=%d pruned=%d (%dms)",
 		summary.SamplesRead,
@@ -100,6 +110,7 @@ func (h *RollupHandler) Execute(ctx context.Context, _ []byte) (*task.TaskResult
 
 // RollupSummary reports counts from one matrix rollup cycle.
 type RollupSummary struct {
+	Skipped       bool  `json:"skipped,omitempty"`
 	SamplesRead   int   `json:"samples_read"`
 	MeasuredRows  int   `json:"measured_rows"`
 	PredictedRows int   `json:"predicted_rows"`
@@ -196,9 +207,9 @@ type pairAccum struct {
 
 type rollupInputs struct {
 	samples    []analyticsmodel.NetworkQualitySample
-	nodeByID   map[string]model.OpenFlareNode
+	nodeByID   map[string]cpnode.OpenFlareNode
 	tracePaths map[tracePathKey]string
-	prevByKey  map[matrixGroupKey]*model.OpenFlareNetworkQualityMatrix
+	prevByKey  map[matrixGroupKey]*networkquality.OpenFlareNetworkQualityMatrix
 }
 
 func loadRollupInputs(ctx context.Context, now time.Time) (*rollupInputs, error) {
@@ -207,22 +218,22 @@ func loadRollupInputs(ctx context.Context, now time.Time) (*rollupInputs, error)
 	if err != nil {
 		return nil, fmt.Errorf("list quality samples: %w", err)
 	}
-	traces, err := repository.ListRecentOpenFlareTracerouteRecordsSince(ctx, since, maxRollupTraces)
+	traces, err := networkquality.ListRecentOpenFlareTracerouteRecordsSince(ctx, since, maxRollupTraces)
 	if err != nil {
 		logger.WarnF(ctx, "[NetQuality] list recent traceroute records warning: %v", err)
 		traces = nil
 	}
-	nodes, err := repository.ListOpenFlareNodes(ctx)
+	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	prevRows, err := repository.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
+	prevRows, err := networkquality.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
 	if err != nil {
 		logger.WarnF(ctx, "[NetQuality] list previous measured matrix rows warning: %v", err)
 		prevRows = nil
 	}
 
-	nodeByID := make(map[string]model.OpenFlareNode, len(nodes))
+	nodeByID := make(map[string]cpnode.OpenFlareNode, len(nodes))
 	for i := range nodes {
 		n := nodes[i]
 		if n.ASN == 0 && strings.TrimSpace(n.IP) != "" {
@@ -231,7 +242,7 @@ func loadRollupInputs(ctx context.Context, now time.Time) (*rollupInputs, error)
 		nodeByID[n.NodeID] = n
 	}
 
-	prevByKey := make(map[matrixGroupKey]*model.OpenFlareNetworkQualityMatrix, len(prevRows))
+	prevByKey := make(map[matrixGroupKey]*networkquality.OpenFlareNetworkQualityMatrix, len(prevRows))
 	for _, row := range prevRows {
 		if row == nil || row.NodeID == "" || row.ClientASN == 0 {
 			continue
@@ -260,7 +271,7 @@ func loadPaginatedQualitySamples(ctx context.Context, since time.Time) ([]analyt
 	var beforeID uint64
 	for len(all) < maxRollupTotalSamples {
 		pageLimit := min(rollupSamplePageSize, maxRollupTotalSamples-len(all))
-		page, err := repository.ListOpenFlareNetworkQualitySamplesPage(ctx, since, beforeTime, beforeID, pageLimit)
+		page, err := networkquality.ListOpenFlareNetworkQualitySamplesPage(ctx, since, beforeTime, beforeID, pageLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -318,7 +329,7 @@ func accumulateRollupGroups(inputs *rollupInputs, now time.Time) map[matrixGroup
 			clientCountry:    country,
 			clientRegion:     "",
 			ipFamily:         ipFamily,
-			aggregationLevel: model.QualityAggregationLevelCountry,
+			aggregationLevel: networkquality.QualityAggregationLevelCountry,
 		}
 		countryAcc := ensurePairAccum(groups, countryKey, inputs, s.NodeASN)
 		applySampleToPair(countryAcc, &s, decay, capturedAt, now)
@@ -331,7 +342,7 @@ func accumulateRollupGroups(inputs *rollupInputs, now time.Time) map[matrixGroup
 				clientCountry:    country,
 				clientRegion:     rawRegion,
 				ipFamily:         ipFamily,
-				aggregationLevel: model.QualityAggregationLevelRegion,
+				aggregationLevel: networkquality.QualityAggregationLevelRegion,
 			}
 			regionAcc := ensurePairAccum(groups, regionKey, inputs, s.NodeASN)
 			applySampleToPair(regionAcc, &s, decay, capturedAt, now)
@@ -463,7 +474,7 @@ func normalizeSampleGeoAccuracy(accKm float64, geoSource string) float64 {
 }
 
 func decodeSampleHist(acc *pairAccum, s *analyticsmodel.NetworkQualitySample) *LogHistogram64 {
-	if s.StatsVersion < model.NetworkQualityStatsVersionHist64 || strings.TrimSpace(s.RTTHist) == "" {
+	if s.StatsVersion < networkquality.StatsVersionHist64 || strings.TrimSpace(s.RTTHist) == "" {
 		return nil
 	}
 	h, err := DecodeLogHistogram64(s.RTTHist)
@@ -485,7 +496,7 @@ func accumulateSampleSource(
 ) {
 	t := capturedAt
 	switch s.Source {
-	case model.NetworkQualitySourceTCPPassive:
+	case networkquality.SourceTCPPassive:
 		acc.tcpSamples += sampleCount
 		addHistOrLegacy(decodedHist, &acc.tcpHist, decay, s.RTTP50Ms, bucketWeight, &acc.tcpLegacyWeight, &acc.tcpLegacyP50Sum)
 		if decodedHist == nil && s.RTTP50Ms > 0 {
@@ -497,13 +508,13 @@ func accumulateSampleSource(
 			acc.tcpMinRTTMs = s.RTTMinMs
 		}
 		acc.tcpLastSeenAt = maxTimePtr(acc.tcpLastSeenAt, t)
-	case model.NetworkQualitySourceTCPActive:
+	case networkquality.SourceTCPActive:
 		acc.tcpActiveSamples += sampleCount
 		addHistOrLegacy(decodedHist, &acc.tcpActiveHist, decay, s.RTTP50Ms, bucketWeight, &acc.tcpActiveLegWeight, &acc.tcpActiveLegP50Sum)
 		acc.tcpActiveWeightSum += bucketWeight
 		acc.tcpActiveLossSum += s.LossRate * bucketWeight
 		acc.tcpActiveLastSeenAt = maxTimePtr(acc.tcpActiveLastSeenAt, t)
-	case model.NetworkQualitySourceICMPActive:
+	case networkquality.SourceICMPActive:
 		acc.icmpActiveSamples += sampleCount
 		addHistOrLegacy(decodedHist, &acc.icmpActiveHist, decay, s.RTTP50Ms, bucketWeight, &acc.icmpActiveLegWeight, &acc.icmpActiveLegP50Sum)
 		acc.icmpActiveWeightSum += bucketWeight

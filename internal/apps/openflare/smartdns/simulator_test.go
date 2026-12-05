@@ -1,25 +1,27 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package smartdns
 
 import (
 	"context"
-	"net/http"
+	"fmt"
+	cpdns "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/smartdns"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/qualityapi"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
-	"github.com/glebarez/sqlite"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/qualityapi"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 type mockQualityProvider struct{}
@@ -60,29 +62,14 @@ func (mockQualityProvider) ExportSnapshot(_ context.Context, _ []string) (*quali
 
 func setupSmartDNSTestDB(t *testing.T) func() {
 	t.Helper()
-	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, gdb.AutoMigrate(
-		&model.SystemConfig{},
-		&model.OpenFlareNode{},
-		&model.OpenFlareNodeTag{},
-		&model.OpenFlareNodeTagBinding{},
-		&model.OpenFlareMetricSnapshot{},
-		&model.OpenFlareDNSInstance{},
-		&model.OpenFlareDNSPolicy{},
-		&model.CFPointingGroup{},
-		&model.CFPointingMember{},
-		&model.ZoneDomain{},
-	))
-	db.SetDB(gdb)
+	testdb.OpenMigratedSQLite(t)
 	testhelper.SetupLogStoresForTest(t)
 	qualityapi.RegisterDefault(mockQualityProvider{})
-	defaultSnapshotManager = NewSnapshotManager()
+	defaultSnapshotManager = publication.NewDNSSnapshotManager(snapshotSettings, lookupNodeCountry)
 
 	return func() {
 		qualityapi.RegisterDefault(nil)
-		defaultSnapshotManager = NewSnapshotManager()
-		db.SetDB(nil)
+		defaultSnapshotManager = publication.NewDNSSnapshotManager(snapshotSettings, lookupNodeCountry)
 	}
 }
 
@@ -91,12 +78,15 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
+	baseActivePolicies, err := cpdns.CountActivePolicies(ctx)
+	require.NoError(t, err)
+
 	// Seed two nodes + default policy.
 	now := time.Now().UTC()
-	require.NoError(t, repository.CreateOpenFlareNode(ctx, &model.OpenFlareNode{
+	require.NoError(t, cpnode.CreateNode(ctx, &cpnode.OpenFlareNode{
 		NodeID: "edge-fast", Name: "HK Fast", IP: "203.0.113.10", Status: "online", NodeType: "edge_node", LastSeenAt: &now, CapacityWeight: 120,
 	}))
-	require.NoError(t, repository.CreateOpenFlareNode(ctx, &model.OpenFlareNode{
+	require.NoError(t, cpnode.CreateNode(ctx, &cpnode.OpenFlareNode{
 		NodeID: "edge-slow", Name: "US Slow", IP: "198.51.100.20", Status: "online", NodeType: "edge_node", LastSeenAt: &now, CapacityWeight: 100,
 	}))
 
@@ -123,21 +113,21 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	assert.Empty(t, verifyRes.MissingNSHosts)
 
 	// Policy creation + default toggle + simulation.
-	p, err := CreatePolicy(ctx, PolicyInput{
+	p, err := cpdns.CreatePolicy(ctx, cpdns.PolicyInput{
 		Name:             "Smart Default",
 		StrategyType:     model.DNSPolicyStrategySmart,
 		ScopeType:        model.DNSPolicyScopeAll,
 		FallbackStrategy: model.DNSPolicyFallbackLoadBalance,
 		TTL:              60,
 		MaxAnswers:       1,
-		IsDefault:        boolPtr(true),
-		Config:           defaultPolicyConfig(model.DNSPolicyStrategySmart),
+		IsDefault:        new(true),
+		Config:           cpdns.DefaultPolicyConfig(model.DNSPolicyStrategySmart),
 	})
 	require.NoError(t, err)
 	assert.True(t, p.IsDefault)
 
 	// Force snapshot rebuild and run simulator.
-	_, err = DefaultSnapshotManager().Build(ctx)
+	_, err = defaultSnapshotManager.Build(ctx)
 	require.NoError(t, err)
 
 	sim, err := SimulateResolution(ctx, SimulateInput{
@@ -151,7 +141,7 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	assert.Equal(t, "113.108.10.0/24", sim.Client.ClientPrefix)
 
 	// Standalone instance CRUD + heartbeat + overview metrics.
-	inst, err := CreateInstance(ctx, InstanceInput{
+	inst, err := cpdns.CreateInstance(ctx, cpdns.InstanceInput{
 		Name:       "HK Standalone DNS",
 		PublicAddr: "203.0.113.53",
 		ListenAddr: ":53",
@@ -161,7 +151,7 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	assert.Contains(t, inst.InstallCommand, inst.InstanceID)
 	assert.Contains(t, inst.InstallCommand, "https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-dns.sh")
 
-	rawInst, err := repository.GetDNSInstanceByID(ctx, inst.ID)
+	rawInst, err := cpdns.AuthenticateInstance(ctx, inst.AccessToken)
 	require.NoError(t, err)
 	hbResp, err := RecordDNSHeartbeat(ctx, rawInst, protocol.DNSHeartbeatRequest{
 		Version:         "0.2.0",
@@ -181,7 +171,7 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, overview.OnlineInstances)
 	assert.InDelta(t, 1500.0, overview.TotalQPS, 0.1)
-	assert.Equal(t, 1, overview.ActivePolicies)
+	assert.Equal(t, baseActivePolicies+1, overview.ActivePolicies)
 
 	// Verify metric row landed in test logstore.
 	var metricsCount int64
@@ -189,57 +179,88 @@ func TestSimulatorSettingsInstancesAndOverviewLifecycle(t *testing.T) {
 	assert.EqualValues(t, 1, metricsCount)
 
 	// Quarantine & rotate token & delete.
-	qInst, err := QuarantineInstance(ctx, inst.ID, "maintenance")
+	qInst, err := cpdns.QuarantineInstance(ctx, inst.ID, "maintenance")
 	require.NoError(t, err)
 	assert.Equal(t, model.DNSInstanceStatusQuarantined, qInst.Status)
-	uInst, err := UnquarantineInstance(ctx, inst.ID)
+	uInst, err := cpdns.UnquarantineInstance(ctx, inst.ID)
 	require.NoError(t, err)
 	assert.Equal(t, model.DNSInstanceStatusOffline, uInst.Status)
 
-	require.NoError(t, DeleteInstance(ctx, inst.ID))
+	require.NoError(t, cpdns.DeleteInstance(ctx, inst.ID))
 }
 
-func TestInstanceRemoteUpdateBatchAndHeartbeatReceipts(t *testing.T) {
-	t.Cleanup(setupSmartDNSTestDB(t))
-	ctx := t.Context()
-	first, err := CreateInstance(ctx, InstanceInput{Name: "first"})
+func TestUniformFallbackQualityRanksByLoadAndGeoOnly(t *testing.T) {
+	cleanup := setupSmartDNSTestDB(t)
+	defer cleanup()
+	qualityapi.RegisterDefault(qualityapi.FallbackProvider{})
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	hkLat, hkLon := 22.3193, 114.1694
+	usLat, usLon := 37.7749, -122.4194
+	require.NoError(t, cpnode.CreateNode(ctx, &cpnode.OpenFlareNode{
+		NodeID: "hk-near", Name: "HK Near", IP: "203.0.113.10", Status: "online", NodeType: "edge_node",
+		LastSeenAt: &now, CapacityWeight: 120, GeoLatitude: &hkLat, GeoLongitude: &hkLon,
+	}))
+	require.NoError(t, cpnode.CreateNode(ctx, &cpnode.OpenFlareNode{
+		NodeID: "edge-fast", Name: "US Fast RTT Loaded", IP: "198.51.100.20", Status: "online", NodeType: "edge_node", OwnerUserID: 10,
+		LastSeenAt: &now, CapacityWeight: 80, GeoLatitude: &usLat, GeoLongitude: &usLon, OpenrestyConnections: 250,
+	}))
+	require.NoError(t, db.DB(ctx).Create(&model.OpenFlareMetricSnapshot{
+		NodeID: "edge-fast", CPUUsagePercent: 88, TCPConnections: 300, CapturedAt: now,
+	}).Error)
+
+	globalTag := fixtures.OpenFlareNodeTag{Name: "Legacy", Slug: "legacy", DefaultWeight: 2}
+	ownerTag := fixtures.OpenFlareNodeTag{Name: "Region", Slug: "region", OwnerUserID: 10}
+	foreignTag := fixtures.OpenFlareNodeTag{Name: "Foreign", Slug: "foreign", OwnerUserID: 20}
+	require.NoError(t, db.DB(ctx).Create([]*fixtures.OpenFlareNodeTag{&globalTag, &ownerTag, &foreignTag}).Error)
+	override := 3.0
+	require.NoError(t, db.DB(ctx).Create([]fixtures.OpenFlareNodeTagBinding{
+		{NodeID: "edge-fast", TagID: globalTag.ID},
+		{NodeID: "edge-fast", TagID: ownerTag.ID, WeightOverride: &override},
+		{NodeID: "edge-fast", TagID: foreignTag.ID},
+	}).Error)
+
+	cfg := cpdns.DefaultPolicyConfig(model.DNSPolicyStrategySmart)
+	cfg.UseTagWeights = false
+	_, err := cpdns.CreatePolicy(ctx, cpdns.PolicyInput{
+		Name:             "Smart Default Fallback",
+		StrategyType:     model.DNSPolicyStrategySmart,
+		ScopeType:        model.DNSPolicyScopeAll,
+		FallbackStrategy: model.DNSPolicyFallbackLoadBalance,
+		TTL:              60,
+		MaxAnswers:       1,
+		IsDefault:        new(true),
+		Config:           cfg,
+	})
 	require.NoError(t, err)
-	second, err := CreateInstance(ctx, InstanceInput{Name: "second"})
+
+	bundle, err := defaultSnapshotManager.Build(ctx)
 	require.NoError(t, err)
-	heartbeat := func(id uint, req protocol.DNSHeartbeatRequest) *protocol.DNSHeartbeatResponse {
-		row, loadErr := repository.GetDNSInstanceByID(ctx, id)
-		require.NoError(t, loadErr)
-		resp, reportErr := RecordDNSHeartbeat(ctx, row, req)
-		require.NoError(t, reportErr)
-		return resp
+	require.NotNil(t, bundle.Envelope.Quality)
+	assert.Empty(t, bundle.Envelope.Quality.Entries)
+	assert.Empty(t, bundle.Envelope.Quality.NodeDefaults)
+
+	require.Len(t, bundle.Envelope.Nodes, 2)
+	loaded := bundle.Envelope.Nodes[0]
+	require.Equal(t, "edge-fast", loaded.NodeID)
+	assert.Equal(t, 88.0, loaded.CPUUsagePercent)
+	assert.Equal(t, int64(300), loaded.ActiveConnections)
+	assert.Equal(t, []protocol.DNSSnapshotTag{
+		{Slug: "legacy", Name: "Legacy", EffectiveWeight: 2},
+		{Slug: fmt.Sprintf("tag:%d", ownerTag.ID), Name: "Region", EffectiveWeight: 3},
+	}, loaded.Tags)
+
+	sim, err := SimulateResolution(ctx, SimulateInput{
+		Domain:   "web.example.com",
+		QType:    "A",
+		ClientIP: "113.108.10.5",
+	})
+	require.NoError(t, err)
+	require.Len(t, sim.Selection.Answers, 1)
+	assert.Equal(t, "hk-near", sim.Selection.Answers[0].NodeID)
+	for _, cand := range sim.Selection.Candidates {
+		assert.InDelta(t, 0.4, cand.LatencyScore, 1e-6)
+		assert.InDelta(t, qualityapi.DefaultUnknownRTTMs, cand.EffectiveRTTMs, 1e-6)
 	}
-	capable := protocol.DNSHeartbeatRequest{RemoteUpdateSupported: true}
-	heartbeat(first.ID, capable)
-	input := InstanceUpdateInput{InstanceIDs: []uint{first.ID, second.ID}, Channel: "canary"}
-	_, err = RequestInstanceUpdates(ctx, input)
-	var conflict *logicError
-	require.ErrorAs(t, err, &conflict)
-	assert.Equal(t, http.StatusConflict, conflict.status)
-	assert.Nil(t, heartbeat(first.ID, capable).Update, "rejected batch must leave both nodes unchanged")
-
-	heartbeat(second.ID, capable)
-	result, err := RequestInstanceUpdates(ctx, input)
-	require.NoError(t, err)
-	assert.Equal(t, 2, result.Queued)
-	firstCommand := heartbeat(first.ID, capable).Update
-	require.NotNil(t, firstCommand)
-	assert.Equal(t, "canary", firstCommand.Channel)
-	require.NotNil(t, heartbeat(second.ID, capable).Update)
-	_, err = RequestInstanceUpdates(ctx, input)
-	require.ErrorAs(t, err, &conflict)
-
-	capable.UpdateReceipt = &protocol.DNSUpdateReceipt{ID: firstCommand.ID, Status: model.DNSUpdateRunning}
-	assert.Nil(t, heartbeat(first.ID, capable).Update)
-	capable.UpdateReceipt.Status = model.DNSUpdateSucceeded
-	heartbeat(first.ID, capable)
-	capable.UpdateReceipt.Status = model.DNSUpdateFailed
-	heartbeat(first.ID, capable)
-	instance, err := repository.GetDNSInstanceByID(ctx, first.ID)
-	require.NoError(t, err)
-	assert.Equal(t, model.DNSUpdateSucceeded, instance.UpdateStatus, "a terminal receipt is immutable")
 }

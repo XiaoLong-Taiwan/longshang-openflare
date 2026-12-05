@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/automationcontract"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,7 +55,7 @@ func TestExecRunRequiresWebShellWithWriteScope(t *testing.T) {
 	operations := bindings()
 	index := slices.IndexFunc(operations, func(operation binding) bool { return operation.ID == "openflare_exec_run" })
 	require.NotEqual(t, -1, index)
-	result, failure := operations[index].execute(t.Context(), identity{scope: "exec:write"}, map[string]string{
+	result, failure := operations[index].runValidated(t.Context(), identity{scope: "exec:write"}, map[string]string{
 		"command": "true",
 		"clients": `["test-edge"]`,
 	})

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Command openflare connects to an OpenFlare control plane for routine operations.
 package main
@@ -14,8 +14,8 @@ import (
 	"os/signal"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/automationcontract"
-	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
+	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
 	"github.com/spf13/cobra"
 )
 
@@ -61,7 +61,7 @@ func rootCommand() *cobra.Command {
 	for _, operation := range operations {
 		registerOperation(root, options, operation)
 	}
-	root.AddCommand(authCommand(options), catalogCommand(options, operations))
+	root.AddCommand(authCommand(options), catalogCommand(options, operations), computeCommand())
 	return root
 }
 
@@ -96,6 +96,10 @@ func registerOperation(root *cobra.Command, options *cliOptions, operation autom
 			}
 		}
 	}
+	var key operationFlag
+	if operation.Effect == automationcontract.EffectWrite {
+		command.Flags().Var(&key, "idempotency-key", "Reuse this key when retrying the same write (defaults to a random UUID)")
+	}
 	var passwordStdin bool
 	if operation.ID == "openflare_site_set_auth" {
 		command.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read the site password from standard input instead of --password")
@@ -127,7 +131,10 @@ func registerOperation(root *cobra.Command, options *cliOptions, operation autom
 				return err
 			}
 		}
-		return runOperation(command, options, operation.Method, path, operation.Revision(), body)
+		if key.set && !automationcontract.ValidIdempotencyKey(key.value) {
+			return errors.New("--idempotency-key must contain 1 to 128 letters, numbers, dots, underscores or hyphens")
+		}
+		return runOperation(command, options, operation.Method, path, operation.Revision(), key.value, body)
 	}
 	parent.AddCommand(command)
 }
@@ -195,7 +202,7 @@ func catalogCommand(options *cliOptions, operations []automationcontract.Operati
 	catalog.AddCommand(&cobra.Command{
 		Use: "list", Short: "List operations authorized by the connected instance", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			return runOperation(command, options, "GET", "/operations", "", nil)
+			return runOperation(command, options, "GET", "/operations", "", "", nil)
 		},
 	}, &cobra.Command{
 		Use: "describe OPERATION_ID", Short: "Describe a local operation contract", Args: cobra.ExactArgs(1),
@@ -211,13 +218,13 @@ func catalogCommand(options *cliOptions, operations []automationcontract.Operati
 	return catalog
 }
 
-func runOperation(command *cobra.Command, options *cliOptions, method, path, revision string, body json.RawMessage) error {
+func runOperation(command *cobra.Command, options *cliOptions, method, path, revision, key string, body json.RawMessage) error {
 	ctx := command.Context()
 	connection, err := activeConnection(ctx, options.profile)
 	if err != nil {
 		return err
 	}
-	result, err := connection.call(ctx, method, path, revision, body)
+	result, err := connection.call(ctx, method, path, revision, key, body)
 	if err != nil {
 		return err
 	}

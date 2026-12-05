@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netquality
 
@@ -13,13 +13,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 	"github.com/google/uuid"
 )
 
@@ -157,8 +162,8 @@ type probeHeatKey struct {
 }
 
 type probeScheduleCandidate struct {
-	node       model.OpenFlareNode
-	target     *model.OpenFlareProbeTarget
+	node       cpnode.OpenFlareNode
+	target     *networkquality.OpenFlareProbeTarget
 	score      float64
 	packetCost int
 }
@@ -166,10 +171,13 @@ type probeScheduleCandidate struct {
 // RunAutoProbe dispatches budget-bounded active probes against managed of_probe_targets using
 // traffic heat, prediction uncertainty, staleness, and non-optimal node exploration.
 func RunAutoProbe(ctx context.Context) (*AutoProbeSummary, error) {
-	if !repository.Available(ctx) {
+	if !db.Available(ctx) {
 		return nil, fmt.Errorf("database not initialized")
 	}
-	cfg, cfgErr := repository.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelAutoProbeEnabled)
+	if !settings.IsNetworkQualityEnabled(ctx) {
+		return &AutoProbeSummary{Enabled: false}, nil
+	}
+	cfg, cfgErr := settings.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelAutoProbeEnabled)
 	if cfgErr == nil && strings.EqualFold(strings.TrimSpace(cfg.Value), "false") {
 		return &AutoProbeSummary{Enabled: false}, nil
 	}
@@ -183,7 +191,7 @@ func RunAutoProbe(ctx context.Context) (*AutoProbeSummary, error) {
 		return &AutoProbeSummary{Enabled: true}, nil
 	}
 
-	targets, err := repository.ListEnabledOpenFlareProbeTargets(ctx)
+	targets, err := networkquality.ListEnabledOpenFlareProbeTargets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list enabled probe targets: %w", err)
 	}
@@ -216,12 +224,12 @@ func RunAutoProbe(ctx context.Context) (*AutoProbeSummary, error) {
 	}, nil
 }
 
-func listOnlineEdgeNodes(ctx context.Context, now time.Time) ([]model.OpenFlareNode, error) {
-	nodes, err := repository.ListOpenFlareNodes(ctx)
+func listOnlineEdgeNodes(ctx context.Context, now time.Time) ([]cpnode.OpenFlareNode, error) {
+	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	online := make([]model.OpenFlareNode, 0, len(nodes))
+	online := make([]cpnode.OpenFlareNode, 0, len(nodes))
 	for i := range nodes {
 		n := nodes[i]
 		if n.IsQuarantined() {
@@ -240,8 +248,8 @@ func listOnlineEdgeNodes(ctx context.Context, now time.Time) ([]model.OpenFlareN
 func buildProbeScheduleCandidates(
 	ctx context.Context,
 	now time.Time,
-	onlineNodes []model.OpenFlareNode,
-	targets []*model.OpenFlareProbeTarget,
+	onlineNodes []cpnode.OpenFlareNode,
+	targets []*networkquality.OpenFlareProbeTarget,
 ) ([]probeScheduleCandidate, int) {
 	targetIDs := make([]uint, 0, len(targets))
 	for _, t := range targets {
@@ -249,15 +257,15 @@ func buildProbeScheduleCandidates(
 			targetIDs = append(targetIDs, t.ID)
 		}
 	}
-	states, _ := repository.ListOpenFlareProbeTargetStates(ctx, "", targetIDs)
-	stateMap := make(map[probeStateKey]*model.OpenFlareProbeTargetState, len(states))
+	states, _ := networkquality.ListOpenFlareProbeTargetStates(ctx, "", targetIDs)
+	stateMap := make(map[probeStateKey]*networkquality.OpenFlareProbeTargetState, len(states))
 	for _, st := range states {
 		if st != nil {
 			stateMap[probeStateKey{nodeID: st.NodeID, targetID: st.TargetID}] = st
 		}
 	}
 
-	measured, _ := repository.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
+	measured, _ := networkquality.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
 	heatMap := buildTrafficHeatMap(measured)
 	predictor, _ := LoadLivePredictor(ctx)
 	if predictor == nil {
@@ -295,7 +303,7 @@ func buildProbeScheduleCandidates(
 	return candidates, skippedBackoff
 }
 
-func buildTrafficHeatMap(rows []*model.OpenFlareNetworkQualityMatrix) map[probeHeatKey]int {
+func buildTrafficHeatMap(rows []*networkquality.OpenFlareNetworkQualityMatrix) map[probeHeatKey]int {
 	heat := make(map[probeHeatKey]int, len(rows))
 	for _, r := range rows {
 		if r == nil || r.ClientASN == 0 || r.TCPSampleCount <= 0 {
@@ -314,7 +322,7 @@ func buildTrafficHeatMap(rows []*model.OpenFlareNetworkQualityMatrix) map[probeH
 	return heat
 }
 
-func lookupTargetTrafficHeat(heat map[probeHeatKey]int, t *model.OpenFlareProbeTarget) float64 {
+func lookupTargetTrafficHeat(heat map[probeHeatKey]int, t *networkquality.OpenFlareProbeTarget) float64 {
 	if t == nil || t.ASN == 0 {
 		return 1.0
 	}
@@ -335,8 +343,8 @@ func lookupTargetTrafficHeat(heat map[probeHeatKey]int, t *model.OpenFlareProbeT
 
 func evaluateTargetNodesPrediction(
 	predictor *Predictor,
-	nodes []model.OpenFlareNode,
-	t *model.OpenFlareProbeTarget,
+	nodes []cpnode.OpenFlareNode,
+	t *networkquality.OpenFlareProbeTarget,
 ) (string, map[string]PredictionResult) {
 	preds := make(map[string]PredictionResult, len(nodes))
 	bestNode := ""
@@ -367,7 +375,7 @@ func evaluateTargetNodesPrediction(
 	return bestNode, preds
 }
 
-func isProbeStateBlocked(now time.Time, st *model.OpenFlareProbeTargetState) bool {
+func isProbeStateBlocked(now time.Time, st *networkquality.OpenFlareProbeTargetState) bool {
 	if st == nil {
 		return false
 	}
@@ -380,7 +388,7 @@ func isProbeStateBlocked(now time.Time, st *model.OpenFlareProbeTargetState) boo
 	return false
 }
 
-func isProbeMeasurementFresh(now time.Time, st *model.OpenFlareProbeTargetState, pred PredictionResult) bool {
+func isProbeMeasurementFresh(now time.Time, st *networkquality.OpenFlareProbeTargetState, pred PredictionResult) bool {
 	if st == nil || st.LastSuccessAt == nil {
 		return false
 	}
@@ -391,7 +399,7 @@ func scoreProbeCandidate(
 	now time.Time,
 	heat float64,
 	isOptimalNode bool,
-	st *model.OpenFlareProbeTargetState,
+	st *networkquality.OpenFlareProbeTargetState,
 	pred PredictionResult,
 ) float64 {
 	uncertainty := math.Max(autoProbeMinUncertainty, 1.0-pred.Confidence)
@@ -419,7 +427,7 @@ func scoreProbeCandidate(
 
 func probePacketCost(proto string) int {
 	switch strings.ToLower(strings.TrimSpace(proto)) {
-	case model.ProbeProtoICMP, model.ProbeProtoTCP:
+	case networkquality.ProbeProtoICMP, networkquality.ProbeProtoTCP:
 		return autoProbePingPacketCost
 	default:
 		return autoProbeTraceroutePacketCost
@@ -461,7 +469,7 @@ func dispatchBudgetedCandidates(
 			consumeAutoProbeMeta(probeID)
 			continue
 		}
-		if err := repository.MarkOpenFlareProbeDispatched(ctx, c.node.NodeID, c.target.ID, now, now.Add(autoProbeMinCooldown)); err != nil {
+		if err := networkquality.MarkOpenFlareProbeDispatched(ctx, c.node.NodeID, c.target.ID, now, now.Add(autoProbeMinCooldown)); err != nil {
 			logger.WarnF(ctx, "[NetQuality] failed to mark probe dispatch state (node=%s target=%d): %v", c.node.NodeID, c.target.ID, err)
 		}
 
@@ -475,7 +483,7 @@ func dispatchBudgetedCandidates(
 	return dispatched, len(seenTargets), usedPackets
 }
 
-func buildAutoProbeDispatch(probeID string, target *model.OpenFlareProbeTarget) protocol.NetProbeTaskDispatch {
+func buildAutoProbeDispatch(probeID string, target *networkquality.OpenFlareProbeTarget) protocol.NetProbeTaskDispatch {
 	timeoutMs := autoProbeTimeoutMs
 	proto := strings.ToLower(strings.TrimSpace(target.ProbeProto))
 	var portPtr *uint16
@@ -484,11 +492,11 @@ func buildAutoProbeDispatch(probeID string, target *model.OpenFlareProbeTarget) 
 		portPtr = &p
 	}
 
-	if proto == model.ProbeProtoICMP || proto == model.ProbeProtoTCP {
+	if proto == networkquality.ProbeProtoICMP || proto == networkquality.ProbeProtoTCP {
 		intervalMs := autoProbePingIntervalMs
 		return protocol.NetProbeTaskDispatch{
 			ProbeID: probeID,
-			Kind:    "ping_batch",
+			Kind:    probeKindPingBatch,
 			Ping: &protocol.PingBatchRequest{
 				Protocol:   proto,
 				Target:     target.IP,
@@ -500,13 +508,13 @@ func buildAutoProbeDispatch(probeID string, target *model.OpenFlareProbeTarget) 
 		}
 	}
 
-	traceProto := model.ProbeProtoICMP
+	traceProto := networkquality.ProbeProtoICMP
 	if portPtr != nil {
-		traceProto = model.ProbeProtoTCP
+		traceProto = networkquality.ProbeProtoTCP
 	}
 	return protocol.NetProbeTaskDispatch{
 		ProbeID: probeID,
-		Kind:    "traceroute",
+		Kind:    probeKindTraceroute,
 		Traceroute: &protocol.TracerouteRequest{
 			Target:       target.IP,
 			Protocol:     traceProto,

@@ -1,6 +1,8 @@
-# Wavelet Frontend
+# OpenFlare Frontend
 
-Wavelet 脚手架系统的现代化前端应用。
+OpenFlare 分布式边缘网关、SmartDNS、内网穿透与边缘计算控制面前端应用。
+
+> **修改版发行声明。** XiaoLong-Taiwan 维护 longshang-openflare，并修改了上游 OpenFlare 软件。参见 [NOTICE](../NOTICE) 与 [Elastic License 2.0](../LICENSE)。
 
 [English](./README.md) | 中文
 

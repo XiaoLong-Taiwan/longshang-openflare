@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package router
 
@@ -9,11 +9,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/automationcontract"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -28,7 +29,7 @@ func TestCORSMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	clearConfigCache := func() {
-		if err := repository.InvalidateAllSystemConfigCaches(context.Background()); err != nil {
+		if err := settings.InvalidateAllSystemConfigCaches(context.Background()); err != nil {
 			t.Fatalf("InvalidateAllSystemConfigCaches() error = %v", err)
 		}
 	}
@@ -138,7 +139,7 @@ func TestLoggerMiddlewareSetsErrorSpanOnBadStatus(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(trace.NewNoopTracerProvider()) })
 
 	r := gin.New()
-	r.Use(loggerMiddleware())
+	r.Use(otelgin.Middleware("openflare-test", otelgin.WithTracerProvider(tp)), loggerMiddleware())
 	r.GET("/fail", func(c *gin.Context) {
 		c.Status(http.StatusBadRequest)
 	})

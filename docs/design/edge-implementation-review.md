@@ -6,7 +6,7 @@
 | --- | --- |
 | Pages 先支持固定部署的区间读 | 在本地和实际配置的对象存储或 CDN 路径验证 `206`、范围与包版本。同一部署的零缓存读取不扫整包。普通站点配置生效不等待 Pages 资源。 |
 | OFC 先验证严格预算和尾延迟 | 512 MiB 级节点从零磁盘、零应用热块起测，再比较内核页缓存和 TinyUFO 热层。验证并发缓冲、段的物理分配、缩容和重启冷填充。 |
-| Pingora 直接使用 OFC 存储 | 对照现有 Pingap 后端验证首块延迟、资源峰值、半写直通和各 HTTP 变体。完成本机切换验收后，再扩大区域共享。 |
+| Pingora 直接使用 OFC 存储 | 对照现有 Pingap 后端验证首块延迟、资源峰值、半写直通和各 HTTP 变体。 |
 | 内网计算先验证端到端转发 | 同一个 Gateway 上验证加密接入、调用范围和目标绑定。执行状态未知时各跳停止重试。在真实隧道注入回包中断，核对调用次数、缓冲总量和超时。 |
 | 调度先保证版本就绪和准入 | 放置意图、执行器就绪租约和实时链路状态各自更新。执行器重启使旧就绪失效。所有候选均由本机最终资源准入。 |
 
@@ -69,17 +69,15 @@ Pingora 0.9.1 的 `Storage` 支持独立的命中读、缺件写、元数据更�
 - 用 `1 vCPU / 512 MiB` Linux Edge 跑零缓存、OFC 磁盘缓存和少量热块三个配置。回放热点、一次性扫描、慢客户端、并发冷读和后台整包下载，核对物理峰值、队列内存、缓存命中率与对现有代理流量的影响。64 MiB 段和每次读取 4～16 块属于试验值。
 - 检查跨语言编解码、索引越界、意外 `200`、错误 `Content-Range`、截断、写盘 `ENOSPC`、重启后 OFC 冷启动、旧代次并发读、缩容时打开的已删除段。通过条件包括有效字节先验证后发送、分配可计费、写缓存失败时有界直通，以及重启后完整包复验通过才可读取。
 
-## 计算运行时和任务调度
+## 计算运行时和部署调度
 
 | 依赖或方案 | 选择 | 复用范围 |
 | --- | --- | --- |
-| `wasmtime`、`wasmtime-wasi`、`wasmtime-wasi-http` | **直接用于可选执行器** | 复用 Component 编译、加载、实例和 WASI HTTP P2 宿主。固定受支持的发行线和目标平台。OpenFlare 实现部署授权、导入清单、出站策略及请求准入。默认 Edge 制品的构建保持独立。 [Wasmtime P2](https://docs.wasmtime.dev/api/wasmtime_wasi_http/p2/index.html) · [平台支持](https://docs.wasmtime.dev/stability-platform-support.html) |
+| `wasmtime`、`wasmtime-wasi`、`wasmtime-wasi-http` | **直接用于独立执行器** | 复用 Component 编译、加载、实例和 WASI HTTP P2 宿主。固定受支持的发行线和目标平台。OpenFlare 实现部署授权、导入清单、出站策略及请求准入。默认 Edge 制品的构建保持独立。 [Wasmtime P2](https://docs.wasmtime.dev/api/wasmtime_wasi_http/p2/index.html) · [平台支持](https://docs.wasmtime.dev/stability-platform-support.html) |
 | `wasm-tools` | **直接用于 CI 和产物检查** | `validate` 验证组件结构，`component wit` 检查导入导出。与执行器实际链接、导入白名单和就绪探测配合。无需在每个 Edge 安装开发工具。 [wasm-tools](https://github.com/bytecodealliance/wasm-tools#included-tools) |
 | Tokio、Wasmtime `StoreLimits`、cgroup | **直接用于执行资源控制** | Tokio 管理有界队列和运行许可，`StoreLimits` 管理 Store 内的资源，cgroup 管理进程总量。`memory_size` 约束每个线性内存。Epoch 或 fuel 约束活跃的 Wasm，宿主 I/O 和请求发送另行遵守期限与取消。 [StoreLimits](https://docs.wasmtime.dev/api/wasmtime/struct.StoreLimitsBuilder.html) · [阻塞宿主调用](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#interaction-with-blocking-host-calls) · [Linux cgroup](https://docs.kernel.org/admin-guide/cgroup-v2.html) |
 | `sysinfo`、系统控制组、CoreMark | **复用节点采集，先验证跑分件** | 仓库已有 `sysinfo` 主机数据及部分 cgroup 内存读取。结合进程亲和性、父组 CPU 上限和工作卷实际余量做资格判断。复用 CoreMark 上游源码和校验用例作为 Wasm 跑分工作负载，同一执行配置才比较得分。 [现有性能配置](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/edge/src/runtime/performance.rs#L224) · [CoreMark](https://github.com/eembc/coremark#run-rules) |
 | Kubernetes Scheduler | **参考 Filter、Score、Reserve** | 在现有 Go 业务域中过滤和排序，事务预留容量，执行器再做本地准入。准备失败或租约到期释放预留。当前部署沿用 OpenFlare 控制面。 [Kubernetes 调度框架](https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/) |
-| Asynq、现有任务执行器 | **直接复用调度、任务重试和状态查询** | 按至少一次投递处理。`Unique` 或 `TaskID` 管理重复入队，当前 OpenFlare 的手动重试也会生成新任务 ID。跨尝试幂等以业务调用 ID 为准，外部副作用由函数声明可重试条件。 [Asynq](https://github.com/hibiken/asynq) · [Unique Tasks](https://github.com/hibiken/asynq/wiki/Unique-Tasks) · [当前任务重试](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/internal/infra/task/executor.go#L179) |
-| `workerd`、Spin | **保留兼容和开发用途** | 有实际 Workers 迁移需求时在专用节点验证 `workerd`。Spin 模板生成标准组件样例，部署和权限仍走 OpenFlare。运行时与托管产品的绑定、调度及隔离能力分别验收。 [workerd 部署与沙箱](https://github.com/cloudflare/workerd) · [Spin](https://github.com/spinframework/spin) |
 
 初期在执行节点准备阶段编译原始 Wasm，并复用已编译组件。AOT 作为通过实测后采用的优化。`.cwasm` 属于可执行制品，反序列化只接受受信构建端签发、目标 CPU 和引擎兼容的字节。SHA-256 反映完整性，签发方身份独立核验。无编译器构建也要在实际系统沙箱下验证原生映射和升级回滚。默认关闭出站与未授权宿主导入，`WasiHttpHooks` 可用于对显式开放的 HTTP 绑定实施授权。 [Wasmtime 预编译](https://docs.wasmtime.dev/examples-pre-compiling-wasm.html) · [`Component::deserialize` 安全边界](https://docs.wasmtime.dev/api/wasmtime/component/struct.Component.html#method.deserialize) · [HTTP 宿主挂钩](https://docs.wasmtime.dev/api/wasmtime_wasi_http/trait.WasiHttpHooks.html)
 
@@ -88,8 +86,8 @@ Pingora 0.9.1 的 `Storage` 支持独立的命中读、缺件写、元数据更�
 | 依赖或算法 | 选择 | 复用范围 |
 | --- | --- | --- |
 | Pingora、`openflared`、Relay 和内置 rathole | **复用入口和网络拓扑** | 入口继续做站点匹配与防护，执行器沿用 Noise Attachment、就近中继和先建后断。网关前的 TLS 终止复用现有反向代理，Gateway 依据 `tunnel_id` 应用主控下发并确认的策略。 [现有 Tunnel](./tunnel-design.md) · [计算隧道设计](./edge-compute-placement-design.md#复用-tunnel-的边界) |
-| 已锁定 `reqwest` 0.12.28 | **复用 HTTP 客户端与连接池** | 计算调用客户端用 `retry::never()` 并禁止重定向。内网 TLS 验证对端身份。 [reqwest 客户端](https://docs.rs/reqwest/0.12.28/reqwest/struct.ClientBuilder.html#method.retry) · [禁用重试](https://docs.rs/reqwest/0.12.28/reqwest/retry/fn.never.html) |
-| Relay 与 Connector 已有 Hyper、`http-body-util`、`bytes` | **复用转发和缓冲限额** | `Limited` 限单个请求体，有界信号量限制同时持有的缓冲，`Bytes` 支持持有同一缓冲。分别约束 Relay 和 Connector 的读取与发送。大输入走授权产物引用。 [有界 Body](https://docs.rs/http-body-util/0.1.3/http_body_util/struct.Limited.html) · [Relay 依赖](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/tunnel/relay/Cargo.toml#L13-L22) · [Connector 依赖](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/tunnel/flared/Cargo.toml#L13-L26) |
+| 已锁定 `reqwest` 0.12.28 | **复用 HTTP 客户端与连接池** | 控制面客户端用于拉取部署和续租。业务 HTTP 由 Pingora 转发，只在确认请求尚未发送时切备。 [reqwest 客户端](https://docs.rs/reqwest/0.12.28/reqwest/struct.ClientBuilder.html#method.retry) · [禁用重试](https://docs.rs/reqwest/0.12.28/reqwest/retry/fn.never.html) |
+| Relay 与 Connector 已有 Hyper、`http-body-util`、`bytes` | **复用转发和缓冲限额** | `Limited` 限单个请求体，有界信号量限制同时持有的缓冲，`Bytes` 支持持有同一缓冲。分别约束 Relay 和 Connector 的读取与发送。流式转发接入后将背压传到调用方。 [有界 Body](https://docs.rs/http-body-util/0.1.3/http_body_util/struct.Limited.html) · [Relay 依赖](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/tunnel/relay/Cargo.toml#L13-L22) · [Connector 依赖](https://github.com/Rain-kl/OpenFlare/blob/e024c7f0b97613dc20a37c19832a52f83b5dd9b0/tunnel/flared/Cargo.toml#L13-L26) |
 
 内网调用按实际入口、Relay、执行器和请求尺寸归集样本。阶段耗时用于估算排序，交互时延目标用端到端 p95/p99 验收。内网主机重启时，新的执行进程取得新的实例 ID 和就绪租约，前一进程的租约无法证明新进程已加载该版本。部署表保存长期的调用关联，短期的执行状态按租约更新，路径质量由入口就地采样。计算隧道限制目录可见范围及入口权限。 [异构调度与内网节点](./edge-compute-placement-design.md)
 
@@ -115,4 +113,4 @@ Pingora 0.9.1 的 `Storage` 支持独立的命中读、缺件写、元数据更�
 1. **先验证两条最小链路。** Pages 做本地和对象存储的固定版本区间读，验证旧任务晚到及回滚。计算接一个指定节点，通过同一个 Gateway 验证 TLS、混合版本下的授权与映射、缓冲和切备。对照现有代理制品的体积与内存。
 2. **验证 OFC 分层与 Pages 区域取件。** 用代表性归档决定 OFPD 分块和预读窗口，以 512 MiB 节点验证热层及磁盘边界。先验收同区 QUIC 直连和批量读，再按跨区流量和前台 p95 决定整包预热额度。执行器在实际 amd64、arm64 节点验证 Wasmtime 和 CoreMark。
 3. **接入 Pingora 本机存储。** 验证 HTTP 小记录、按块读写、代次更新和预算退化，再以同配置、同流量对照 Pingap，小范围切换存储后端。计算指定节点发布稳定后加入条件匹配与就绪续租。
-4. **扩大区域共享。** 验证通用对象的版本化失效和失联退化，再开放获准的公开 HTTP 响应。按实际命中、冷启动和尾延迟选择扩散额度及磁盘索引恢复方案。
+4. **区域缓存。** 按 Pages 不可变块的实际命中、冷启动和尾延迟选择扩散额度及磁盘索引恢复方案。

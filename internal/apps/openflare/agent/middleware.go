@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -7,9 +7,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -25,6 +25,15 @@ const (
 
 // Auth validates X-Agent-Token against of_nodes.access_token.
 func Auth() gin.HandlerFunc {
+	return authenticateAgent(false)
+}
+
+// ComputeAuth authorizes public Edge agents and private compute agents for compute operations.
+func ComputeAuth() gin.HandlerFunc {
+	return authenticateAgent(true)
+}
+
+func authenticateAgent(allowCompute bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := strings.TrimSpace(c.GetHeader(agentTokenHeader))
 		if token == "" {
@@ -43,7 +52,8 @@ func Auth() gin.HandlerFunc {
 			response.AbortUnauthorized(c, errInvalidAgentToken)
 			return
 		}
-		if node.Engine != enginePingora || node.NodeType != nodeTypeEdge {
+		computeNode := allowCompute && node.NodeType == cpnode.OpenFlareComputeNodeType
+		if node.Engine != enginePingora || (node.NodeType != nodeTypeEdge && !computeNode) {
 			response.AbortForbidden(c, errPingoraNodeRequired)
 			return
 		}
@@ -89,11 +99,11 @@ func RegisterAuth() gin.HandlerFunc {
 }
 
 // NodeFromContext returns the authenticated agent node.
-func NodeFromContext(c *gin.Context) (*model.OpenFlareNode, bool) {
+func NodeFromContext(c *gin.Context) (*cpnode.OpenFlareNode, bool) {
 	value, ok := c.Get(agentNodeContextKey)
 	if !ok {
 		return nil, false
 	}
-	node, ok := value.(*model.OpenFlareNode)
+	node, ok := value.(*cpnode.OpenFlareNode)
 	return node, ok
 }

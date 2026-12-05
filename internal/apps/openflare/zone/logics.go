@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package zone manages registered roots and their exact or wildcard hostnames.
 package zone
@@ -9,11 +9,14 @@ import (
 	"errors"
 	"time"
 
-	cf "github.com/Rain-kl/Wavelet/internal/apps/openflare/cloudflare"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cf "github.com/Rain-kl/OpenFlare/internal/apps/openflare/cloudflare"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/orchestrator"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -21,6 +24,12 @@ import (
 type Input struct {
 	Domain string `json:"domain"`
 }
+
+// View is a registered root domain returned by the zone API.
+type View = cpsite.Zone // @name model.Zone
+
+// DomainView is a domain binding returned by the zone API.
+type DomainView = cpsite.ZoneDomain // @name model.ZoneDomain
 
 // DomainInput is the mutable Zone-domain payload.
 type DomainInput struct {
@@ -30,8 +39,8 @@ type DomainInput struct {
 
 // Overview joins a Zone with its explicit domains.
 type Overview struct {
-	Zone    model.Zone         `json:"zone"`
-	Domains []model.ZoneDomain `json:"domains"`
+	Zone    cpsite.Zone         `json:"zone"`
+	Domains []cpsite.ZoneDomain `json:"domains"`
 }
 
 // CleanupUnlinkedDomainsResult reports how many unlinked domains were deleted from a Zone.
@@ -70,7 +79,7 @@ func validateZoneDomainInput(ctx context.Context, zoneDomain, rawDomain string, 
 		return "", badRequestErr(ErrDomainOutsideZone)
 	}
 	if certID != nil {
-		if _, err := repository.GetTLSCertificateByID(ctx, *certID); err != nil {
+		if _, err := cpcert.GetCertificateByID(ctx, *certID); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return "", notFoundErr(ErrCertificateNotFound)
 			}
@@ -81,14 +90,14 @@ func validateZoneDomainInput(ctx context.Context, zoneDomain, rawDomain string, 
 }
 
 // Create persists a validated registered root.
-func Create(ctx context.Context, input Input) (*model.Zone, error) {
+func Create(ctx context.Context, input Input) (*View, error) {
 	domain, err := validateZoneRootDomain(input.Domain)
 	if err != nil {
 		return nil, err
 	}
-	zone := &model.Zone{Domain: domain}
-	if err := repository.CreateZone(ctx, zone); err != nil {
-		if repository.IsUniqueConstraintError(err) {
+	zone := &cpsite.Zone{Domain: domain}
+	if err := cpsite.CreateZone(ctx, zone); err != nil {
+		if db.IsUniqueConstraintError(err) {
 			return nil, conflictErr(ErrDomainExists)
 		}
 		return nil, err
@@ -97,8 +106,8 @@ func Create(ctx context.Context, input Input) (*model.Zone, error) {
 }
 
 // Update replaces a Zone's mutable fields.
-func Update(ctx context.Context, id uint, input Input) (*model.Zone, error) {
-	zone, err := repository.GetZoneByID(ctx, id)
+func Update(ctx context.Context, id uint, input Input) (*View, error) {
+	zone, err := cpsite.GetZoneByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -107,8 +116,8 @@ func Update(ctx context.Context, id uint, input Input) (*model.Zone, error) {
 		return nil, err
 	}
 	zone.Domain = domain
-	if err := repository.SaveZone(ctx, zone); err != nil {
-		if repository.IsUniqueConstraintError(err) {
+	if err := cpsite.SaveZone(ctx, zone); err != nil {
+		if db.IsUniqueConstraintError(err) {
 			return nil, conflictErr(ErrDomainExists)
 		}
 		return nil, err
@@ -118,12 +127,12 @@ func Update(ctx context.Context, id uint, input Input) (*model.Zone, error) {
 
 // List returns all Zones in stable domain order, with domain counts for list cards.
 func List(ctx context.Context) ([]ListItem, error) {
-	zones, err := repository.ListZones(ctx)
+	zones, err := cpsite.ListZones(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	rows, err := repository.ListZoneDomainCounts(ctx)
+	rows, err := cpsite.ListZoneDomainCounts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -147,11 +156,11 @@ func List(ctx context.Context) ([]ListItem, error) {
 
 // GetOverview returns a Zone and its domains.
 func GetOverview(ctx context.Context, id uint) (*Overview, error) {
-	zone, err := repository.GetZoneByID(ctx, id)
+	zone, err := cpsite.GetZoneByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	domains, err := repository.ListZoneDomainsByZoneID(ctx, id)
+	domains, err := cpsite.ListZoneDomainsByZoneID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +168,8 @@ func GetOverview(ctx context.Context, id uint) (*Overview, error) {
 }
 
 // CreateDomain adds a validated exact or wildcard hostname to a Zone.
-func CreateDomain(ctx context.Context, zoneID uint, input DomainInput) (*model.ZoneDomain, error) {
-	zone, err := repository.GetZoneByID(ctx, zoneID)
+func CreateDomain(ctx context.Context, zoneID uint, input DomainInput) (*DomainView, error) {
+	zone, err := cpsite.GetZoneByID(ctx, zoneID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +177,9 @@ func CreateDomain(ctx context.Context, zoneID uint, input DomainInput) (*model.Z
 	if err != nil {
 		return nil, err
 	}
-	item := &model.ZoneDomain{ZoneID: zoneID, Domain: domain, CertID: input.CertID}
-	if err := repository.CreateZoneDomain(ctx, item); err != nil {
-		if repository.IsUniqueConstraintError(err) {
+	item := &cpsite.ZoneDomain{ZoneID: zoneID, Domain: domain, CertID: input.CertID}
+	if err := cpsite.CreateZoneDomain(ctx, item); err != nil {
+		if db.IsUniqueConstraintError(err) {
 			return nil, conflictErr(ErrDomainExists)
 		}
 		return nil, err
@@ -179,12 +188,12 @@ func CreateDomain(ctx context.Context, zoneID uint, input DomainInput) (*model.Z
 }
 
 // UpdateDomain replaces a Zone-domain's mutable fields.
-func UpdateDomain(ctx context.Context, zoneID, id uint, input DomainInput) (*model.ZoneDomain, error) {
-	item, err := repository.GetZoneDomainByZoneAndID(ctx, zoneID, id)
+func UpdateDomain(ctx context.Context, zoneID, id uint, input DomainInput) (*DomainView, error) {
+	item, err := cpsite.GetZoneDomainByZoneAndID(ctx, zoneID, id)
 	if err != nil {
 		return nil, err
 	}
-	zone, err := repository.GetZoneByID(ctx, zoneID)
+	zone, err := cpsite.GetZoneByID(ctx, zoneID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +202,8 @@ func UpdateDomain(ctx context.Context, zoneID, id uint, input DomainInput) (*mod
 		return nil, err
 	}
 	item.Domain, item.CertID = domain, input.CertID
-	if err = repository.SaveZoneDomain(ctx, item); err != nil {
-		if repository.IsUniqueConstraintError(err) {
+	if err = cpsite.SaveZoneDomain(ctx, item); err != nil {
+		if db.IsUniqueConstraintError(err) {
 			return nil, conflictErr(ErrDomainExists)
 		}
 		return nil, err
@@ -202,13 +211,13 @@ func UpdateDomain(ctx context.Context, zoneID, id uint, input DomainInput) (*mod
 	return item, nil
 }
 
-func deleteUnboundDomain(ctx context.Context, item *model.ZoneDomain, member *model.CFPointingMember) (bool, error) {
-	if member != nil {
-		if delErr := cf.DeleteManagedRecord(ctx, member.ID); delErr != nil {
-			logger.WarnF(ctx, "[Zone] delete managed Cloudflare record failed for domain %s (member_id=%d): %v", item.Domain, member.ID, delErr)
+func deleteUnboundDomain(ctx context.Context, item *cpsite.ZoneDomain, memberID uint) (bool, error) {
+	if memberID != 0 {
+		if delErr := cf.DeleteManagedRecord(ctx, memberID); delErr != nil {
+			logger.WarnF(ctx, "[Zone] delete managed Cloudflare record failed for domain %s (member_id=%d): %v", item.Domain, memberID, delErr)
 		}
 	}
-	deleted, err := repository.DeleteUnlinkedZoneDomain(ctx, item.ZoneID, item.ID)
+	deleted, err := orchestrator.DeleteUnlinkedDomain(ctx, item.ZoneID, item.ID)
 	if err != nil {
 		logger.ErrorF(ctx, "[Zone] delete unlinked domain failed: zone_id=%d domain_id=%d error=%v", item.ZoneID, item.ID, err)
 		return false, err
@@ -218,18 +227,18 @@ func deleteUnboundDomain(ctx context.Context, item *model.ZoneDomain, member *mo
 
 // DeleteDomain removes a Zone domain that is not bound to a proxy route.
 func DeleteDomain(ctx context.Context, zoneID, id uint) error {
-	item, err := repository.GetZoneDomainByZoneAndID(ctx, zoneID, id)
+	item, err := cpsite.GetZoneDomainByZoneAndID(ctx, zoneID, id)
 	if err != nil {
 		return err
 	}
 	if item.ProxyRouteID != nil {
 		return conflictErr(errDomainBound)
 	}
-	member, cfErr := repository.GetCFPointingMemberByZoneDomainID(ctx, item.ID)
-	if cfErr != nil && !errors.Is(cfErr, gorm.ErrRecordNotFound) {
-		return cfErr
+	memberIDs, err := pointing.DomainBindingIDs(ctx, []uint{item.ID})
+	if err != nil {
+		return err
 	}
-	deleted, err := deleteUnboundDomain(ctx, item, member)
+	deleted, err := deleteUnboundDomain(ctx, item, memberIDs[item.ID])
 	if err != nil {
 		return err
 	}
@@ -241,10 +250,10 @@ func DeleteDomain(ctx context.Context, zoneID, id uint) error {
 
 // CleanupUnlinkedDomains deletes every domain in a Zone that is not bound to a proxy route.
 func CleanupUnlinkedDomains(ctx context.Context, zoneID uint) (*CleanupUnlinkedDomainsResult, error) {
-	if _, err := repository.GetZoneByID(ctx, zoneID); err != nil {
+	if _, err := cpsite.GetZoneByID(ctx, zoneID); err != nil {
 		return nil, err
 	}
-	domains, err := repository.ListUnlinkedZoneDomainsByZoneID(ctx, zoneID)
+	domains, err := cpsite.ListUnlinkedZoneDomainsByZoneID(ctx, zoneID)
 	if err != nil {
 		return nil, err
 	}
@@ -252,18 +261,13 @@ func CleanupUnlinkedDomains(ctx context.Context, zoneID uint) (*CleanupUnlinkedD
 	for i := range domains {
 		domainIDs[i] = domains[i].ID
 	}
-	members, err := repository.ListCFPointingMembersByZoneDomainIDs(ctx, domainIDs)
+	memberIDs, err := pointing.DomainBindingIDs(ctx, domainIDs)
 	if err != nil {
 		return nil, err
 	}
-	memberByDomainID := make(map[uint]*model.CFPointingMember, len(members))
-	for i := range members {
-		member := members[i]
-		memberByDomainID[member.ZoneDomainID] = &member
-	}
 	var deletedCount int64
 	for i := range domains {
-		deleted, delErr := deleteUnboundDomain(ctx, &domains[i], memberByDomainID[domains[i].ID])
+		deleted, delErr := deleteUnboundDomain(ctx, &domains[i], memberIDs[domains[i].ID])
 		if delErr != nil {
 			return nil, delErr
 		}
@@ -276,15 +280,15 @@ func CleanupUnlinkedDomains(ctx context.Context, zoneID uint) (*CleanupUnlinkedD
 
 // Delete removes a Zone that has no remaining domains.
 func Delete(ctx context.Context, id uint) error {
-	if _, err := repository.GetZoneByID(ctx, id); err != nil {
+	if _, err := cpsite.GetZoneByID(ctx, id); err != nil {
 		return err
 	}
-	count, err := repository.CountZoneDomainsByZoneID(ctx, id)
+	count, err := cpsite.CountZoneDomainsByZoneID(ctx, id)
 	if err != nil {
 		return err
 	}
 	if count > 0 {
 		return conflictErr(errZoneHasDomainsErr)
 	}
-	return repository.DeleteZone(ctx, id)
+	return cpsite.DeleteZone(ctx, id)
 }

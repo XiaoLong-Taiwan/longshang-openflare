@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package updater
 
@@ -21,11 +21,11 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -290,7 +290,7 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 	}
 
 	// Invalid upstream repository configuration maps to 400 (must go via repository helper so cache invalidates).
-	if err := repository.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, "bad-repo"); err != nil {
+	if err := settings.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, "bad-repo"); err != nil {
 		t.Fatalf("update repo config: %v", err)
 	}
 	w := httptest.NewRecorder()
@@ -301,7 +301,7 @@ func TestUpdateHandlersStatusMappingAndErrorSanitization(t *testing.T) {
 
 	// Valid repo + upstream HTTP failure returns 500 without leaking raw transport details.
 	const forkRepo = "XiaoLong-Taiwan/longshang-openflare"
-	if err := repository.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, forkRepo); err != nil {
+	if err := settings.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, forkRepo); err != nil {
 		t.Fatalf("restore repo config: %v", err)
 	}
 	w = httptest.NewRecorder()
@@ -554,7 +554,7 @@ func setupUpdaterDB(t *testing.T, repo string) {
 	}
 	db.SetDB(gormDB)
 	t.Cleanup(func() { db.SetDB(nil) })
-	if err := repository.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, repo); err != nil {
+	if err := settings.SaveOrUpdateSystemConfig(context.Background(), model.ConfigKeyUpdateUpstreamRepository, repo); err != nil {
 		t.Fatalf("seed upstream repo: %v", err)
 	}
 }

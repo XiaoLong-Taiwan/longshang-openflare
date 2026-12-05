@@ -9,8 +9,8 @@ OpenFlare 将所有追加写、可按时间保留清理的分析与观测表统�
 ## 1. 目标与选型边界
 
 * **ClickHouse 可选**：不启用 ClickHouse 时，PostgreSQL（或关闭主库时的 SQLite）完整承接写入、查询、聚合与过期清理。
-* **上层不碰底层分析库**：`internal/apps/*` 只调用 `internal/repository/logstore`（或 `repository` 门面）。`db.ChConn`、`db.ChDB` 与原生 ClickHouse 批量读写仅限 `logstore` 内部使用。
-* **在线切库**：任务管理中的「切换日志数据库」（`of_log_db_switch`）支持在主库与 ClickHouse 之间分页搬迁并原子切换 `log_database`。
+* **上层不碰底层分析库**：`internal/apps/*` 与 `internal/controlplane/*` 只调用 `internal/repository/logstore`。`db.ChConn`、`db.ChDB` 与原生 ClickHouse 批量读写仅限 `logstore` 内部使用。
+* **在线切库**：「数据管理 → 功能区」中的「日志库迁移」（`of_log_db_switch`）支持在主库与 ClickHouse 之间分页搬迁并原子切换 `log_database`。
 
 ---
 
@@ -23,7 +23,7 @@ OpenFlare 将所有追加写、可按时间保留清理的分析与观测表统�
 * 在关闭 ClickHouse 后仍必须可写、可查；
 * 不参与站点、节点、证书等核心资源的事务一致性。
 
-Zone、节点、配置版本、任务执行记录与上传元数据必须走业务主库 `repository`，严禁放入日志库。当前已接入的日志域与物理表（`internal/repository/logstore/logstore.go`）：
+Zone、节点、配置版本、任务执行记录与上传元数据必须走各自业务模块的业务主库持久化（各控制面模块私有 `internal/store` 或平台存储），严禁放入日志库。当前已接入的日志域与物理表（`internal/repository/logstore/logstore.go`）：
 
 | 域 | 接口 | 物理表 |
 | :--- | :--- | :--- |
@@ -55,6 +55,8 @@ ClickHouse 上的小时级物化视图（`of_access_log_hourly`、`of_node_metri
 ---
 
 ## 4. 在线切库协议 (`of_log_db_switch`)
+
+打开「数据管理 → 功能区 → 日志库迁移」，核对当前日志库、可用的目标库及保留天数，点击「启动迁移」并确认。等待执行和迁移期间，页面会自动刷新状态。最近一次迁移的结果显示在功能区，详细记录位于「任务管理 → 任务日志」。
 
 1. 校验目标库合法且不同于当前 `log_database`。
 2. 写入 `log_db_migration=migrating`，调用在途 `batchwriter` 的 `Drain`（而非 `Stop`）排空队列；迁移冻结期间所有新写入直接返回明确错误（HTTP 503 `ErrMigrating`）。

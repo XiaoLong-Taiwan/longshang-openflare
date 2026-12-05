@@ -1,7 +1,7 @@
 //go:build live_ch
 
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logwriter_test
 
@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/logwriter"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/logwriter"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 // Run with Docker ClickHouse + config.yaml:
@@ -29,7 +30,11 @@ func TestLiveAppWritePath(t *testing.T) {
 
 	now := time.Now().UTC()
 	nodeID := "e2e-app-write-" + now.Format("150405")
-	if err := repository.InsertOpenFlareMetricSnapshot(ctx, &model.OpenFlareMetricSnapshot{
+	sink, err := logstore.Active(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Observability.InsertMetricSnapshot(ctx, &model.OpenFlareMetricSnapshot{
 		NodeID:            nodeID,
 		CapturedAt:        now,
 		CPUUsagePercent:   33.3,
@@ -42,13 +47,13 @@ func TestLiveAppWritePath(t *testing.T) {
 		NetworkRxBytes:    30,
 		NetworkTxBytes:    40,
 	}); err != nil {
-		t.Fatalf("InsertOpenFlareMetricSnapshot: %v", err)
+		t.Fatalf("insert host metric snapshot: %v", err)
 	}
 
 	deadline := time.Now().Add(45 * time.Second)
 	var found bool
 	for time.Now().Before(deadline) {
-		rows, err := repository.ListOpenFlareMetricSnapshotsSince(ctx, nodeID, now.Add(-time.Minute), 10)
+		rows, err := cpobs.ListMetricSnapshotsSince(ctx, nodeID, now.Add(-time.Minute), 10)
 		if err != nil {
 			t.Fatalf("ListOpenFlareMetricSnapshotsSince: %v", err)
 		}
@@ -63,7 +68,7 @@ func TestLiveAppWritePath(t *testing.T) {
 		t.Fatal("metric snapshot not visible in ClickHouse after flush wait")
 	}
 
-	latest, err := repository.ListOpenFlareLatestMetricSnapshotsSince(ctx, "", now.Add(-time.Hour))
+	latest, err := cpobs.ListLatestMetricSnapshotsSince(ctx, "", now.Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("ListOpenFlareLatestMetricSnapshotsSince: %v", err)
 	}

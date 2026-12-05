@@ -4,6 +4,7 @@
 package logstore
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -11,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
@@ -62,13 +64,13 @@ func TestNodeAccessLogArchive(t *testing.T) {
 			}
 			require.NoError(t, s.db.CreateInBatches(rows, insertBatchSize).Error)
 
-			moved, err := s.compactNodeAccessLogBatch(ctx, expiry, cutoff, 2)
+			moved, err := compactArchiveTestBatch(t, expiry, cutoff, 2)
 			require.NoError(t, err)
 			require.EqualValues(t, 2, moved)
-			moved, err = s.compactNodeAccessLogs(ctx, now, expiry)
+			moved, err = compactActiveNodeAccessLogs(ctx, now, expiry)
 			require.NoError(t, err)
 			require.EqualValues(t, 7, moved)
-			moved, err = s.compactNodeAccessLogs(ctx, now, expiry)
+			moved, err = compactActiveNodeAccessLogs(ctx, now, expiry)
 			require.NoError(t, err)
 			require.Zero(t, moved, "a committed batch cannot be applied twice")
 
@@ -126,7 +128,7 @@ func TestNodeAccessLogArchiveRollback(t *testing.T) {
 			}
 			require.NoError(t, s.db.Create(&raw).Error)
 			require.NoError(t, s.db.Create(&archive).Error)
-			moved, err := s.compactNodeAccessLogBatch(ctx, day, day.Add(dayDuration), 1)
+			moved, err := compactArchiveTestBatch(t, day, day.Add(dayDuration), 1)
 			require.ErrorContains(t, err, "upsert daily node access log summaries")
 			require.Zero(t, moved)
 			count, _, _, err := s.Count(ctx, model.OpenFlareAccessLogQuery{})
@@ -139,15 +141,11 @@ func TestNodeAccessLogArchiveRollback(t *testing.T) {
 
 			require.NoError(t, s.db.Model(&archive).Update("bytes_sent", 7).Error)
 			require.NoError(t, s.db.Model(&model.SystemConfig{}).Where("key = ?", logMigrationKey).Update("value", "migrating").Error)
-			moved, err = s.compactNodeAccessLogBatch(ctx, day, day.Add(dayDuration), 1)
-			if dialect == dbNamePostgres {
-				require.ErrorIs(t, err, ErrMigrating)
-			} else {
-				require.NoError(t, err)
-			}
+			moved, err = compactArchiveTestBatch(t, day, day.Add(dayDuration), 1)
+			require.ErrorIs(t, err, ErrMigrating)
 			require.Zero(t, moved)
 			require.NoError(t, s.db.Model(&model.SystemConfig{}).Where("key = ?", logMigrationKey).Update("value", "").Error)
-			moved, err = s.compactNodeAccessLogBatch(ctx, day, day.Add(dayDuration), 1)
+			moved, err = compactArchiveTestBatch(t, day, day.Add(dayDuration), 1)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, moved)
 			days, err := s.ArchiveDays(ctx, model.OpenFlareAccessLogQuery{})
@@ -167,9 +165,9 @@ func TestNodeAccessLogArchiveSurvivesSwitchTargetReset(t *testing.T) {
 	}).Error)
 	require.NoError(t, s.db.Create(&analyticsmodel.NodeAccessLog{ID: 1, LoggedAt: day, WAFAction: "blocked"}).Error)
 
-	target := *s
-	target.skipFreeze = true
-	deleted, err := target.DeleteAll(ctx)
+	target, err := BuildForMigration(ctx, dbNameSQLite)
+	require.NoError(t, err)
+	deleted, err := target.AccessLogs.DeleteAll(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, deleted)
 	days, err := s.ArchiveDays(ctx, model.OpenFlareAccessLogQuery{})
@@ -182,6 +180,20 @@ func TestNodeAccessLogArchiveSurvivesSwitchTargetReset(t *testing.T) {
 	days, err = s.ArchiveDays(ctx, model.OpenFlareAccessLogQuery{})
 	require.NoError(t, err)
 	require.Empty(t, days)
+}
+
+func compactArchiveTestBatch(t *testing.T, since, before time.Time, limit int) (int64, error) {
+	t.Helper()
+	var moved int64
+	err := WriteActive(t.Context(), func(ctx context.Context, s *Store) error {
+		var err error
+		moved, err = s.AccessLogs.(*gormLogStore).compactNodeAccessLogBatch(ctx, since, before, limit)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return moved, nil
 }
 
 func newArchiveTestStore(t *testing.T, dialect string) *gormLogStore {
@@ -220,12 +232,14 @@ func newArchiveTestStore(t *testing.T, dialect string) *gormLogStore {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	}
-	require.NoError(t, s.db.Create(&model.SystemConfig{Key: logMigrationKey}).Error)
+	require.NoError(t, s.db.Create([]model.SystemConfig{{Key: logMigrationKey}, {Key: logDatabaseKey, Value: dialect}}).Error)
+	db.SetDB(s.db)
+	t.Cleanup(func() { db.SetDB(nil) })
 	conn, err := s.db.DB()
 	require.NoError(t, err)
 	provider, err := goose.NewProvider(gooseDialect, conn, os.DirFS("../../infra/persistence/migrator/goose/"+dialect))
 	require.NoError(t, err)
-	_, err = provider.ApplyVersion(t.Context(), 202612010002, true)
+	_, err = provider.ApplyVersion(t.Context(), 202612060003, true)
 	require.NoError(t, err)
 	return s
 }

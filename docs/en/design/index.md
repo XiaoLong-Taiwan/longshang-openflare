@@ -25,7 +25,7 @@ OpenFlare targets teams operating clusters of OpenFlare Edge proxy nodes and Ope
 | **Network intelligence & quality** | Combines multi-source GeoIP/ASN/BGP intelligence, passive `TCP_INFO`, isolated probes, an adaptive matrix, and a five-tier predictor | [Network Intelligence and Link Quality Architecture](./network-quality-design.md) |
 | **Edge config sync** | Compiles versioned snapshots on save; nodes validate and swap atomically while keeping the last healthy snapshot | [OpenFlare Edge Architecture Design](./pingora-edge-design.md) |
 | **WAF & PoW protection** | Visual DAG rules, OWASP CRS inspection, manual/auto/subscription IP groups, GeoIP matching, and browser PoW | [WAF Orchestration Rule Design](./waf-orchestration-design.md) / [PoW Protection Design](./pow-design.md) |
-| **Intranet tunnels** | Native Rust relay (`openflare-relay`) and connector (`openflared`) with zone-diverse HA and L4/L7 forwarding | [Tunnel & Intranet Penetration Design](./tunnel-design.md) |
+| **Intranet tunnels** | Edge ingress and `openflared` connectors with regional L4/L7 forwarding | [Tunnel & Intranet Penetration Design](./tunnel-design.md) |
 | **Pages static hosting** | Imports prebuilt archives via uploads, Remote URLs, or GitHub Releases and serves them from edge nodes | [Pages Static Hosting Design](./pages-design.md) |
 | **Observability & log storage** | Treats access logs as the single traffic truth and routes telemetry through `logstore` (PostgreSQL / SQLite / ClickHouse) | [Edge Observability and Traffic Analytics Architecture](./observability-design.md) / [Log Store Decoupling](./logstore.md) |
 | **Runtime i18n** | Console supports `zh-CN` / `en` / `ru` (`NEXT_LOCALE` precedence); operational logs stay in English | [Runtime Language and Internationalization](./log-language.md) |
@@ -45,8 +45,8 @@ Contributors must adhere to these architectural boundaries:
 * **Control DB decoupling**: Edge nodes evaluate compiled in-memory snapshots and never query the control-plane database; IP groups refresh independently by checksum.
 
 ### 3. Tunnel Boundaries
-* **Dual L4 & L7 protocols**: L7 HTTP/WebSocket traffic routes from OpenFlare Edge to Relay Gateways; L4 TCP/UDP ports listen directly on relays and forward over embedded `rathole` tunnels.
-* **Domain and auth isolation**: Relay pools, relays, tunnels, connectors, and L4 services reside under `/tunnels`, authenticate via `oftok1_` bootstrap tokens, `X-Relay-Token`, and `X-Tunnel-Token`, and release on `tunnel-v*`.
+* **L4 and L7 forwarding**: Site entry Edge nodes forward HTTP and WebSocket traffic through verified Edge attachments. TCP and UDP services listen on assigned ingress Edge ports.
+* **Regional access**: Connectors authenticate with tunnel tokens and attach to eligible Edge nodes in the tunnel's region.
 * **Origin SSRF guard**: `openflared` validates resolved target IPs against allow/block CIDRs before connecting (blocking `169.254.169.254/32` by default).
 
 ### 4. Pages Static Hosting Boundaries
@@ -61,19 +61,21 @@ Contributors must adhere to these architectural boundaries:
 
 ## Repository Structure
 
-OpenFlare uses a single monorepo (Go module `github.com/Rain-kl/Wavelet`, Rust edge gateway under `edge/`, Rust DNS server under `dns/`, and Rust tunnel workspace under `tunnel/`):
+OpenFlare uses a single monorepo (Go control-plane module `github.com/Rain-kl/OpenFlare` at the repository root, with standalone runtime components consolidated under `components/`):
 
 | Path | Responsibility |
 | --- | --- |
 | `cmd/server/`, `cmd/openflare/` | Control-plane Server entrypoint (`main.go` + `cli/`) and `openflare` operations CLI |
-| `edge/` | Rust OpenFlare Edge gateway source and smoke tests |
-| `dns/` | Rust OpenFlare DNS authoritative server source |
-| `tunnel/` | Rust native tunnel workspace (`common/`, `relay/`, `flared/`) |
-| `shared/` | Shared Rust isolated probing (`probe/`) and static templates (`edgeassets/`) |
-| `internal/` | Control-plane business domains, repositories, and shared wire packages |
+| `components/edge/` | Rust OpenFlare Edge gateway source and smoke tests |
+| `components/compute/` | Rust OpenFlare Compute runtime and embedded deployment agent |
+| `components/dns/` | Rust OpenFlare DNS authoritative server source |
+| `components/tunnel/` | Rust native tunnel workspace (`common/`, `flared/`) |
+| `components/shared/` | Shared component crates (`compute-call/`, `probe/`, `rathole-client/`) and static templates (`edgeassets/`) |
+| `internal/` | Control-plane modules, ingress adapters, infrastructure, and shared wire packages |
 | `frontend/` | Next.js admin console embedded into the Go Server binary |
 | `pkg/` | Cross-cutting libraries (`cache/`, `cap/`, `geoip/`, `httppool/`, `i18n/`, `logger/`, `mail/`, `netintel/`, `push/`, `trace/`, `util/`) |
-| `scripts/` | Swagger generation and host install/update/uninstall scripts |
+| `scripts/` | Public host install, update, uninstall, and database fetch scripts |
+| `tools/` | Swagger generation, linting, and internal packaging tools |
 | `docs/` | Fumadocs documentation site and design specs |
 | `docker/` | Component Dockerfiles and container entrypoints |
 | `tests/integration/` | Cross-module integration tests |
@@ -84,11 +86,12 @@ OpenFlare uses a single monorepo (Go module `github.com/Rain-kl/Wavelet`, Rust e
 | --- | --- |
 | `internal/platform/` | Cross-module wiring and lifecycle (`bootstrap/`, `buildinfo/`, `lifecycle/`) |
 | `internal/router/` | HTTP routes and middleware (`v1/openflare_*.go`) |
-| `internal/apps/openflare/` | OpenFlare domains (`agent/`, `cloudflare/`, `dnsaccount/`, `netintel/`, `netquality/`, `node/`, `observability/`, `pages/`, `pow/`, `proxy_route/`, `smartdns/`, `tunnel/`, `waf/`, `zone/`, etc.) |
+| `internal/controlplane/` | Modular-monolith control-plane modules (`certificate/`, `compute/`, `dns/`, `identity/`, `networkquality/`, `node/`, `nodeops/`, `observability/`, `orchestrator/`, `pages/`, `performance/`, `publication/`, `security/`, `site/`, `tunnel/`) with module-private `internal/store/` |
+| `internal/apps/openflare/` | Console, Agent, and task ingress adapters (`agent/`, `automation/`, `cloudflare/`, `dashboard/`, `netintel/`, `netquality/`, `node/`, `observability/`, `pow/`, `proxy_route/`, `smartdns/`, `tunnel/`, `waf/`, `zone/`, etc.) |
 | `internal/openflare/` | Shared OpenFlare packages: `dnsprovider/`, `edgeconfig/`, `pagesarchive/`, `protocol/`, `routeidentity/` |
-| `internal/model/` | GORM entities, config key constants, and pure no-IO rules |
+| `internal/model/` | Shared platform infrastructure models, analytics models (`analytics/`), and config key constants |
 | `internal/infra/persistence/migrator/goose/` | Goose SQL migrations for PostgreSQL, SQLite, and ClickHouse |
-| `internal/repository/` | Exclusive persistence boundary (CRUD, cache, and `logstore` backends) |
+| `internal/repository/logstore/` | Dual-backend analytical and log storage layer (ClickHouse and PostgreSQL/SQLite; legacy global business repository retired) |
 | `internal/infra/task/`, `internal/infra/config/` | Asynq task definitions and Viper config loader |
 | `internal/shared/` | API response envelopes (`response/`) and HTTP binding helpers (`httpx/`) |
 
@@ -99,6 +102,5 @@ OpenFlare uses a single monorepo (Go module `github.com/Rain-kl/Wavelet`, Rust e
 | `/api/v1/d/*` | OpenFlare console APIs | Session Cookie + optional `X-Access-Token` |
 | `/api/v1/agent/*` | OpenFlare Edge protocol | `X-Agent-Token` |
 | `/api/v1/dns-agent/*` | OpenFlare DNS protocol | `X-DNS-Discovery-Token` / `X-DNS-Token` |
-| `/api/v1/relay/*` | Relay protocol | `X-Relay-Bootstrap-Token` / `X-Relay-Token` |
 | `/api/v1/tunnel/*` | OpenFlared connector protocol | `X-Tunnel-Token` |
 | `/api/v1/admin/*` | Platform admin APIs | Admin Session |

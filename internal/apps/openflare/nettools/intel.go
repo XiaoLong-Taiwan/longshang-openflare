@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
@@ -7,11 +7,13 @@ import (
 	"context"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 // LookupIP resolves geolocation, ASN, bgp.tools routing table metadata, and neighbor graph for an IP or hostname.
@@ -28,17 +30,19 @@ func LookupIP(ctx context.Context, rawQuery string) (*IPLookupResponse, error) {
 
 	results := make([]*pkgnetintel.IPLookupResult, 0, len(ips))
 	for _, ip := range ips {
-		if res := netintel.LookupIP(ip); res != nil {
+		if res := lookupIPWithFallback(ctx, ip); res != nil {
 			results = append(results, res)
 		}
 	}
 	var primary *pkgnetintel.IPLookupResult
 	var asnInfo *pkgnetintel.ASNInfo
 	var neighbors []ASNeighborItem
+	attribution := attributionBGPTools
 	if len(results) > 0 {
 		primary = results[0]
+		attribution = lookupAttributionForResult(primary)
 		if primary.ASN > 0 {
-			asnInfo = netintel.LookupASN(primary.ASN)
+			asnInfo = lookupASNWithFallback(ctx, primary.ASN)
 			neighbors = buildCombinedNeighbors(ctx, primary.ASN, ipNeighborsLimit)
 			if asnInfo != nil && asnInfo.NeighborCnt == 0 && len(neighbors) > 0 {
 				asnInfo.NeighborCnt = len(neighbors)
@@ -56,7 +60,7 @@ func LookupIP(ctx context.Context, rawQuery string) (*IPLookupResponse, error) {
 		AllResults:  results,
 		ASNInfo:     asnInfo,
 		Neighbors:   neighbors,
-		Attribution: attributionBGPTools,
+		Attribution: attribution,
 	}, nil
 }
 
@@ -65,7 +69,14 @@ func LookupASN(ctx context.Context, asn uint32) (*ASNDetailResponse, error) {
 	if asn == 0 {
 		return nil, newValidationError(errInvalidASN)
 	}
+	attribution := attributionBGPTools
 	info := netintel.LookupASN(asn)
+	if info == nil {
+		info = lookupASNWithFallback(ctx, asn)
+		if len(netintel.Statuses()) == 0 {
+			attribution = attributionRIPEStatOnly
+		}
+	}
 	neighbors := buildCombinedNeighbors(ctx, asn, asnNeighborsLimit)
 	if info == nil {
 		info = &pkgnetintel.ASNInfo{ASN: asn}
@@ -76,16 +87,23 @@ func LookupASN(ctx context.Context, asn uint32) (*ASNDetailResponse, error) {
 	return &ASNDetailResponse{
 		ASNInfo:     info,
 		Neighbors:   neighbors,
-		Attribution: attributionBGPTools,
+		Attribution: attribution,
 	}, nil
 }
 
 // ListASNPrefixes returns paginated prefixes announced by asn.
-func ListASNPrefixes(_ context.Context, asn uint32, family string, page, pageSize int) (*ASNPrefixesResponse, error) {
+func ListASNPrefixes(ctx context.Context, asn uint32, family string, page, pageSize int) (*ASNPrefixesResponse, error) {
 	if asn == 0 {
 		return nil, newValidationError(errInvalidASN)
 	}
+	attribution := attributionBGPTools
 	records, total := netintel.ListASNPrefixes(asn, family, page, pageSize)
+	if total == 0 {
+		records, total = listASNPrefixesWithFallback(ctx, asn, family, page, pageSize)
+		if len(netintel.Statuses()) == 0 {
+			attribution = attributionRIPEStatOnly
+		}
+	}
 	if records == nil {
 		records = []pkgnetintel.PrefixRecord{}
 	}
@@ -93,7 +111,7 @@ func ListASNPrefixes(_ context.Context, asn uint32, family string, page, pageSiz
 		ASN:         asn,
 		Total:       int64(total),
 		Results:     records,
-		Attribution: attributionBGPTools,
+		Attribution: attribution,
 	}, nil
 }
 
@@ -119,7 +137,11 @@ func buildCombinedNeighbors(ctx context.Context, asn uint32, limit int) []ASNeig
 		}
 	}
 
-	observed, err := repository.ListOpenFlareASTopologyEdgesByASN(ctx, asn)
+	if !settings.IsNetworkQualityEnabled(ctx) {
+		return out
+	}
+
+	observed, err := networkquality.ListOpenFlareASTopologyEdgesByASN(ctx, asn)
 	if err != nil {
 		logger.WarnF(ctx, "[NetTools] list observed AS topology edges for AS%d failed: %v", asn, err)
 		return out
@@ -134,7 +156,7 @@ func mergeObservedNeighbor(
 	out []ASNeighborItem,
 	seen map[uint32]int,
 	asn uint32,
-	edge *model.OpenFlareASTopologyEdge,
+	edge *networkquality.OpenFlareASTopologyEdge,
 	limit int,
 ) []ASNeighborItem {
 	if edge == nil {

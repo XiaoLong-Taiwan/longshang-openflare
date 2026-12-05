@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Command generate-automation-catalog derives automation contracts from Swagger.
 package main
@@ -17,7 +17,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/automationcontract"
+	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
 )
 
 const (

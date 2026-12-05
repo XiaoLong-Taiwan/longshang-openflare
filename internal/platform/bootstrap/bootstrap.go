@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package bootstrap wires cross-module integrations and process-level subsystem initialization.
 // All registrations use sync.Once so entry points can call them safely without import-order side effects.
@@ -9,14 +9,19 @@ import (
 	"context"
 	"sync"
 
-	admin_push "github.com/Rain-kl/Wavelet/internal/apps/admin/push"
-	"github.com/Rain-kl/Wavelet/internal/apps/admin/push/custom_events"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/agent"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/ping"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/smartdns"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/platform/lifecycle"
+	admin_push "github.com/Rain-kl/OpenFlare/internal/apps/admin/push"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push/custom_events"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/agent"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/automation"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netquality"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/ping"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/smartdns"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 // Options selects role-specific runtime bootstrap steps for the current process.
@@ -30,6 +35,7 @@ var (
 	registerPushDomainEventsOnce    sync.Once
 	registerSecurityDomainEventOnce sync.Once
 	registerTaskListenersOnce       sync.Once
+	registerTunnelDomainEventsOnce  sync.Once
 	initRuntimeOnce                 sync.Once
 )
 
@@ -45,7 +51,7 @@ func RegisterPushDomainEvents() {
 	})
 }
 
-// RegisterSecurityDomainEvents wires agent security cache invalidation and SmartDNS dirty notifications.
+// RegisterSecurityDomainEvents wires node security and SmartDNS runtime notifications.
 func RegisterSecurityDomainEvents() {
 	registerSecurityDomainEventOnce.Do(func() {
 		listener.OnNodeTokenRevoked(func(_ context.Context, event listener.NodeTokenRevoked) {
@@ -55,11 +61,49 @@ func RegisterSecurityDomainEvents() {
 		listener.OnSmartDNSSnapshotDirty(func(ctx context.Context, _ listener.SmartDNSSnapshotDirty) {
 			smartdns.NotifySnapshotDirty(ctx)
 		})
+		listener.OnDNSSnapshotPublished(func(ctx context.Context, _ listener.DNSSnapshotPublished) {
+			websocket.NotifyDNSSnapshotChanged(ctx)
+		})
+		listener.OnAgentConfigChanged(func(ctx context.Context, _ listener.AgentConfigChanged) {
+			websocket.NotifyAgentConfigChanged(ctx)
+		})
+		listener.OnDNSInstanceDisconnected(func(ctx context.Context, event listener.DNSInstanceDisconnected) {
+			websocket.DisconnectDNSInstance(ctx, event.InstanceID, event.Reason)
+		})
 		listener.OnNodeRegistered(func(ctx context.Context, event listener.NodeRegistered) {
 			ping.AttachNewNode(ctx, event.NodeID)
 		})
 		listener.OnNodeDeleted(func(ctx context.Context, event listener.NodeDeleted) {
 			ping.DetachDeletedNode(ctx, event.NodeID)
+		})
+		listener.OnUserDeleted(func(ctx context.Context, event listener.UserDeleted) {
+			if err := automation.RevokeUserGrants(ctx, event.UserID); err != nil {
+				logger.WarnF(ctx, "[Bootstrap] revoke automation grants for deleted user %d failed: %v", event.UserID, err)
+			}
+		})
+		listener.OnNetworkQualityToggled(func(ctx context.Context, event listener.NetworkQualityToggled) {
+			if event.Enabled {
+				if err := netintel.Reload(ctx); err != nil {
+					logger.WarnF(ctx, "[Bootstrap] reload NetIntel on enable failed: %v", err)
+				}
+				netquality.StartPassiveCollector(ctx)
+			} else {
+				netintel.Unload(ctx)
+				netquality.ReleaseMemory()
+			}
+			smartdns.NotifySnapshotDirty(ctx)
+		})
+	})
+}
+
+// RegisterTunnelDomainEvents wires configuration commits to the node transports.
+func RegisterTunnelDomainEvents() {
+	registerTunnelDomainEventsOnce.Do(func() {
+		listener.OnTunnelConfigurationChanged(func(ctx context.Context, event listener.TunnelConfigurationChanged) {
+			websocket.NotifyTunnelChanged(ctx, event.TunnelID)
+			if event.EdgeIngressChanged {
+				websocket.NotifyAgentConfigChanged(ctx)
+			}
 		})
 	})
 }
@@ -76,6 +120,7 @@ func RegisterAPI() {
 	RegisterTasks()
 	RegisterPushDomainEvents()
 	RegisterSecurityDomainEvents()
+	RegisterTunnelDomainEvents()
 }
 
 // RegisterWorker wires integrations required by the task worker process.
@@ -94,6 +139,7 @@ func RegisterAll() {
 	RegisterTasks()
 	RegisterPushDomainEvents()
 	RegisterSecurityDomainEvents()
+	RegisterTunnelDomainEvents()
 	RegisterTaskListeners()
 }
 

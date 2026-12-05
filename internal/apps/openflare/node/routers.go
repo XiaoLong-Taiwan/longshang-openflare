@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -19,6 +21,11 @@ import (
 func handleLogicError(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
+	}
+	var tagErr *tagLogicError
+	if errors.As(err, &tagErr) {
+		abortTagLogicError(c, err, errNodeOperationFailed)
+		return true
 	}
 	var le *logicError
 	if errors.As(err, &le) {
@@ -82,6 +89,9 @@ func CreateNodeHandler(c *gin.Context) {
 	if !httpx.BindJSON(c, &input) {
 		return
 	}
+	if user, ok := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey); ok {
+		input.OwnerUserID = user.ID
+	}
 	view, err := CreateNode(c.Request.Context(), input)
 	if handleLogicError(c, err) {
 		return
@@ -118,6 +128,44 @@ func UpdateNodeHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(view))
+}
+
+type tunnelIngressInput struct {
+	Port *uint16 `json:"port" binding:"required"`
+}
+
+// SetTunnelIngressPortHandler changes the Edge's single Tunnel ingress port.
+// @Summary 配置 Edge 内网穿透接入端口
+// @Tags openflare-node
+// @Accept json
+// @Produce json
+// @Security SessionCookie
+// @Param id path int true "节点 ID"
+// @Param body body tunnelIngressInput true "TCP 接入端口，0 表示停用"
+// @Success 200 {object} response.Any
+// @Failure 400 {object} response.Any
+// @Failure 404 {object} response.Any
+// @Failure 409 {object} response.Any
+// @Failure 500 {object} response.Any
+// @Router /api/v1/d/nodes/{id}/tunnel-ingress [put]
+func SetTunnelIngressPortHandler(c *gin.Context) {
+	id, ok := httpx.IDParam(c)
+	if !ok {
+		return
+	}
+	var input tunnelIngressInput
+	if !httpx.BindJSON(c, &input) {
+		return
+	}
+	user, ok := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey)
+	if !ok || user == nil {
+		response.AbortNotFound(c, errNodeNotFound)
+		return
+	}
+	if handleLogicError(c, SetTunnelIngressPort(c.Request.Context(), user.ID, id, *input.Port)) {
+		return
+	}
+	c.JSON(http.StatusOK, response.OKNil())
 }
 
 // DeleteNodeHandler deletes a node.
@@ -367,7 +415,7 @@ func bindOptionalJSON(body io.Reader, target any) error {
 // @Param page_size query int false "每页数量（默认 20，最大 100）"
 // @Param search query string false "名称、节点标识、IP、地区或操作系统名称的字面子串（最多 256 字节）"
 // @Param status query string false "pending、online、offline 或 quarantined"
-// @Param node_type query string false "节点类型（edge_node）"
+// @Param node_type query string false "节点类型（edge_node 或 compute_node）"
 // @Param include_monitoring query bool false "包含系统名称、最新资源快照及近期延迟样本"
 // @Success 200 {object} response.Any{data=node.ListResult} "节点分页"
 // @Failure 400 {object} response.Any "参数错误"

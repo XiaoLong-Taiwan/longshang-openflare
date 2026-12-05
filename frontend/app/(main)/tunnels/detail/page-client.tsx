@@ -92,18 +92,6 @@ export function TunnelDetailPageClient() {
     refetchIntervalInBackground: false,
   });
 
-  const poolsQuery = useQuery({
-    queryKey: [...tunnelQueryKey, 'pools'],
-    queryFn: () => TunnelService.listPools(),
-    enabled: validId,
-  });
-
-  const relaysQuery = useQuery({
-    queryKey: [...tunnelQueryKey, 'relays'],
-    queryFn: () => TunnelService.listRelays(),
-    enabled: validId,
-  });
-
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: tunnelQueryKey });
   };
@@ -260,8 +248,14 @@ export function TunnelDetailPageClient() {
     );
   }
 
-  const { tunnel, connectors, attachments, services, bound_routes } =
-    detailQuery.data;
+  const {
+    tunnel,
+    connectors,
+    attachments,
+    services,
+    bound_routes,
+    ingress_edges,
+  } = detailQuery.data;
   const isQuarantined = Boolean(tunnel.quarantined_at);
 
   return (
@@ -403,17 +397,43 @@ export function TunnelDetailPageClient() {
         </CardHeader>
         <CardContent className='grid gap-3 text-sm sm:grid-cols-2'>
           <div>
-            <p className='text-xs text-muted-foreground'>{t('tunnels.pool')}</p>
-            <p className='font-medium'>{tunnel.pool_key}</p>
+            <p className='text-xs text-muted-foreground'>
+              {t('tunnels.region')}
+            </p>
+            <p className='font-medium'>
+              {tunnel.region_id
+                ? t('tunnels.regionById', { id: tunnel.region_id })
+                : t('tunnels.primaryRegion')}
+            </p>
           </div>
           <div>
             <p className='text-xs text-muted-foreground'>
-              {t('tunnels.preferredTransport')}
+              {t('detail.ingressEdges')}
             </p>
-            <p className='font-medium'>
-              {tunnel.preferred_transport} (
-              {(tunnel.fallback_transports ?? []).join(', ')})
-            </p>
+            {ingress_edges.length ? (
+              <ul className='space-y-0.5'>
+                {ingress_edges.map((edge) => (
+                  <li key={edge.id}>
+                    <Link
+                      className='hover:underline'
+                      href={`/nodes/detail?id=${edge.id}&tab=tunnel`}
+                    >
+                      {edge.name}
+                    </Link>
+                    <span className='ml-2 font-mono text-xs text-muted-foreground'>
+                      {edge.address.includes(':')
+                        ? `[${edge.address}]`
+                        : edge.address}
+                      :{edge.port}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className='text-muted-foreground'>
+                {t('detail.noIngressEdges')}
+              </p>
+            )}
           </div>
           <div>
             <p className='text-xs text-muted-foreground'>
@@ -453,7 +473,7 @@ export function TunnelDetailPageClient() {
                   </TableHead>
                   <TableHead className='h-8 py-2'>IP / OS</TableHead>
                   <TableHead className='h-8 py-2'>
-                    {t('relays.lastSeen')}
+                    {t('detail.lastSeen')}
                   </TableHead>
                   <TableHead className='h-8 py-2 text-center'>
                     {t('common.actions')}
@@ -516,7 +536,7 @@ export function TunnelDetailPageClient() {
               <TableHeader>
                 <TableRow className='border-dashed hover:bg-transparent'>
                   <TableHead className='h-8 py-2'>
-                    {t('topology.relay')}
+                    {t('tunnels.edgeTarget')}
                   </TableHead>
                   <TableHead className='h-8 py-2'>
                     {t('topology.connector')}
@@ -536,7 +556,21 @@ export function TunnelDetailPageClient() {
                 {attachments.map((att) => (
                   <TableRow key={att.id} className='border-dashed'>
                     <TableCell className='py-2.5 text-sm'>
-                      {att.relay_name || att.relay_public_id}
+                      {att.edge_node_id ? (
+                        <Link
+                          className='hover:underline'
+                          href={`/nodes/detail?id=${att.edge_node_id}&tab=tunnel`}
+                        >
+                          {att.edge_name || att.edge_public_id}
+                        </Link>
+                      ) : (
+                        att.edge_name || att.edge_public_id
+                      )}
+                      {att.primary_link && (
+                        <span className='ml-2 text-xs text-muted-foreground'>
+                          {t('tunnels.primaryLink')}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className='py-2.5 font-mono text-xs'>
                       {att.connector_id}
@@ -695,7 +729,6 @@ export function TunnelDetailPageClient() {
       <TunnelEditorDialog
         open={editOpen}
         tunnel={tunnel}
-        pools={poolsQuery.data ?? []}
         submitting={updateMutation.isPending}
         onClose={() => setEditOpen(false)}
         onSubmit={async (payload) => {
@@ -706,7 +739,7 @@ export function TunnelDetailPageClient() {
       <ServiceEditorDialog
         open={svcOpen}
         service={editingSvc}
-        relays={relaysQuery.data ?? []}
+        edges={ingress_edges}
         submitting={saveSvcMutation.isPending}
         onClose={() => {
           setSvcOpen(false);
@@ -720,7 +753,6 @@ export function TunnelDetailPageClient() {
       {deployDialog ? (
         <DeployCommandDialog
           open={Boolean(deployDialog)}
-          mode='tunnel'
           title={t('deploy.tunnelTitle', { name: tunnel.name })}
           accessToken={deployDialog.accessToken}
           bootstrapToken={deployDialog.bootstrapToken}

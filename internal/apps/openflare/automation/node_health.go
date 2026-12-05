@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -8,8 +8,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/observability"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/observability"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
 	"gorm.io/gorm"
 )
 
@@ -69,7 +71,7 @@ func nodeHealth(ctx context.Context, _ identity, input map[string]string) (any, 
 	}
 	var desiredVersion string
 	if hasEdge {
-		active, err := repository.GetActivePingoraConfigMetadata(ctx)
+		active, err := publication.ActiveSiteMetadata(ctx)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, operationFailed(ctx, nodeHealthOperation, err)
 		}
@@ -77,7 +79,7 @@ func nodeHealth(ctx context.Context, _ identity, input map[string]string) (any, 
 			desiredVersion = active.Version
 		}
 	}
-	events, err := repository.ListOpenFlareActiveHealthEventsByNodeIDs(ctx, nodeIDs)
+	events, err := cpobs.ListActiveHealthEventsByNodeIDs(ctx, nodeIDs)
 	if err != nil {
 		return nil, operationFailed(ctx, nodeHealthOperation, err)
 	}

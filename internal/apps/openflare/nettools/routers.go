@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,6 +24,18 @@ const defaultHistoryPageSize = 20
 // TriggerSyncRequest is the optional body for an immediate NetIntel dataset sync.
 type TriggerSyncRequest struct {
 	Force bool `json:"force"`
+}
+
+// RequireNetworkQualityEnabledMiddleware rejects quality matrix, probe target, AS path,
+// and NetIntel routes with 403 Forbidden while global network quality analysis is disabled.
+func RequireNetworkQualityEnabledMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !settings.IsNetworkQualityEnabled(c.Request.Context()) {
+			response.AbortForbidden(c, errNetworkQualityDisabled)
+			return
+		}
+		c.Next()
+	}
 }
 
 func abortNetToolsError(c *gin.Context, err error) bool {
@@ -114,6 +128,50 @@ func GetTaskHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(state))
+}
+
+// TaskEventsHandler streams the current state and final result of an active probe.
+// @Summary 订阅网络探测结果
+// @Tags openflare-network-tools
+// @Produce text/event-stream
+// @Security SessionCookie
+// @Param task_id path string true "探测任务 ID"
+// @Success 200 {string} string "SSE 探测任务流"
+// @Failure 401 {object} response.Any
+// @Failure 404 {object} response.Any
+// @Failure 500 {object} response.Any
+// @Router /api/v1/d/network-tools/tasks/{task_id}/events [get]
+func TaskEventsHandler(c *gin.Context) {
+	ctx := c.Request.Context()
+	taskID := c.Param("task_id")
+	state, err := GetTask(ctx, taskID)
+	if abortNetToolsError(c, err) {
+		return
+	}
+	send, closeStream := httpx.EventStream(c)
+	defer closeStream()
+	if !send("probe", state) || state.Status != TaskStatusRunning {
+		return
+	}
+	const taskRefreshInterval = 800 * time.Millisecond
+	ticker := time.NewTicker(taskRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			state, err = GetTask(ctx, taskID)
+			if err != nil {
+				send("probe-unavailable", struct{}{})
+				return
+			}
+			if state.Status != TaskStatusRunning {
+				send("probe", state)
+				return
+			}
+		}
+	}
 }
 
 // ListTracerouteHistoryHandler returns paginated historical traceroute records.
@@ -299,6 +357,7 @@ func ListASNPrefixesHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=nettools.ASPathResponse} "节点 AS 路径对比结果"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/as-path [post]
@@ -336,6 +395,7 @@ func TraceASPathHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=nettools.QualityMatrixPage} "网络质量矩阵列表"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/quality-matrix [get]
@@ -344,7 +404,7 @@ func ListQualityMatrixHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := model.NetworkQualityMatrixQuery{
+	query := networkquality.MatrixQuery{
 		Page:              parsePositiveInt(c.Query("p"), 1),
 		PageSize:          parsePositiveInt(c.Query("page_size"), defaultHistoryPageSize),
 		NodeID:            c.Query("node_id"),
@@ -377,6 +437,7 @@ func ListQualityMatrixHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=nettools.QualityPredictResponse} "各节点预测质量排序结果"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/quality-matrix/predict [post]
@@ -400,6 +461,7 @@ func PredictQualityMatrixHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Success 200 {object} response.Any{data=nettools.NetIntelStatusResponse} "数据库状态列表"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/netintel/status [get]
@@ -422,6 +484,7 @@ func GetNetIntelStatusHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=nettools.TriggerSyncResponse} "同步任务已派发或完成"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "同步失败"
 // @Router /api/v1/d/network-tools/netintel/sync [post]
@@ -456,6 +519,7 @@ func TriggerNetIntelSyncHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=nettools.ProbeTargetPage} "受控探测靶点列表"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/probe-targets [get]
@@ -464,7 +528,7 @@ func ListProbeTargetsHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query := model.ProbeTargetQuery{
+	query := networkquality.ProbeTargetQuery{
 		Page:          parsePositiveInt(c.Query("p"), 1),
 		PageSize:      parsePositiveInt(c.Query("page_size"), defaultHistoryPageSize),
 		ASN:           asn,
@@ -490,9 +554,10 @@ func ListProbeTargetsHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param body body nettools.ProbeTargetInput true "探测靶点配置"
-// @Success 200 {object} response.Any{data=model.OpenFlareProbeTarget} "已创建的探测靶点"
+// @Success 200 {object} response.Any{data=networkquality.OpenFlareProbeTarget} "已创建的探测靶点"
 // @Failure 400 {object} response.Any "参数错误或 SSRF 校验失败"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/probe-targets [post]
@@ -517,9 +582,10 @@ func CreateProbeTargetHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Param id path int true "靶点 ID"
 // @Param body body nettools.ProbeTargetUpdateInput true "靶点更新参数"
-// @Success 200 {object} response.Any{data=model.OpenFlareProbeTarget} "更新后的探测靶点"
+// @Success 200 {object} response.Any{data=networkquality.OpenFlareProbeTarget} "更新后的探测靶点"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/probe-targets/{id} [put]
@@ -549,6 +615,7 @@ func UpdateProbeTargetHandler(c *gin.Context) {
 // @Success 200 {object} response.Any "删除成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "网络质量分析功能已关闭"
 // @Failure 404 {object} response.Any "无权限或不存在"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/network-tools/probe-targets/{id} [delete]

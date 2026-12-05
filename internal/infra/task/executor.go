@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package task
 
@@ -13,11 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/idgen"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	otel_trace "github.com/Rain-kl/Wavelet/pkg/trace"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	otel_trace "github.com/Rain-kl/OpenFlare/pkg/trace"
 	"github.com/hibiken/asynq"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -85,7 +84,7 @@ const (
 	taskIDKey             contextKey = "task_execution_task_id"
 	traceEnvelopeVersion             = 1
 	hideSuccessLogHeader             = "wavelet-hide-success-log"
-	failureOnlyLogTimeout            = 5 * time.Second
+	taskCompletionTimeout            = 5 * time.Second
 )
 
 type traceEnvelope struct {
@@ -129,7 +128,7 @@ func AppendLog(ctx context.Context, format string, args ...any) {
 	}
 
 	logLine := fmt.Sprintf(format, args...)
-	if err := repository.AppendTaskExecutionLog(ctx, taskID, logLine); err != nil {
+	if err := AppendTaskExecutionLog(ctx, taskID, logLine); err != nil {
 		logger.ErrorF(ctx, "[TaskExecutor] Failed to append task log taskID=%s: %v", taskID, err)
 	}
 }
@@ -155,7 +154,7 @@ func DispatchTask(ctx context.Context, taskType string, payload []byte, triggere
 	}
 
 	enqueueLog := fmt.Sprintf("[System] Task enqueued; waiting for execution (queue: %s, maximum retries: %d)", meta.Queue, meta.MaxRetry)
-	if err := enqueueAndTrackExecution(ctx, execution, meta.Queue, payload, errCreateTaskExecutionFailed, errTaskEnqueueFailed, "enqueue task", enqueueLog); err != nil {
+	if err := enqueueAndTrackExecution(ctx, execution, meta.Queue, meta.Timeout, payload, errCreateTaskExecutionFailed, errTaskEnqueueFailed, "enqueue task", enqueueLog); err != nil {
 		return "", err
 	}
 	return taskID, nil
@@ -163,7 +162,7 @@ func DispatchTask(ctx context.Context, taskType string, payload []byte, triggere
 
 // RetryTask 重试失败的任务
 func RetryTask(ctx context.Context, id uint64) (string, error) {
-	execution, err := repository.GetTaskExecutionByID(ctx, id)
+	execution, err := GetTaskExecutionByID(ctx, id)
 	if err != nil {
 		return "", &RetryError{Err: fmt.Errorf(errTaskExecutionNotFound, err), NotFound: true}
 	}
@@ -190,12 +189,14 @@ func RetryTask(ctx context.Context, id uint64) (string, error) {
 	}
 
 	queueName := QueueDefault
-	if meta := GetTaskMeta(execution.TaskType); meta != nil {
+	var timeout time.Duration
+	if meta := GetTaskMetaByAsynqTask(execution.TaskType); meta != nil {
 		queueName = meta.Queue
+		timeout = meta.Timeout
 	}
 
 	enqueueLog := fmt.Sprintf("[System] Manual retry created and enqueued (original task ID: %s, retry: %d/%d)", execution.TaskID, execution.RetryCount+1, execution.MaxRetry)
-	if err := enqueueAndTrackExecution(ctx, newExecution, queueName, []byte(execution.Payload), errCreateRetryExecutionFailed, errRetryTaskEnqueueFailed, "enqueue retry", enqueueLog); err != nil {
+	if err := enqueueAndTrackExecution(ctx, newExecution, queueName, timeout, []byte(execution.Payload), errCreateRetryExecutionFailed, errRetryTaskEnqueueFailed, "enqueue retry", enqueueLog); err != nil {
 		return "", err
 	}
 	return newTaskID, nil
@@ -205,6 +206,7 @@ func enqueueAndTrackExecution(
 	ctx context.Context,
 	execution *model.TaskExecution,
 	queueName string,
+	timeout time.Duration,
 	payload []byte,
 	createErrFmt string,
 	enqueueErrFmt string,
@@ -215,7 +217,7 @@ func enqueueAndTrackExecution(
 		return errors.New(errAsynqClientNotInitialized)
 	}
 
-	if err := repository.CreateTaskExecution(ctx, execution); err != nil {
+	if err := CreateTaskExecution(ctx, execution); err != nil {
 		return fmt.Errorf(createErrFmt, err)
 	}
 
@@ -225,19 +227,20 @@ func enqueueAndTrackExecution(
 		asynq.TaskID(execution.TaskID),
 		asynq.MaxRetry(execution.MaxRetry),
 		asynq.Queue(queueName),
+		asynq.Timeout(timeout),
 	); err != nil {
 		execution.Status = model.TaskExecutionStatusFailed
 		execution.ErrorMessage = fmt.Sprintf("Failed to %s: %v", failPrefix, err)
 		now := time.Now()
 		execution.StartedAt = &now
 		execution.FinishedAt = &now
-		if updateErr := repository.UpdateTaskExecution(ctx, execution); updateErr != nil {
+		if updateErr := UpdateTaskExecution(ctx, execution); updateErr != nil {
 			logger.ErrorF(ctx, "[TaskExecutor] Failed to mark execution as failed after enqueue error taskID=%s: %v", execution.TaskID, updateErr)
 		}
 		return fmt.Errorf(enqueueErrFmt, err)
 	}
 
-	if err := repository.AppendTaskExecutionLog(ctx, execution.TaskID, enqueueLogLine); err != nil {
+	if err := AppendTaskExecutionLog(ctx, execution.TaskID, enqueueLogLine); err != nil {
 		logger.ErrorF(ctx, "[TaskExecutor] Failed to append enqueue log taskID=%s: %v", execution.TaskID, err)
 	}
 	return nil
@@ -301,7 +304,7 @@ func ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 
 	start := time.Now()
-	result, execErr := handler.Execute(ctx, taskPayload)
+	result, execErr := executeHandlerSafely(ctx, handler, taskPayload)
 	duration := time.Since(start)
 	finishTime := time.Now()
 
@@ -312,6 +315,16 @@ func ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 
 	return execErr
+}
+
+func executeHandlerSafely(ctx context.Context, handler TaskHandler, payload []byte) (result *TaskResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.ErrorF(ctx, "[TaskExecutor] task handler panicked: %v", r)
+			err = fmt.Errorf("task panicked: %v", r)
+		}
+	}()
+	return handler.Execute(ctx, payload)
 }
 
 func injectTaskTraceContext(ctx context.Context, payload []byte) []byte {
@@ -366,7 +379,7 @@ func updateExecutionOnStart(ctx context.Context, execution *model.TaskExecution,
 		dirty = true
 	}
 	if dirty {
-		if updateErr := repository.UpdateTaskExecution(ctx, execution); updateErr != nil {
+		if updateErr := UpdateTaskExecution(ctx, execution); updateErr != nil {
 			logger.ErrorF(ctx, "[TaskExecutor] Failed to update execution status taskID=%s: %v", execution.TaskID, updateErr)
 		}
 	}
@@ -374,7 +387,7 @@ func updateExecutionOnStart(ctx context.Context, execution *model.TaskExecution,
 
 func startTaskExecution(ctx context.Context, taskID, taskType string, payload []byte, now time.Time, hideSuccessLog bool) *model.TaskExecution {
 	if !hideSuccessLog {
-		if execution, err := repository.GetTaskExecutionByTaskID(ctx, taskID); err == nil {
+		if execution, err := GetTaskExecutionByTaskID(ctx, taskID); err == nil {
 			updateExecutionOnStart(ctx, execution, now)
 			return execution
 		}
@@ -400,7 +413,7 @@ func startTaskExecution(ctx context.Context, taskID, taskType string, payload []
 	}
 
 	if !hideSuccessLog {
-		if err := repository.CreateTaskExecution(ctx, execution); err != nil {
+		if err := CreateTaskExecution(ctx, execution); err != nil {
 			logger.ErrorF(ctx, "[TaskExecutor] Failed to create execution record taskID=%s: %v", taskID, err)
 			return nil
 		}
@@ -427,9 +440,9 @@ func completeTaskExecution(
 
 	execution.Duration = duration.Milliseconds()
 	execution.FinishedAt = &finishTime
-	if hideSuccessLog {
+	if hideSuccessLog || ctx.Err() != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), failureOnlyLogTimeout)
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), taskCompletionTimeout)
 		defer cancel()
 	}
 
@@ -449,7 +462,7 @@ func completeTaskExecution(
 }
 
 func persistTaskExecution(ctx context.Context, execution *model.TaskExecution, execErr error) {
-	if err := repository.UpdateTaskExecution(ctx, execution); err != nil {
+	if err := UpdateTaskExecution(ctx, execution); err != nil {
 		logger.ErrorF(ctx, "[TaskExecutor] Failed to update execution record taskID=%s: %v", execution.TaskID, err)
 	}
 	if shouldFlushTaskExecutionLog(ctx, execErr) {
@@ -459,7 +472,7 @@ func persistTaskExecution(ctx context.Context, execution *model.TaskExecution, e
 
 func finishFailureOnlyTaskLog(ctx context.Context, execution *model.TaskExecution, execErr error) {
 	if execErr == nil {
-		if err := repository.DiscardTaskExecutionLog(ctx, execution.TaskID); err != nil {
+		if err := DiscardTaskExecutionLog(ctx, execution.TaskID); err != nil {
 			logger.ErrorF(ctx, "[TaskExecutor] Failed to discard task log taskID=%s: %v", execution.TaskID, err)
 		}
 		return
@@ -467,7 +480,7 @@ func finishFailureOnlyTaskLog(ctx context.Context, execution *model.TaskExecutio
 	if !shouldFlushTaskExecutionLog(ctx, execErr) {
 		return
 	}
-	if err := repository.CreateTaskExecution(ctx, execution); err != nil {
+	if err := CreateTaskExecution(ctx, execution); err != nil {
 		logger.ErrorF(ctx, "[TaskExecutor] Failed to create failed execution record taskID=%s: %v", execution.TaskID, err)
 		return
 	}
@@ -475,7 +488,7 @@ func finishFailureOnlyTaskLog(ctx context.Context, execution *model.TaskExecutio
 }
 
 func flushTaskExecutionLog(ctx context.Context, taskID string) {
-	if err := repository.FlushTaskExecutionLog(ctx, taskID); err != nil {
+	if err := FlushTaskExecutionLog(ctx, taskID); err != nil {
 		logger.ErrorF(ctx, "[TaskExecutor] Failed to persist task log taskID=%s: %v", taskID, err)
 	}
 }
@@ -550,4 +563,13 @@ func generateTaskID(taskType string, triggeredBy string) string {
 // generateRetryTaskID 生成重试任务 ID
 func generateRetryTaskID(originalTaskID string, retryCount int) string {
 	return fmt.Sprintf("retry_%d_%s", retryCount, originalTaskID)
+}
+
+// ExecutionID returns the persisted execution ID associated with a dispatched task.
+func ExecutionID(ctx context.Context, taskID string) (uint64, error) {
+	execution, err := GetTaskExecutionByTaskID(ctx, taskID)
+	if err != nil {
+		return 0, err
+	}
+	return execution.ID, nil
 }

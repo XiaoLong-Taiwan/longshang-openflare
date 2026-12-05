@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -7,16 +7,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"time"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
 
 	"gorm.io/gorm"
 
-	ofexec "github.com/Rain-kl/Wavelet/internal/apps/openflare/exec"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -29,6 +36,40 @@ const (
 	notificationHistoryRetainDays  = -7
 	pendingUploadCleanupBatchLimit = 100
 )
+
+var (
+	retiredPackageCleanersMu sync.RWMutex
+	retiredPackageCleaners   = make(map[string]func(ctx context.Context, now time.Time) error)
+)
+
+// RegisterRetiredPackageCleaner registers or clears a named domain package cleaner run before object deletion.
+func RegisterRetiredPackageCleaner(name string, fn func(ctx context.Context, now time.Time) error) {
+	retiredPackageCleanersMu.Lock()
+	defer retiredPackageCleanersMu.Unlock()
+	if fn == nil {
+		delete(retiredPackageCleaners, name)
+		return
+	}
+	retiredPackageCleaners[name] = fn
+}
+
+func runRetiredPackageCleaners(ctx context.Context, now time.Time) error {
+	retiredPackageCleanersMu.RLock()
+	names := slices.Sorted(maps.Keys(retiredPackageCleaners))
+	cleaners := make([]func(context.Context, time.Time) error, 0, len(names))
+	for _, name := range names {
+		cleaners = append(cleaners, retiredPackageCleaners[name])
+	}
+	retiredPackageCleanersMu.RUnlock()
+
+	var errs []error
+	for _, cleaner := range cleaners {
+		if err := cleaner(ctx, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // SystemCleanupMeta represents the task metadata.
 var SystemCleanupMeta = task.TaskMeta{
@@ -67,7 +108,35 @@ func (h *SystemCleanupHandler) Execute(ctx context.Context, _ []byte) (*task.Tas
 		taskLogStats.HighFrequencyDeleted+taskLogStats.LowFrequencyDeleted,
 	)
 	task.AppendLog(ctx, "%s", msg)
+	if err := errors.Join(
+		runRetiredPackageCleaners(ctx, time.Now().UTC()),
+		cleanupRetiredManagedObjects(ctx),
+	); err != nil {
+		return nil, err
+	}
 	return &task.TaskResult{Message: msg}, nil
+}
+
+func cleanupRetiredManagedObjects(ctx context.Context) error {
+	for {
+		items, err := store.ListRetiredManagedUploads(ctx, pendingUploadCleanupBatchLimit)
+		if err != nil || len(items) == 0 {
+			return err
+		}
+		_, backend, err := objectstore.Active(ctx)
+		if err != nil {
+			return err
+		}
+		for i := range items {
+			item := &items[i]
+			if err := backend.Delete(ctx, item.FilePath); err != nil {
+				return fmt.Errorf("remove retired upload object %d: %w", item.ID, err)
+			}
+			if err := store.UpdateUpload(ctx, item, map[string]any{"file_path": ""}); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func cleanupPendingUploads(ctx context.Context) (totalProcessed, totalDeleted int, err error) {
@@ -77,7 +146,7 @@ func cleanupPendingUploads(ctx context.Context) (totalProcessed, totalDeleted in
 	task.AppendLog(ctx, "Scanning unused uploads, cutoff: %s", cutoff.Format(time.RFC3339))
 
 	for {
-		unusedUploads, listErr := repository.ListPendingUploadsOlderThan(ctx, lastID, cutoff, pendingUploadCleanupBatchLimit)
+		unusedUploads, listErr := store.ListPendingUploadsOlderThan(ctx, lastID, cutoff, pendingUploadCleanupBatchLimit)
 		if listErr != nil {
 			task.AppendLog(ctx, "Failed to query unused uploads: %v", listErr)
 			return totalProcessed, totalDeleted, fmt.Errorf(errQueryUnusedUploadsFailed, listErr)
@@ -94,8 +163,8 @@ func cleanupPendingUploads(ctx context.Context) (totalProcessed, totalDeleted in
 
 			transitioned := false
 			// Multi-step: row lock + ownership-safe soft-delete + stats delta stay orchestrated here.
-			if txErr := repository.RunInTransaction(ctx, func(tx *gorm.DB) error {
-				locked, lockErr := repository.GetUploadByIDForUpdateTx(tx, u.ID)
+			if txErr := store.RunInTransaction(ctx, func(tx *gorm.DB) error {
+				locked, lockErr := store.GetUploadByIDForUpdateTx(tx, u.ID)
 				if lockErr != nil {
 					return lockErr
 				}
@@ -103,7 +172,7 @@ func cleanupPendingUploads(ctx context.Context) (totalProcessed, totalDeleted in
 					return nil
 				}
 				var removeErr error
-				transitioned, removeErr = RemoveLockedTx(tx, &locked)
+				transitioned, removeErr = removeLockedTx(tx, &locked)
 				return removeErr
 			}); txErr != nil {
 				task.AppendLog(ctx, "Failed to clean up upload [ID:%d]: %v", u.ID, txErr)
@@ -121,14 +190,14 @@ func cleanupPendingUploads(ctx context.Context) (totalProcessed, totalDeleted in
 func cleanupNotificationHistory(ctx context.Context) int64 {
 	task.AppendLog(ctx, "Cleaning up notification audit history; retaining the last 7 days...")
 	cutoff := time.Now().AddDate(0, 0, notificationHistoryRetainDays)
-	pushHistoryCount, err := repository.CountPushHistoriesCreatedBefore(ctx, cutoff)
+	pushHistoryCount, err := push.CountPushHistoriesCreatedBefore(ctx, cutoff)
 	switch {
 	case err != nil:
 		task.AppendLog(ctx, "Failed to count notification history for cleanup: %v", err)
 	case pushHistoryCount == 0:
 		task.AppendLog(ctx, "No notification history requires cleanup (cutoff: %s)", cutoff.Format("2006-01-02 15:04:05"))
 	default:
-		if _, delErr := repository.DeletePushHistoriesCreatedBefore(ctx, cutoff); delErr != nil {
+		if _, delErr := push.DeletePushHistoriesCreatedBefore(ctx, cutoff); delErr != nil {
 			task.AppendLog(ctx, "Failed to delete notification history: %v", delErr)
 		} else {
 			task.AppendLog(ctx, "Deleted %d notification history records (cutoff: %s)", pushHistoryCount, cutoff.Format("2006-01-02 15:04:05"))
@@ -139,7 +208,7 @@ func cleanupNotificationHistory(ctx context.Context) int64 {
 
 func cleanupLogsAndExec(ctx context.Context) model.TaskExecutionCleanupStats {
 	task.AppendLog(ctx, "Cleaning up task execution logs: retaining 3 days for high-frequency tasks and 30 days for low-frequency tasks...")
-	taskLogStats, err := repository.CleanupTaskExecutionLogs(ctx, time.Now())
+	taskLogStats, err := task.CleanupTaskExecutionLogs(ctx, time.Now())
 	if err != nil {
 		task.AppendLog(ctx, "Failed to clean up task execution logs: %v", err)
 		logger.ErrorF(ctx, "Failed to clean up task execution logs: %v", err)
@@ -173,7 +242,7 @@ func cleanupLogsAndExec(ctx context.Context) model.TaskExecutionCleanupStats {
 	} else if execDeleted > 0 {
 		task.AppendLog(ctx, "Cleaned up %d expired remote execution records", execDeleted)
 	}
-	maintenance, maintenanceErr := repository.MaintainPrimaryStorage(ctx)
+	maintenance, maintenanceErr := db.MaintainPrimaryStorage(ctx)
 	switch {
 	case maintenanceErr != nil:
 		logger.ErrorF(ctx, "Failed to maintain primary storage: %v", maintenanceErr)

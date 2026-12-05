@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package ping
 
@@ -7,9 +7,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -41,7 +41,7 @@ func handlePingError(c *gin.Context, err error, notFoundMsg string) bool {
 // @Tags openflare-ping
 // @Produce json
 // @Security SessionCookie
-// @Success 200 {object} response.Any{data=[]model.OpenFlarePingTask} "延迟检测任务列表"
+// @Success 200 {object} response.Any{data=[]OpenFlarePingTask} "延迟检测任务列表"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限"
 // @Failure 500 {object} response.Any "内部错误"
@@ -62,7 +62,7 @@ func ListTasksHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param body body ping.TaskInput true "任务参数"
-// @Success 200 {object} response.Any{data=model.OpenFlarePingTask} "创建成功"
+// @Success 200 {object} response.Any{data=OpenFlarePingTask} "创建成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限"
@@ -89,7 +89,7 @@ func CreateTaskHandler(c *gin.Context) {
 // @Security SessionCookie
 // @Param id path int true "任务 ID"
 // @Param body body ping.TaskInput true "任务参数"
-// @Success 200 {object} response.Any{data=model.OpenFlarePingTask} "更新成功"
+// @Success 200 {object} response.Any{data=OpenFlarePingTask} "更新成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或任务不存在"
@@ -119,7 +119,7 @@ func UpdateTaskHandler(c *gin.Context) {
 // @Produce json
 // @Security SessionCookie
 // @Param body body ping.BatchUpdateTasksInput true "批量更新参数"
-// @Success 200 {object} response.Any{data=[]model.OpenFlarePingTask} "更新后的任务列表"
+// @Success 200 {object} response.Any{data=[]OpenFlarePingTask} "更新后的任务列表"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 404 {object} response.Any "无权限或任务不存在"

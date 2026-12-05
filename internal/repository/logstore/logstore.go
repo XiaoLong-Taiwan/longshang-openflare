@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package logstore 提供日志/分析存储抽象：上层只面向本包接口，
 // 禁止在 apps 层直接触碰 ClickHouse 驱动或 db.ChConn/db.ChDB。
@@ -10,8 +10,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
 // ErrMigrating 表示日志数据库正在迁移，当前禁止写入。
@@ -36,13 +36,13 @@ type AccessLogStore interface {
 	CountIPSummaries(ctx context.Context, filter model.OpenFlareAccessLogQuery) (int64, error)
 	WAFIPAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogWAFIPAggregate, error)
 	IPTrend(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogIPTrend, error)
-	TrafficSummary(ctx context.Context, filter model.OpenFlareAccessLogQuery) (model.OpenFlareAccessLogTrafficSummary, error)
+	TrafficSummary(ctx context.Context, filter model.OpenFlareAccessLogQuery) (analyticsmodel.OpenFlareAccessLogTrafficSummary, error)
 	// ArchiveDays returns compacted traffic for whole UTC days within the time window.
 	// ClickHouse does not use the relational archive.
 	ArchiveDays(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error)
-	SiteTraffic(ctx context.Context, filter model.OpenFlareAccessLogQuery, bindings []model.OpenFlareAccessLogSiteBinding) ([]model.OpenFlareAccessLogSiteTraffic, error)
-	ValueCounts(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, limit int) ([]model.OpenFlareAccessLogValueCount, error)
-	NodeAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]model.OpenFlareAccessLogNodeAggregate, error)
+	SiteTraffic(ctx context.Context, filter model.OpenFlareAccessLogQuery, bindings []analyticsmodel.OpenFlareAccessLogSiteBinding) ([]analyticsmodel.OpenFlareAccessLogSiteTraffic, error)
+	ValueCounts(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, limit int) ([]analyticsmodel.OpenFlareAccessLogValueCount, error)
+	NodeAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.OpenFlareAccessLogNodeAggregate, error)
 	// DeleteAll clears access logs. A migration target reset replaces only raw rows.
 	DeleteAll(ctx context.Context) (int64, error)
 	// DeleteBefore applies the cutoff to raw rows and the last event in each archive group.
@@ -65,6 +65,13 @@ type AccessLogStore interface {
 
 // ObservabilityStore 可观测表（metric snapshots / ping records / network quality samples）。
 type ObservabilityStore interface {
+	InsertComputeMetricSnapshot(ctx context.Context, row analyticsmodel.ComputeMetricSnapshot) error
+	BatchInsertComputeMetricSnapshots(ctx context.Context, rows []analyticsmodel.ComputeMetricSnapshot) error
+	ComputeMetricBuckets(ctx context.Context, filter analyticsmodel.ComputeMetricQuery) ([]analyticsmodel.ComputeMetricBucket, error)
+	ListComputeMetricSnapshotsForMigration(ctx context.Context, afterID uint64, limit int) ([]analyticsmodel.ComputeMetricSnapshot, error)
+	DeleteAllComputeMetricSnapshots(ctx context.Context) (int64, error)
+	DeleteComputeMetricSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
 	InsertMetricSnapshot(ctx context.Context, record *model.OpenFlareMetricSnapshot) error
 	ListMetricSnapshots(ctx context.Context, nodeID string, since time.Time, limit int) ([]*model.OpenFlareMetricSnapshot, error)
 	ListLatestMetricSnapshots(ctx context.Context, nodeID string, since time.Time) ([]*model.OpenFlareMetricSnapshot, error)
@@ -114,6 +121,7 @@ type UserAccessLogStore interface {
 	BatchInsert(ctx context.Context, logs []analyticsmodel.UserAccessLog) error
 	// DeleteAll 清空全部用户访问日志（迁移「覆盖目标库已有日志」幂等前提用）。
 	DeleteAll(ctx context.Context) (int64, error)
+	DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	Count(ctx context.Context, filter analyticsmodel.AccessLogFilter) (uint64, error)
 	List(ctx context.Context, filter analyticsmodel.AccessLogFilter, page, pageSize int) ([]analyticsmodel.UserAccessLog, uint64, error)
 	GetDailyTrend(ctx context.Context, days int) ([]analyticsmodel.DailyTrend, error)

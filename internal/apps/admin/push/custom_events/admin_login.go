@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package custom_events defines custom push notification events.
 package custom_events
@@ -8,8 +8,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/admin/push"
-	"github.com/Rain-kl/Wavelet/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
 )
 
 // AdminLogin is the metadata definition for the admin login event.
@@ -19,7 +19,7 @@ var AdminLogin = push.EventMetadata{
 	DefaultTemplate: push.NotificationMessage{
 		Title:   "Administrator login notification",
 		Content: "Administrator {{user.username}} signed in at {{time}} from IP {{ip}}.",
-		Level:   "INFO",
+		Level:   notificationLevelInfo,
 	},
 	Description: "Triggered when an administrator signs in successfully",
 }

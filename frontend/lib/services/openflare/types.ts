@@ -1,8 +1,9 @@
 import type { XYPosition } from '@xyflow/react';
+import type { ComputeCapacity } from './compute/types';
 
 export type ReleaseChannel = 'stable' | 'preview';
 
-export type NodeType = 'edge_node';
+export type NodeType = 'edge_node' | 'compute_node';
 
 export type NodeStatus = 'online' | 'offline' | 'pending' | 'quarantined';
 
@@ -12,6 +13,7 @@ export type ApplyResult = 'success' | 'warning' | 'failed' | '';
 
 export interface NodeItem {
   id: number;
+  owner_user_id?: string;
   node_id: string;
   node_type: NodeType;
   name: string;
@@ -19,7 +21,9 @@ export interface NodeItem {
   ip_manual_override: boolean;
   asn?: number;
   asn_org?: string;
-  network_group?: string;
+  ofc_peer_listen_port?: number;
+  tunnel_ingress_port?: number;
+  tunnel_ingress_live_port?: number;
   capacity_bandwidth_mbps?: number;
   capacity_connections?: number;
   capacity_weight?: number;
@@ -56,6 +60,11 @@ export interface NodeItem {
   created_at: string;
   updated_at: string;
   monitoring?: NodeMonitoring;
+  compute_invoke_socket?: string;
+  host_fingerprint?: string;
+  compute_capacity?: ComputeCapacity;
+  compute_target_executor?: boolean;
+  compute_capacity_at?: string;
 }
 
 export interface NodeMonitoring {
@@ -138,7 +147,7 @@ export interface NodeMutationPayload {
   ip: string;
   ip_manual_override: boolean;
   auto_update_enabled: boolean;
-  network_group?: string;
+  ofc_peer_listen_port?: number;
   capacity_bandwidth_mbps?: number;
   capacity_connections?: number;
   capacity_weight?: number;
@@ -448,12 +457,14 @@ export interface ProxyRouteItem {
   site_auth_ttl_hours?: number;
   basic_auth_username: string;
   basic_auth_password: string;
-  upstream_type: 'direct' | 'tunnel' | 'pages';
+  upstream_type: 'direct' | 'tunnel' | 'pages' | 'compute';
   tunnel_id?: number | null;
   tunnel_target_addr?: string;
   tunnel_target_protocol?: string;
   tunnel_options_json?: string;
   pages_project_id?: number | null;
+  compute_project_id?: number | null;
+  compute_region_id?: number;
   created_at: string;
   updated_at: string;
 }
@@ -486,12 +497,14 @@ export interface ProxyRouteMutationPayload {
   site_auth_ttl_hours?: number;
   basic_auth_username?: string;
   basic_auth_password?: string;
-  upstream_type?: 'direct' | 'tunnel' | 'pages';
+  upstream_type?: 'direct' | 'tunnel' | 'pages' | 'compute';
   tunnel_id?: number | null;
   tunnel_target_addr?: string;
   tunnel_target_protocol?: string;
   tunnel_options_json?: string;
   pages_project_id?: number | null;
+  compute_project_id?: number | null;
+  compute_region_id?: number;
 }
 
 export interface ApplyLogItem {
@@ -578,6 +591,7 @@ export interface PagesProject {
   root_dir?: string;
   entry_file: string;
   active_deployment_id?: number | null;
+  ofpd_deployment_id?: number | null;
   active_deployment?: PagesDeployment | null;
   deployment_count: number;
   created_at: string;
@@ -1279,14 +1293,6 @@ export interface WAFIPGroupAutoTestResult {
   tested_at: string;
 }
 
-export interface DashboardSummary {
-  total_nodes: number;
-  online_nodes: number;
-  offline_nodes: number;
-  pending_nodes: number;
-  unhealthy_nodes: number;
-}
-
 export interface DashboardTraffic {
   request_count: number;
   status_4xx_count?: number;
@@ -1294,14 +1300,6 @@ export interface DashboardTraffic {
   error_count: number;
   estimated_qps: number;
   reported_nodes: number;
-}
-
-export interface DashboardCapacity {
-  average_cpu_usage_percent: number;
-  average_memory_usage_percent: number;
-  high_cpu_nodes: number;
-  high_memory_nodes: number;
-  high_storage_nodes: number;
 }
 
 export interface DistributionItem {
@@ -1363,7 +1361,6 @@ export interface DashboardTrends {
   traffic_24h: TrafficTrendPoint[];
   capacity_24h: CapacityTrendPoint[];
   network_24h: NetworkTrendPoint[];
-  disk_io_24h: DiskIOTrendPoint[];
 }
 
 export interface DashboardNodeHealth {
@@ -1387,10 +1384,7 @@ export interface DashboardNodeHealth {
 }
 
 export interface DashboardOverview {
-  generated_at: string;
-  summary: DashboardSummary;
   traffic: DashboardTraffic;
-  capacity: DashboardCapacity;
   distributions: TrafficDistributions;
   country_latencies: DashboardCountryLatency[];
   trends: DashboardTrends;
@@ -1409,7 +1403,6 @@ export type CompactTrafficTrendPoint = [
 export type CompactCapacityTrendPoint = [string, number, number, number];
 /** [bucket, bytes_received, bytes_provided, reported_nodes] */
 export type CompactNetworkTrendPoint = [string, number, number, number];
-export type CompactDiskIOTrendPoint = [string, number, number, number];
 export type CompactDashboardNodeHealth = [
   number,
   string,
@@ -1431,25 +1424,38 @@ export type CompactDashboardNodeHealth = [
 ];
 
 export interface DashboardOverviewCompact {
-  generated_at: string;
-  summary: DashboardSummary;
   traffic: DashboardTraffic;
-  capacity: DashboardCapacity;
   distributions: {
     status_codes: CompactDistributionItem[];
     top_domains: CompactDistributionItem[];
     source_countries: CompactDistributionItem[];
   };
-  country_latencies?: Array<
-    DashboardCountryLatency | CompactDashboardCountryLatency
-  >;
-  trends: {
-    traffic_24h: CompactTrafficTrendPoint[];
-    capacity_24h: CompactCapacityTrendPoint[];
-    network_24h: CompactNetworkTrendPoint[];
-    disk_io_24h: CompactDiskIOTrendPoint[];
-  };
+  country_latencies: CompactDashboardCountryLatency[];
+  traffic_24h: CompactTrafficTrendPoint[];
+  capacity_24h: CompactCapacityTrendPoint[];
+  network_24h: CompactNetworkTrendPoint[];
   nodes: CompactDashboardNodeHealth[];
+}
+
+export interface DashboardPressure {
+  generated_at: string;
+  bucket_start: number;
+  bucket_seconds: number;
+  buckets: [requests: number, uniqueIPs: number][];
+  top_hosts: DistributionItem[];
+  top_ips: DistributionItem[];
+}
+
+export interface DashboardPressureCompact
+  extends Omit<DashboardPressure, 'top_hosts' | 'top_ips'> {
+  top_hosts: CompactDistributionItem[];
+  top_ips: CompactDistributionItem[];
+}
+
+export interface DashboardStreamHandlers {
+  onOverview: (overview: DashboardOverview) => void;
+  onPressure: (pressure: DashboardPressure) => void;
+  onError: (section?: 'overview' | 'pressure', reconnecting?: boolean) => void;
 }
 
 // ==================== Websites / TLS / DNS ====================
@@ -1718,136 +1724,16 @@ export interface DnsAccountMutationPayload {
 
 export type TunnelTransport = 'auto' | 'noise' | 'websocket' | 'tls' | 'tcp';
 
-export interface TunnelPoolInput {
-  pool_key: string;
-  name: string;
-  description?: string;
-  region?: string;
-  is_default?: boolean;
-  routing_policy?: Record<string, unknown>;
-}
-
-export interface TunnelPoolView {
-  id: number;
-  pool_key: string;
-  name: string;
-  description: string;
-  region: string;
-  is_default: boolean;
-  routing_policy: Record<string, unknown>;
-  relay_count: number;
-  tunnel_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface TunnelRelayInput {
-  pool_id?: number;
-  pool_key?: string;
-  name: string;
-  public_addr: string;
-  ip_manual_override?: boolean;
-  transport_port?: number;
-  ws_port?: number;
-  gateway_addr?: string;
-  gateway_port?: number;
-  gateway_tls?: boolean;
-  supported_transports?: string[];
-  geo_name?: string;
-  geo_latitude?: number | null;
-  geo_longitude?: number | null;
-  geo_manual_override?: boolean;
-  zone_tag?: string;
-  colocated_edge_node_id?: string;
-  weight?: number;
-  max_tunnels?: number;
-  auto_update_enabled?: boolean;
-  update_channel?: ReleaseChannel | '';
-  update_tag?: string;
-  metadata?: Record<string, unknown>;
-}
-
-export interface TunnelRelayDrainInput {
-  draining: boolean;
-}
-
 export interface TunnelBinaryUpdateInput {
   channel?: ReleaseChannel | '';
   tag_name?: string;
 }
 
-export interface TunnelRelayView {
-  id: number;
-  relay_id: string;
-  pool_id: number;
-  pool_key: string;
-  name: string;
-  public_addr: string;
-  ip_manual_override: boolean;
-  transport_port: number;
-  ws_port: number;
-  gateway_addr: string;
-  gateway_port: number;
-  gateway_tls: boolean;
-  supported_transports: string[];
-  noise_public_key: string;
-  geo_name: string;
-  geo_latitude?: number | null;
-  geo_longitude?: number | null;
-  geo_manual_override: boolean;
-  zone_tag: string;
-  colocated_edge_node_id: string;
-  weight: number;
-  max_tunnels: number;
-  draining: boolean;
-  status: string;
-  effective_status: string;
-  ws_connected: boolean;
-  runtime_status: string;
-  active_connectors: number;
-  active_streams: number;
-  cpu_usage_percent: number;
-  memory_usage_percent: number;
-  version: string;
-  engine_version: string;
-  contract_version: number;
-  capabilities: string[];
-  auto_update_enabled: boolean;
-  update_requested: boolean;
-  update_channel: string;
-  update_tag: string;
-  last_seen_at?: string | null;
-  last_error: string;
-  quarantined_at?: string | null;
-  quarantine_reason: string;
-  metadata: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface TunnelRelayDeployView {
-  relay: TunnelRelayView;
-  access_token: string;
-  bootstrap_token: string;
-  server_url: string;
-  deploy_command: string;
-}
-
-export interface TunnelRelayBootstrapView {
-  discovery_token: string;
-  bootstrap_token: string;
-  server_url: string;
-  deploy_command: string;
-}
-
 export interface TunnelInput {
+  region_id?: number;
   name: string;
   description?: string;
-  pool_id?: number;
-  pool_key?: string;
   ha_relay_count?: number;
-  preferred_transport?: string;
-  fallback_transports?: string[];
   client_proxy_url?: string;
   allowed_target_cidrs?: string[];
   blocked_target_cidrs?: string[];
@@ -1862,7 +1748,7 @@ export interface TunnelInput {
 export interface TunnelServiceInput {
   name: string;
   service_type: 'tcp' | 'udp';
-  relay_id: number;
+  edge_node_id?: number;
   listen_port: number;
   target_addr: string;
   enabled?: boolean;
@@ -1904,12 +1790,13 @@ export interface TunnelConnectorView {
 }
 
 export interface TunnelAttachmentView {
+  edge_node_id?: number;
+  primary_link?: boolean;
   id: number;
   tunnel_id: number;
   connector_id: string;
-  relay_id: number;
-  relay_name: string;
-  relay_public_id: string;
+  edge_name: string;
+  edge_public_id: string;
   service_name: string;
   transport: string;
   state: string;
@@ -1925,7 +1812,7 @@ export interface TunnelServiceView {
   tunnel_id: number;
   name: string;
   service_type: 'tcp' | 'udp';
-  relay_id: number;
+  edge_node_id?: number;
   listen_port: number;
   target_addr: string;
   enabled: boolean;
@@ -1944,15 +1831,13 @@ export interface TunnelBoundRouteView {
 }
 
 export interface TunnelView {
+  region_id?: number | null;
   id: number;
   tunnel_id: string;
   name: string;
   description: string;
-  pool_id: number;
-  pool_key: string;
+  owner_user_id?: string;
   ha_relay_count: number;
-  preferred_transport: string;
-  fallback_transports: string[];
   client_proxy_url: string;
   allowed_target_cidrs: string[];
   blocked_target_cidrs: string[];
@@ -1982,7 +1867,15 @@ export interface TunnelDeployView {
   deploy_command: string;
 }
 
+export interface TunnelIngressEdgeView {
+  id: number;
+  name: string;
+  address: string;
+  port: number;
+}
+
 export interface TunnelDetailView {
+  ingress_edges: TunnelIngressEdgeView[];
   tunnel: TunnelView;
   connectors: TunnelConnectorView[];
   attachments: TunnelAttachmentView[];
@@ -1991,8 +1884,6 @@ export interface TunnelDetailView {
 }
 
 export interface TunnelTopologyView {
-  pools: TunnelPoolView[];
-  relays: TunnelRelayView[];
   tunnels: TunnelView[];
   connectors: TunnelConnectorView[];
   attachments: TunnelAttachmentView[];
@@ -2151,13 +2042,70 @@ export interface NetToolsProbeNodeResult {
   ping?: NetToolsPingBatchResult;
   traceroute?: NetToolsTracerouteResult;
   dns?: NetToolsEdgeDNSResult;
+  compute?: ComputeConnectivitySample[];
   error?: string;
   finished_at?: string;
 }
 
+export type TopologyNodeKind = 'controller' | 'edge' | 'compute' | 'connector';
+
+export type TopologyComputeAccess =
+  | 'verified_unix'
+  | 'verified_edge_ingress'
+  | 'candidate'
+  | 'no_candidate_paths'
+  | 'connection_failed'
+  | 'auth_failed'
+  | 'executor_not_ready';
+
+export interface TopologyNode {
+  id: string;
+  ref_id: number;
+  node_id?: string;
+  kind: TopologyNodeKind;
+  name: string;
+  region?: string;
+  group?: string;
+  status: string;
+  last_seen_at?: string;
+  address?: string;
+  port?: number;
+  access?: TopologyComputeAccess | string;
+  diagnostic_code?: string;
+}
+
+export interface TopologyLink {
+  id: string;
+  source: string;
+  target: string;
+  protocol: string;
+  status: 'connected' | 'candidate' | 'stale' | 'failed';
+  rtt_ms?: number;
+  observed_at?: string;
+  tunnel_id?: number;
+  via?: string;
+  diagnostic_code?: string;
+  detail?: string;
+}
+
+export interface NetworkTopologySnapshot {
+  captured_at: string;
+  nodes: TopologyNode[];
+  links: TopologyLink[];
+}
+
+export interface ComputeConnectivitySample {
+  path_kind?: string;
+  outcome: string;
+  diagnostic_code?: string;
+  detail?: string;
+  rtt_ms?: number;
+  http_code?: number;
+}
+
 export interface NetToolsProbeTaskState {
   task_id: string;
-  kind: 'ping_batch' | 'traceroute' | 'dns_query';
+  kind: 'ping_batch' | 'traceroute' | 'dns_query' | 'compute_connectivity';
   target: string;
   created_at: string;
   expires_at: string;
@@ -2303,7 +2251,6 @@ export interface NetToolsNodeASPathComparison {
   node_geo: string;
   node_asn: number;
   node_asn_name: string;
-  network_group?: string;
   geo_source?: string;
   as_hops: number;
   path: NetToolsASPathHopNode[];
@@ -2350,7 +2297,6 @@ export interface NetToolsNodeQualityPrediction {
   node_geo: string;
   node_asn: number;
   node_asn_name: string;
-  network_group?: string;
   geo_source?: string;
   effective_rtt_ms: number;
   rtt_p95_ms: number;
@@ -2389,7 +2335,6 @@ export interface NetToolsQualityMatrixItem {
   node_name: string;
   node_geo: string;
   node_status: string;
-  node_network_group?: string;
   node_geo_source?: string;
   client_asn: number;
   client_country: string;
@@ -2639,6 +2584,7 @@ export type NodeTagColor =
 
 export interface NodeTagSummary {
   tag_id: number;
+  kind: NodeTagKind;
   slug: string;
   name: string;
   color: string;
@@ -2648,12 +2594,15 @@ export interface NodeTagSummary {
 }
 
 export interface NodeTagBindingInput {
-  slug: string;
+  tag_id: number;
   weight_override?: number | null;
 }
 
+export type NodeTagKind = 'ordinary' | 'region';
+
 export interface NodeTagItem {
   id: number;
+  kind: NodeTagKind;
   name: string;
   slug: string;
   color: string;
@@ -2664,6 +2613,7 @@ export interface NodeTagItem {
 }
 
 export interface NodeTagInput {
+  kind: NodeTagKind;
   name: string;
   slug: string;
   color: string;
@@ -2813,13 +2763,39 @@ export interface SmartDNSPolicyFilters {
   node_ids: string[];
   countries: string[];
   tags: string[];
-  network_groups: string[];
+  exclude?: Omit<SmartDNSPolicyFilters, 'exclude'>;
+}
+
+export interface SmartDNSFlowPredicate {
+  field:
+    | 'area'
+    | 'country'
+    | 'continent'
+    | 'region'
+    | 'qtype'
+    | 'ip'
+    | 'asn'
+    | 'asn_name'
+    | 'time';
+  operator?: 'contains' | 'regex';
+  values?: string[];
+  start?: string;
+  end?: string;
+  time_zone?: string;
+}
+
+export interface SmartDNSAnswerPool {
+  filters: SmartDNSPolicyFilters;
+  max_answers?: number;
+  ttl?: number;
+  overflow?: boolean;
 }
 
 export interface SmartDNSFlowSwitchCase {
   id: string;
   label: string;
   condition: string;
+  match?: SmartDNSFlowPredicate[];
 }
 
 export interface SmartDNSFlowNodeData {
@@ -2831,6 +2807,9 @@ export interface SmartDNSFlowNodeData {
   filters?: SmartDNSPolicyFilters;
   max_answers?: number;
   ttl?: number;
+  strict_pool?: boolean;
+  backup?: SmartDNSAnswerPool;
+  no_data?: boolean;
 }
 
 export interface SmartDNSFlowNode {

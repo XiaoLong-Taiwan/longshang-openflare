@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package option
 
@@ -10,12 +10,16 @@ import (
 	"net"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -53,21 +57,21 @@ type geoIPLookupView struct {
 }
 
 type optionBatchPayload struct {
-	Options []model.OpenFlareOption `json:"options"`
+	Options []OpenFlareOption `json:"options"`
 }
 
-func listOptions(ctx context.Context) ([]model.OpenFlareOption, error) {
-	configs, err := repository.ListAdminSystemConfigs(ctx, "business")
+func listOptions(ctx context.Context) ([]OpenFlareOption, error) {
+	configs, err := settings.ListAdminSystemConfigs(ctx, "business")
 	if err != nil {
 		return nil, err
 	}
 
-	options := make([]model.OpenFlareOption, 0, len(configs))
+	options := make([]OpenFlareOption, 0, len(configs))
 	for _, config := range configs {
 		if config.Visibility == model.ConfigVisibilityHidden && isSecretConfigKey(config.Key) {
 			continue
 		}
-		options = append(options, model.OpenFlareOption{
+		options = append(options, OpenFlareOption{
 			Key:   config.Key,
 			Value: config.Value,
 		})
@@ -75,8 +79,8 @@ func listOptions(ctx context.Context) ([]model.OpenFlareOption, error) {
 	return options, nil
 }
 
-func updateOption(ctx context.Context, option model.OpenFlareOption) error {
-	return updateOptions(ctx, []model.OpenFlareOption{option})
+func updateOption(ctx context.Context, option OpenFlareOption) error {
+	return updateOptions(ctx, []OpenFlareOption{option})
 }
 
 func updateOptionsBatch(ctx context.Context, payload optionBatchPayload) error {
@@ -86,13 +90,20 @@ func updateOptionsBatch(ctx context.Context, payload optionBatchPayload) error {
 	return updateOptions(ctx, payload.Options)
 }
 
-func updateOptions(ctx context.Context, options []model.OpenFlareOption) error {
+func updateOptions(ctx context.Context, options []OpenFlareOption) error {
 	if err := validateOptions(ctx, options); err != nil {
 		return err
 	}
 
+	var networkQualityToggled *bool
 	for _, opt := range options {
-		if err := repository.SaveOrUpdateBusinessSystemConfig(ctx, opt.Key, opt.Value); err != nil {
+		value := opt.Value
+		if opt.Key == model.ConfigKeyNetworkQualityEnabled {
+			value = strings.TrimSpace(value)
+			enabled := value == "true"
+			networkQualityToggled = &enabled
+		}
+		if err := settings.SaveOrUpdateBusinessSystemConfig(ctx, opt.Key, value); err != nil {
 			return fmt.Errorf("failed to update config %s: %w", opt.Key, err)
 		}
 		if opt.Key == model.ConfigKeyGeoIPProvider {
@@ -102,11 +113,20 @@ func updateOptions(ctx context.Context, options []model.OpenFlareOption) error {
 		}
 	}
 
+	if networkQualityToggled != nil {
+		if err := settings.InvalidateVisibleSystemConfigsCache(ctx); err != nil {
+			logger.WarnF(ctx, "[Option] invalidate visible config cache failed: %v", err)
+		}
+		listener.EmitNetworkQualityToggled(ctx, listener.NetworkQualityToggled{
+			Enabled: *networkQualityToggled,
+		})
+	}
+
 	return nil
 }
 
 func readOptionalBoolConfig(ctx context.Context, key string) bool {
-	val, err := repository.GetBoolByKey(ctx, key)
+	val, err := settings.GetBoolByKey(ctx, key)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.WarnF(ctx, "[Option] read bool config %s failed: %v", key, err)
 	}
@@ -114,7 +134,7 @@ func readOptionalBoolConfig(ctx context.Context, key string) bool {
 }
 
 func readOptionalStringConfig(ctx context.Context, key string) string {
-	cfg, err := repository.GetSystemConfigByKey(ctx, key)
+	cfg, err := settings.GetSystemConfigByKey(ctx, key)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.WarnF(ctx, "[Option] read config %s failed: %v", key, err)
@@ -133,7 +153,7 @@ func getStatus(ctx context.Context, baseAPIPath string) *statusView {
 
 	return &statusView{
 		Version:                 buildinfo.Version,
-		StartTime:               model.StartTime,
+		StartTime:               startTime,
 		EmailVerification:       readOptionalBoolConfig(ctx, model.ConfigKeyEmailLoginVerificationEnabled),
 		ServerAddress:           readOptionalStringConfig(ctx, model.ConfigKeyServerAddress),
 		PasswordRegisterEnabled: readOptionalBoolConfig(ctx, model.ConfigKeyPasswordRegisterEnabled),
@@ -143,7 +163,7 @@ func getStatus(ctx context.Context, baseAPIPath string) *statusView {
 }
 
 func publicAuthSources(ctx context.Context, baseAPIPath string) ([]publicAuthSourceView, error) {
-	sources, err := repository.GetActiveAuthSources(ctx)
+	sources, err := identity.GetActiveAuthSources(ctx)
 	if err != nil {
 		return nil, err
 	}

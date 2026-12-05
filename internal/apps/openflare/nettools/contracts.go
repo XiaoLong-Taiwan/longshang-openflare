@@ -1,16 +1,16 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
 import (
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netquality"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netquality"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 const (
@@ -245,7 +245,6 @@ type NodeQualityPrediction struct {
 	NodeGeo               string     `json:"node_geo"`
 	NodeASN               uint32     `json:"node_asn"`
 	NodeASNName           string     `json:"node_asn_name"`
-	NetworkGroup          string     `json:"network_group,omitempty"`
 	GeoSource             string     `json:"geo_source,omitempty"`
 	EffectiveRTTMs        float64    `json:"effective_rtt_ms"`
 	RTTP95Ms              float64    `json:"rtt_p95_ms"`
@@ -280,12 +279,11 @@ type QualityPredictResponse struct {
 
 // QualityMatrixItem enriches a matrix row with node metadata.
 type QualityMatrixItem struct {
-	*model.OpenFlareNetworkQualityMatrix
-	NodeName         string `json:"node_name"`
-	NodeGeo          string `json:"node_geo"`
-	NodeStatus       string `json:"node_status"`
-	NodeNetworkGroup string `json:"node_network_group,omitempty"`
-	NodeGeoSource    string `json:"node_geo_source,omitempty"`
+	*networkquality.OpenFlareNetworkQualityMatrix
+	NodeName      string `json:"node_name"`
+	NodeGeo       string `json:"node_geo"`
+	NodeStatus    string `json:"node_status"`
+	NodeGeoSource string `json:"node_geo_source,omitempty"`
 }
 
 // QualityMatrixPage wraps paginated network quality matrix results.

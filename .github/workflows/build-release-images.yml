@@ -40,9 +40,10 @@ jobs:
           - image: openflare-dns
             dockerfile: docker/Dockerfile.dns
             attest: false
-          - image: longshang-openflare-relay
-            dockerfile: docker/Dockerfile.relay
-            attest: true
+          - image: openflare-compute
+            dockerfile: docker/Dockerfile.compute
+            context: compute-image
+            attest: false
           - image: longshang-openflared
             dockerfile: docker/Dockerfile.flared
             attest: true
@@ -74,6 +75,27 @@ jobs:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
+      - name: Download Compute archive
+        if: matrix.component.image == 'openflare-compute'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-compute-${{ matrix.arch }}
+          path: compute-archive
+
+      - name: Stage Compute image context
+        if: matrix.component.image == 'openflare-compute'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          package="openflare-compute_${VERSION}_linux_${ARCH}"
+          mkdir -p "compute-image/$ARCH"
+          tar -xzf "compute-archive/$package.tar.gz" -C "compute-image/$ARCH" \
+            --strip-components=1 "$package/openflare-compute"
+          cp LICENSE NOTICE compute-image/
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
         with:
@@ -90,7 +112,7 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ matrix.component.context || '.' }}
           file: ${{ matrix.component.dockerfile }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ steps.metadata.outputs.image }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true

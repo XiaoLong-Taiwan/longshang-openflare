@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
@@ -11,11 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/orchestrator"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/pages"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/tunnel"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"gorm.io/gorm"
 )
 
@@ -27,6 +28,8 @@ type CustomHeaderInput struct {
 
 // Input 代理规则创建/更新请求。
 type Input struct {
+	// Omit or send null to preserve timeouts on update. An empty object clears the overrides.
+	OriginTimeouts       *edgeconfig.OriginTimeouts `json:"origin_timeouts,omitempty"`
 	SiteName             string                     `json:"site_name"`
 	ZoneDomainIDs        []uint                     `json:"zone_domain_ids"`
 	OriginID             *uint                      `json:"origin_id"`
@@ -35,7 +38,6 @@ type Input struct {
 	OriginAddress        string                     `json:"origin_address"`
 	OriginPort           string                     `json:"origin_port"`
 	OriginURI            string                     `json:"origin_uri"`
-	OriginTimeouts       *edgeconfig.OriginTimeouts `json:"origin_timeouts,omitempty"` // 更新時省略或傳 null 保留原值，傳空物件則清除覆寫值。
 	OriginHost           string                     `json:"origin_host"`
 	Upstreams            []string                   `json:"upstreams"`
 	Enabled              bool                       `json:"enabled"`
@@ -60,10 +62,13 @@ type Input struct {
 	TunnelTargetProtocol string                     `json:"tunnel_target_protocol"`
 	TunnelOptionsJSON    string                     `json:"tunnel_options_json"`
 	PagesProjectID       *uint                      `json:"pages_project_id"`
+	ComputeRegionID      uint                       `json:"compute_region_id"`
+	ComputeProjectID     *uint                      `json:"compute_project_id"`
 }
 
 // View 代理规则视图。
 type View struct {
+	OriginTimeouts       *edgeconfig.OriginTimeouts `json:"origin_timeouts,omitempty"`
 	ID                   uint                       `json:"id"`
 	SiteName             string                     `json:"site_name"`
 	ZoneDomainIDs        []uint                     `json:"zone_domain_ids"`
@@ -73,7 +78,6 @@ type View struct {
 	OriginHost           string                     `json:"origin_host"`
 	Upstreams            string                     `json:"upstreams"`
 	UpstreamList         []string                   `json:"upstream_list"`
-	OriginTimeouts       *edgeconfig.OriginTimeouts `json:"origin_timeouts,omitempty"`
 	Enabled              bool                       `json:"enabled"`
 	EnableHTTPS          bool                       `json:"enable_https"`
 	EnableHTTP2          bool                       `json:"enable_http2"`
@@ -98,6 +102,8 @@ type View struct {
 	TunnelTargetProtocol string                     `json:"tunnel_target_protocol"`
 	TunnelOptionsJSON    string                     `json:"tunnel_options_json"`
 	PagesProjectID       *uint                      `json:"pages_project_id"`
+	ComputeRegionID      uint                       `json:"compute_region_id"`
+	ComputeProjectID     *uint                      `json:"compute_project_id"`
 	CreatedAt            time.Time                  `json:"created_at"`
 	UpdatedAt            time.Time                  `json:"updated_at"`
 }
@@ -112,7 +118,7 @@ type ZoneDomainView struct {
 
 // ListProxyRoutes 列出全部代理规则。
 func ListProxyRoutes(ctx context.Context) ([]*View, error) {
-	routes, err := repository.ListProxyRoutesWithDomains(ctx)
+	routes, err := cpsite.ListProxyRoutesWithDomains(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +127,7 @@ func ListProxyRoutes(ctx context.Context) ([]*View, error) {
 
 // GetProxyRoute 获取代理规则详情。
 func GetProxyRoute(ctx context.Context, id uint) (*View, error) {
-	route, err := repository.GetProxyRouteByID(ctx, id)
+	route, err := cpsite.GetProxyRouteByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -134,27 +140,30 @@ func CreateProxyRoute(ctx context.Context, input Input) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		if err := lockPagesProjectsForRouteMutation(tx, 0, route); err != nil {
+	if err = db.WithinTx(ctx, func(txCtx context.Context) error {
+		if err := lockComputeRegionForRoute(txCtx, route); err != nil {
 			return err
 		}
-		if err := repository.CreateProxyRouteRecordTx(tx, route); err != nil {
+		if err := lockPagesProjectsForRouteMutation(txCtx, 0, route); err != nil {
 			return err
 		}
-		return repository.ReplaceZoneDomainRouteBindingsTx(tx, route.ID, input.ZoneDomainIDs)
+		if err := cpsite.CreateProxyRouteRecord(txCtx, route); err != nil {
+			return err
+		}
+		return cpsite.ReplaceZoneDomainRouteBindings(txCtx, route.ID, input.ZoneDomainIDs)
 	}); err != nil {
 		if mapped := mapProxyRoutePersistError(err); mapped != nil {
 			return nil, mapped
 		}
 		return nil, err
 	}
-	notifyAffectedTunnels(ctx, 0, tunnelIDForRoute(route))
+	tunnel.SiteBindingsChanged(ctx, 0, tunnelIDForRoute(route))
 	return buildProxyRouteView(ctx, route)
 }
 
 // UpdateProxyRoute 更新代理规则。
 func UpdateProxyRoute(ctx context.Context, id uint, input Input) (*View, error) {
-	route, err := repository.GetProxyRouteByID(ctx, id)
+	route, err := cpsite.GetProxyRouteByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -164,48 +173,51 @@ func UpdateProxyRoute(ctx context.Context, id uint, input Input) (*View, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err = repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		if err := lockPagesProjectsForRouteMutation(tx, previousPagesProjectID, route); err != nil {
+	if err = db.WithinTx(ctx, func(txCtx context.Context) error {
+		if err := lockComputeRegionForRoute(txCtx, route); err != nil {
 			return err
 		}
-		if err := repository.UpdateProxyRouteRecordTx(tx, route, input.OriginTimeouts != nil); err != nil {
+		if err := lockPagesProjectsForRouteMutation(txCtx, previousPagesProjectID, route); err != nil {
 			return err
 		}
-		return repository.ReplaceZoneDomainRouteBindingsTx(tx, route.ID, input.ZoneDomainIDs)
+		if err := cpsite.UpdateProxyRouteRecord(txCtx, route, input.OriginTimeouts != nil); err != nil {
+			return err
+		}
+		return cpsite.ReplaceZoneDomainRouteBindings(txCtx, route.ID, input.ZoneDomainIDs)
 	}); err != nil {
 		if mapped := mapProxyRoutePersistError(err); mapped != nil {
 			return nil, mapped
 		}
 		return nil, err
 	}
-	notifyAffectedTunnels(ctx, previousTunnelID, tunnelIDForRoute(route))
-	return GetProxyRoute(ctx, id)
+	tunnel.SiteBindingsChanged(ctx, previousTunnelID, tunnelIDForRoute(route))
+	return GetProxyRoute(db.WithPrimaryReads(ctx), id)
 }
 
 func mapProxyRoutePersistError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if repository.IsUniqueConstraintError(err) {
+	if db.IsUniqueConstraintError(err) {
 		return conflictError(errProxyRouteIdentityExists)
 	}
-	if errors.Is(err, repository.ErrZoneDomainBoundToAnotherRoute) {
+	if errors.Is(err, cpsite.ErrZoneDomainBoundToAnotherRoute) {
 		return conflictError(errProxyRouteZoneDomainBound)
 	}
-	if errors.Is(err, repository.ErrZoneDomainNotFound) {
+	if errors.Is(err, cpsite.ErrZoneDomainNotFound) {
 		return notFoundError(errProxyRouteZoneDomainNotFound, err)
 	}
 	return nil
 }
 
-func pagesProjectIDForRoute(route *model.ProxyRoute) uint {
+func pagesProjectIDForRoute(route *cpsite.ProxyRoute) uint {
 	if route == nil || route.UpstreamType != edgeconfig.UpstreamTypePages || route.PagesProjectID == nil {
 		return 0
 	}
 	return *route.PagesProjectID
 }
 
-func lockPagesProjectsForRouteMutation(tx *gorm.DB, previousProjectID uint, route *model.ProxyRoute) error {
+func lockPagesProjectsForRouteMutation(ctx context.Context, previousProjectID uint, route *cpsite.ProxyRoute) error {
 	nextProjectID := pagesProjectIDForRoute(route)
 	var projectIDs []uint
 	if previousProjectID != 0 {
@@ -217,76 +229,36 @@ func lockPagesProjectsForRouteMutation(tx *gorm.DB, previousProjectID uint, rout
 	slices.Sort(projectIDs)
 
 	for _, projectID := range projectIDs {
-		project, err := repository.LockPagesProjectByIDTx(tx, projectID)
+		err := pages.LockRouteBinding(ctx, projectID, projectID == nextProjectID)
 		if errors.Is(err, gorm.ErrRecordNotFound) && projectID != nextProjectID {
 			continue
 		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return notFoundError(errProxyRoutePagesNotFound, err)
-		}
 		if err != nil {
-			return err
+			return mapPagesRouteBindingError(err)
 		}
-		if projectID == nextProjectID {
-			if err := validateLockedPagesRouteProject(project); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func validateLockedPagesRouteProject(project *model.PagesProject) error {
-	if project == nil {
-		return notFoundError(errProxyRoutePagesNotFound, nil)
-	}
-	if !project.Enabled {
-		return badRequestError(errProxyRoutePagesDisabled)
-	}
-	if project.ActiveDeploymentID == nil || *project.ActiveDeploymentID == 0 {
-		return badRequestError(errProxyRoutePagesNoDeploy)
 	}
 	return nil
 }
 
 // DeleteProxyRoute 删除代理规则。
 func DeleteProxyRoute(ctx context.Context, id uint) error {
-	route, err := repository.GetProxyRouteByID(ctx, id)
+	route, err := cpsite.GetProxyRouteByID(ctx, id)
 	if err != nil {
 		return err
 	}
 	previousTunnelID := tunnelIDForRoute(route)
-	if err := repository.DeleteProxyRouteAndUnbind(ctx, id); err != nil {
+	if err := orchestrator.DeleteProxyRouteAndUnbind(ctx, id); err != nil {
 		return err
 	}
-	notifyAffectedTunnels(ctx, previousTunnelID, 0)
+	tunnel.SiteBindingsChanged(ctx, previousTunnelID, 0)
 	return nil
 }
 
-func tunnelIDForRoute(route *model.ProxyRoute) uint {
+func tunnelIDForRoute(route *cpsite.ProxyRoute) uint {
 	if route == nil || route.UpstreamType != edgeconfig.UpstreamTypeTunnel || route.TunnelID == nil {
 		return 0
 	}
 	return *route.TunnelID
-}
-
-func notifyAffectedTunnels(ctx context.Context, prevID, nextID uint) {
-	tunnelIDs := []uint{prevID, nextID}
-	seen := make(map[uint]struct{}, len(tunnelIDs))
-	for _, tid := range tunnelIDs {
-		if tid == 0 {
-			continue
-		}
-		if _, exists := seen[tid]; exists {
-			continue
-		}
-		seen[tid] = struct{}{}
-		if err := repository.IncrementTunnelConfigRevision(ctx, tid); err != nil {
-			logger.WarnF(ctx, "[ProxyRoute] increment tunnel %d config revision failed: %v", tid, err)
-			continue
-		}
-		websocket.NotifyTunnelChanged(ctx, tid)
-	}
 }
 
 func encodeOriginTimeoutOverrides(timeouts *edgeconfig.OriginTimeouts) (string, error) {
@@ -306,7 +278,7 @@ func encodeOriginTimeoutOverrides(timeouts *edgeconfig.OriginTimeouts) (string, 
 	}
 }
 
-func buildProxyRoute(ctx context.Context, route *model.ProxyRoute, input Input) (*model.ProxyRoute, error) {
+func buildProxyRoute(ctx context.Context, route *cpsite.ProxyRoute, input Input) (*cpsite.ProxyRoute, error) {
 	originTimeoutsJSON, err := encodeOriginTimeoutOverrides(input.OriginTimeouts)
 	if err != nil {
 		return nil, err
@@ -370,7 +342,7 @@ func buildProxyRoute(ctx context.Context, route *model.ProxyRoute, input Input) 
 	}
 
 	if route == nil {
-		route = &model.ProxyRoute{}
+		route = &cpsite.ProxyRoute{}
 	}
 	if input.OriginTimeouts != nil {
 		route.OriginTimeoutsJSON = originTimeoutsJSON
@@ -398,7 +370,7 @@ func buildProxyRoute(ctx context.Context, route *model.ProxyRoute, input Input) 
 	return route, nil
 }
 
-func buildProxyRouteViews(routes []*model.ProxyRoute) ([]*View, error) {
+func buildProxyRouteViews(routes []*cpsite.ProxyRoute) ([]*View, error) {
 	views := make([]*View, 0, len(routes))
 	for _, route := range routes {
 		view, err := proxyRouteViewWithDomains(route, route.ZoneDomains)
@@ -410,21 +382,25 @@ func buildProxyRouteViews(routes []*model.ProxyRoute) ([]*View, error) {
 	return views, nil
 }
 
-func buildProxyRouteView(ctx context.Context, route *model.ProxyRoute) (*View, error) {
+func buildProxyRouteView(ctx context.Context, route *cpsite.ProxyRoute) (*View, error) {
 	if route == nil {
 		return nil, errors.New("proxy route is nil")
 	}
-	domains, err := repository.ListZoneDomainsByRouteID(ctx, route.ID)
+	domains, err := cpsite.ListZoneDomainsByRouteID(ctx, route.ID)
 	if err != nil {
 		return nil, err
 	}
 	return proxyRouteViewWithDomains(route, domains)
 }
 
-func proxyRouteViewWithDomains(route *model.ProxyRoute, domains []model.ZoneDomain) (*View, error) {
-	upstreams, err := decodeStoredUpstreams(route.Upstreams, route.OriginURL)
-	if err != nil {
-		return nil, err
+func proxyRouteViewWithDomains(route *cpsite.ProxyRoute, domains []cpsite.ZoneDomain) (*View, error) {
+	upstreams := []string{}
+	if route.UpstreamType != edgeconfig.UpstreamTypeCompute {
+		var err error
+		upstreams, err = decodeStoredUpstreams(route.Upstreams, route.OriginURL)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cacheRules, err := decodeStoredCacheRules(route.CacheRules)
 	if err != nil {
@@ -479,6 +455,8 @@ func proxyRouteViewWithDomains(route *model.ProxyRoute, domains []model.ZoneDoma
 		TunnelTargetProtocol: route.TunnelTargetProtocol,
 		TunnelOptionsJSON:    route.TunnelOptionsJSON,
 		PagesProjectID:       route.PagesProjectID,
+		ComputeProjectID:     route.ComputeProjectID,
+		ComputeRegionID:      route.ComputeRegionID,
 		CreatedAt:            route.CreatedAt,
 		UpdatedAt:            route.UpdatedAt,
 	}, nil

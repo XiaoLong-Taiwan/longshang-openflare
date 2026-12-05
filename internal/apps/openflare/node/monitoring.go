@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -10,16 +10,52 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
 	nodePageMetricWindow = 5 * time.Minute
 	nodePagePingTasks    = 3
 	nodePagePingSamples  = 12
+	nodeConnectionPoll   = 5 * time.Second
 )
+
+// StartConnectionMonitor checks for expired heartbeats until the API shuts down.
+func StartConnectionMonitor(ctx context.Context) lifecycle.ShutdownFunc {
+	loopCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(nodeConnectionPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				if err := cpnode.ExpireConnections(loopCtx, time.Now()); err != nil && loopCtx.Err() == nil {
+					logger.ErrorF(loopCtx, "check expired node connections: %v", err)
+				}
+			}
+		}
+	}()
+	return func(ctx context.Context) error {
+		cancel()
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
 
 // MonitoringView contains the compact system and probe summaries for a node row.
 type MonitoringView struct {
@@ -66,7 +102,7 @@ func attachNodeMonitoring(ctx context.Context, views []*View, now time.Time) err
 		byNode[view.NodeID] = view.Monitoring
 	}
 
-	names, systemErr := repository.ListOpenFlareNodeOperatingSystems(ctx, nodeIDs)
+	names, systemErr := cpnode.ListOperatingSystems(ctx, nodeIDs)
 	for nodeID, name := range names {
 		byNode[nodeID].System = name
 	}
@@ -79,12 +115,12 @@ func attachNodePageMetrics(ctx context.Context, byNode map[string]*MonitoringVie
 	if len(nodeIDs) == 0 {
 		return nil
 	}
-	rows, err := repository.ListOpenFlareLatestMetricSnapshotsByNodeIDs(ctx, nodeIDs, now.Add(-nodePageMetricWindow))
+	rows, err := observability.LatestNodeMetrics(ctx, nodeIDs, now.Add(-nodePageMetricWindow))
 	if err != nil {
 		return fmt.Errorf("resource snapshots: %w", err)
 	}
-	for _, row := range rows {
-		byNode[row.NodeID].Metric = &MonitoringMetric{
+	for nodeID, row := range rows {
+		byNode[nodeID].Metric = &MonitoringMetric{
 			CapturedAt: row.CapturedAt, CPUUsagePercent: row.CPUUsagePercent,
 			MemoryUsedBytes: row.MemoryUsedBytes, MemoryTotalBytes: row.MemoryTotalBytes,
 			StorageUsedBytes: row.StorageUsedBytes, StorageTotalBytes: row.StorageTotalBytes,
@@ -95,7 +131,7 @@ func attachNodePageMetrics(ctx context.Context, byNode map[string]*MonitoringVie
 }
 
 func attachNodePagePing(ctx context.Context, byNode map[string]*MonitoringView, now time.Time) error {
-	tasks, err := repository.ListOpenFlarePingTasks(ctx)
+	tasks, err := nodeops.ListOpenFlarePingTasks(ctx)
 	if err != nil {
 		return fmt.Errorf("ping tasks: %w", err)
 	}
@@ -103,7 +139,7 @@ func attachNodePagePing(ctx context.Context, byNode map[string]*MonitoringView, 
 	if len(windows) == 0 {
 		return nil
 	}
-	rows, err := repository.ListRecentOpenFlarePingRecordsByTask(ctx, windows, nodePagePingSamples)
+	rows, err := nodeops.ListRecentOpenFlarePingRecordsByTask(ctx, windows, nodePagePingSamples)
 	if err != nil {
 		return fmt.Errorf("ping samples: %w", err)
 	}
@@ -120,7 +156,7 @@ func attachNodePagePing(ctx context.Context, byNode map[string]*MonitoringView, 
 	return nil
 }
 
-func selectNodePagePingTasks(tasks []*model.OpenFlarePingTask, byNode map[string]*MonitoringView, now time.Time) map[uint]analyticsmodel.PingTaskWindow {
+func selectNodePagePingTasks(tasks []*nodeops.OpenFlarePingTask, byNode map[string]*MonitoringView, now time.Time) map[uint]analyticsmodel.PingTaskWindow {
 	windows := make(map[uint]analyticsmodel.PingTaskWindow)
 	for _, task := range tasks {
 		window := analyticsmodel.PingTaskWindow{

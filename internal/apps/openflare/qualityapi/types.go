@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package qualityapi defines the stable anti-corruption contract between SmartDNS
 // and underlying network quality estimation / measurement engines.
@@ -8,7 +8,7 @@ package qualityapi
 import (
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 )
 
 const (
@@ -45,6 +45,7 @@ const (
 type ClientProfile struct {
 	ClientIP      string
 	ASN           uint32
+	ASNName       string
 	CountryISO    string
 	RegionCode    string
 	ContinentCode string

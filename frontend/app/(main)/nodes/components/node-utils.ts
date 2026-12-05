@@ -1,5 +1,5 @@
 import { getFormattingLocale } from '@/i18n/format';
-import { runtimeText } from '@/i18n/runtime';
+import { computeInstancesPath } from '@/lib/navigation/openflare-nav';
 import type {
   ApplyResult,
   NodeItem,
@@ -95,9 +95,10 @@ export function getOpenrestyStatusLabel(
   return t('health.unknown');
 }
 
-export function getNodeTypeLabel(nodeType: NodeItem['node_type']) {
-  void nodeType;
-  return runtimeText('node_type_edge');
+export function getNodeDetailHref(node: Pick<NodeItem, 'id' | 'node_type'>) {
+  const base =
+    node.node_type === 'compute_node' ? computeInstancesPath : '/nodes';
+  return `${base}/detail?id=${node.id}`;
 }
 
 export function getServerUrl(value: string) {
@@ -127,20 +128,47 @@ function quoteShellArgument(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function buildEdgeInstallCommand(serverUrl: string, agentToken: string) {
+export const defaultOFCPeerListenPort = 19943;
+export const defaultTunnelIngressPort = 19944;
+
+export function buildEdgeInstallCommand(
+  serverUrl: string,
+  agentToken: string,
+  ofcPeerPort = defaultOFCPeerListenPort,
+) {
   return [
     'curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-edge.sh -o install-openflare-edge.sh && \\',
     'sudo bash install-openflare-edge.sh \\',
     `  --server-url ${quoteShellArgument(serverUrl)} \\`,
+    `  --ofc-peer-port ${ofcPeerPort} \\`,
     '  --token-type node \\',
     `  --token ${quoteShellArgument(agentToken)}`,
   ].join('\n');
+}
+
+export function buildComputeInstallCommand(
+  serverUrl: string,
+  agentToken: string,
+  canary: boolean,
+) {
+  const steps = [
+    'set -e',
+    'umask 077',
+    'workdir=$(mktemp -d)',
+    'trap \'rm -rf -- "$workdir"\' EXIT',
+    `printf '%s\\n' ${quoteShellArgument(agentToken)} > "$workdir/node.token"`,
+    'curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-compute.sh -o "$workdir/install.sh"',
+    `sudo bash "$workdir/install.sh" --install-or-update${canary ? ' canary' : ''} --server-url ${quoteShellArgument(serverUrl)} --token-file "$workdir/node.token"`,
+  ];
+  return `(${steps.join('; ')})`;
 }
 
 export function buildEdgeDockerInstallCommand(
   serverUrl: string,
   agentToken: string,
   deploymentVersion?: string,
+  ofcPeerPort = defaultOFCPeerListenPort,
+  tunnelIngressPort = defaultTunnelIngressPort,
 ) {
   const tag =
     deploymentVersion?.trim().toLowerCase() === 'development' ||
@@ -153,6 +181,10 @@ export function buildEdgeDockerInstallCommand(
     'docker rm -f openflare-edge 2>/dev/null || true',
     'docker run -d --name openflare-edge --restart unless-stopped \\',
     '  --cap-add=NET_RAW \\',
+    `  -p ${ofcPeerPort}:${ofcPeerPort}/udp \\`,
+    ...(tunnelIngressPort > 0
+      ? [`  -p ${tunnelIngressPort}:${tunnelIngressPort}/tcp \\`]
+      : []),
     '  -p 80:8080 -p 443:8443 \\',
     '  -v openflare-edge-data:/var/lib/openflare-edge \\',
     `  -e OPENFLARE_EDGE_SERVER_URL=${quoteShellArgument(serverUrl)} \\`,

@@ -26,11 +26,11 @@ env:
   DOCKERFILE: docker/Dockerfile
 
 jobs:
-  # Resolve version / registries once. No checkout: triggers alone determine the tag.
   prepare:
     name: Prepare metadata
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
+      should_build: ${{ steps.prep.outputs.should_build }}
       version: ${{ steps.prep.outputs.version }}
       build_date: ${{ steps.prep.outputs.build_date }}
       image: ${{ steps.prep.outputs.image }}
@@ -38,20 +38,56 @@ jobs:
       images: ${{ steps.prep.outputs.images }}
       push_dockerhub: ${{ steps.prep.outputs.push_dockerhub }}
       is_prerelease: ${{ steps.prep.outputs.is_prerelease }}
+      netintel_day: ${{ steps.prep.outputs.netintel_day }}
+      use_netintel_cache: ${{ steps.prep.outputs.use_netintel_cache }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/canary'
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
       - name: Resolve version and images
         id: prep
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          BEFORE: ${{ github.event.before }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           # 選用發布：命名空間會寫入 job output，請設定為儲存庫變數。
           DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
         run: |
           set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/canary" ]]; then
+            source_sha="$(git rev-parse HEAD)"
+            if [[ -n "${BEFORE:-}" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              if git diff --quiet "$BEFORE" "$source_sha" -- \
+                api/ \
+                cmd/ \
+                components/shared/edgeassets/ \
+                internal/ \
+                pkg/ \
+                frontend/ \
+                go.mod \
+                go.sum \
+                scripts/fetch-netintel-dbs.sh \
+                docker/Dockerfile \
+                docker/go-toolchain.sh \
+                LICENSE NOTICE \
+                .dockerignore \
+                .github/workflows/build-image-openflare.yml; then
+                echo "No Server/Frontend/NetIntel changes between $BEFORE and $source_sha; skipping openflare canary image build."
+                echo "should_build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+
           INPUT_VERSION="${INPUT_VERSION//[[:space:]]/}"
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          NETINTEL_DAY="$(date -u +'%Y-%m-%d')"
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$INPUT_VERSION" ]]; then
             VERSION="$INPUT_VERSION"
@@ -74,9 +110,12 @@ jobs:
             exit 1
           fi
 
-          IS_PRERELEASE="false"
-          if [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
-            IS_PRERELEASE="true"
+          IS_PRERELEASE=false
+          USE_NETINTEL_CACHE=false
+          if [[ "$VERSION" == canary ]]; then
+            USE_NETINTEL_CACHE=true
+          elif [[ "$VERSION" =~ (alpha|beta|rc) ]]; then
+            IS_PRERELEASE=true
           fi
 
           IMAGE="ghcr.io/${OWNER}/${IMAGE_NAME}"
@@ -99,12 +138,15 @@ jobs:
           fi
 
           {
+            echo "should_build=true"
             echo "version=${VERSION}"
             echo "build_date=${BUILD_DATE}"
             echo "image=${IMAGE}"
             echo "image_names=${IMAGE_NAMES}"
             echo "push_dockerhub=${PUSH_DOCKERHUB}"
             echo "is_prerelease=${IS_PRERELEASE}"
+            echo "netintel_day=${NETINTEL_DAY}"
+            echo "use_netintel_cache=${USE_NETINTEL_CACHE}"
             echo "images<<EOF"
             printf '%s\n' "${IMAGES}"
             echo "EOF"
@@ -112,33 +154,187 @@ jobs:
 
           echo "Resolved version=${VERSION} build_date=${BUILD_DATE} prerelease=${IS_PRERELEASE}"
 
+  build-frontend:
+    name: Build embedded frontend
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout frontend sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            frontend
+            components/shared/edgeassets
+          sparse-checkout-cone-mode: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.10.0"
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Restore Next.js build cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: frontend/.next/cache
+          key: openflare-next-cache-${{ hashFiles('frontend/pnpm-lock.yaml', 'frontend/next.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            openflare-next-cache-${{ hashFiles('frontend/pnpm-lock.yaml', 'frontend/next.config.ts') }}-
+            openflare-next-cache-
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static export
+        working-directory: frontend
+        env:
+          NODE_ENV: production
+          NEXT_STANDALONE_EXPORT: "true"
+          NEXT_PUBLIC_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          NEXT_PUBLIC_APP_BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+        run: pnpm build:embed
+
+      - name: Upload embedded frontend
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: embedded-frontend
+          path: frontend/out
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  fetch-netintel:
+    name: Fetch NetIntel databases
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fetch script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/fetch-netintel-dbs.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Restore NetIntel cache
+        id: netintel-cache
+        if: needs.prepare.outputs.use_netintel_cache == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: dist/netintel
+          key: netintel-${{ needs.prepare.outputs.netintel_day }}-${{ hashFiles('scripts/fetch-netintel-dbs.sh') }}
+
+      - name: Download NetIntel databases
+        if: needs.prepare.outputs.use_netintel_cache != 'true' || steps.netintel-cache.outputs.cache-hit != 'true'
+        env:
+          NETINTEL_OUT_DIR: dist/netintel
+          NETINTEL_GEOIP_SOURCE: fyralabs
+        run: bash scripts/fetch-netintel-dbs.sh
+
+      - name: Upload NetIntel databases
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: netintel-dbs
+          path: dist/netintel
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   build:
     name: Build (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, build-frontend, fetch-netintel]
+    if: needs.prepare.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             platform: linux/amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - arch: arm64
             platform: linux/arm64
-            # No ubuntu-latest-arm alias from GitHub; 24.04-arm is the current stable arm64 image.
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout server sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: |
+            api
+            cmd
+            components/shared/edgeassets
+            internal
+            pkg
+            go.mod
+            go.sum
+            LICENSE
+            NOTICE
+            docker/Dockerfile
+          sparse-checkout-cone-mode: false
+
+      - name: Download embedded frontend
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: embedded-frontend
+          path: internal/router/root/dist
+
+      - name: Download NetIntel databases
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: netintel-dbs
+          path: .ci-build/stage/netintel
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore Go build cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: openflare-go-build-${{ matrix.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            openflare-go-build-${{ matrix.arch }}-
+
+      - name: Compile server binary
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          GOMODCACHE: ${{ runner.temp }}/go-mod
+          GOCACHE: ${{ runner.temp }}/go-build
+        run: |
+          set -euo pipefail
+          mkdir -p ".ci-build/stage/out/${TARGET_ARCH}"
+          cp LICENSE NOTICE .ci-build/stage/
+          ldflags="-s -w -X github.com/Rain-kl/OpenFlare/internal/platform/buildinfo.Version=${VERSION} -X github.com/Rain-kl/OpenFlare/internal/platform/buildinfo.BuildTime=${BUILD_DATE}"
+          CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_ARCH}" go build \
+            -tags embed_frontend -trimpath -ldflags="$ldflags" \
+            -o ".ci-build/stage/out/${TARGET_ARCH}/openflare-server" ./cmd/server/main.go
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log into GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
@@ -146,36 +342,36 @@ jobs:
 
       - name: Log into Docker Hub
         if: needs.prepare.outputs.push_dockerhub == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: .
+          context: .ci-build/stage
           file: ${{ env.DOCKERFILE }}
+          target: prebuilt
           platforms: ${{ matrix.platform }}
           outputs: type=image,"name=${{ needs.prepare.outputs.image_names }}",push-by-digest=true,name-canonical=true,push=true
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
-            BUILD_DATE=${{ needs.prepare.outputs.build_date }}
             SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,ignore-error=true,timeout=20m,scope=docker-${{ env.IMAGE_NAME }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Export digest
         shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p "/tmp/${{ env.IMAGE_NAME }}-digests"
           touch "/tmp/${{ env.IMAGE_NAME }}-digests/${DIGEST#sha256:}"
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ env.IMAGE_NAME }}-digests-${{ matrix.arch }}
           path: /tmp/${{ env.IMAGE_NAME }}-digests/*
@@ -184,7 +380,7 @@ jobs:
 
       - name: Generate artifact attestation
         if: ${{ !github.event.repository.private || vars.ENABLE_ARTIFACT_ATTESTATIONS == 'true' }}
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-name: ${{ needs.prepare.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -192,13 +388,13 @@ jobs:
 
   merge:
     name: Merge multi-arch manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [prepare, build]
+    if: needs.prepare.outputs.should_build == 'true'
     steps:
-      # No repo checkout: tags come from prepare + metadata-action.
       - name: Docker meta
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ needs.prepare.outputs.images }}
           flavor: |
@@ -208,17 +404,17 @@ jobs:
             type=raw,value=beta,enable=${{ needs.prepare.outputs.is_prerelease == 'true' }}
 
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: /tmp/${{ env.IMAGE_NAME }}-digests
           pattern: ${{ env.IMAGE_NAME }}-digests-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log into GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
@@ -226,7 +422,7 @@ jobs:
 
       - name: Log into Docker Hub
         if: needs.prepare.outputs.push_dockerhub == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -235,25 +431,26 @@ jobs:
         working-directory: /tmp/${{ env.IMAGE_NAME }}-digests
         shell: bash
         env:
-          IMAGE: ${{ needs.prepare.outputs.image }}
+          IMAGES: ${{ needs.prepare.outputs.images }}
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          references=()
-          for digest in *; do
-            references+=("${IMAGE}@sha256:${digest}")
-          done
-
-          if [ ${#references[@]} -eq 0 ]; then
+          digests=(*)
+          if [ ${#digests[@]} -eq 0 ]; then
             echo "No digests found in /tmp/${{ env.IMAGE_NAME }}-digests" >&2
             exit 1
           fi
 
-          # shellcheck disable=SC2046
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            "${references[@]}"
+          while IFS= read -r target_image; do
+            [[ -z "$target_image" ]] && continue
+            references=()
+            for digest in "${digests[@]}"; do
+              references+=("${target_image}@sha256:${digest}")
+            done
+            mapfile -t tag_flags < <(jq -r --arg img "$target_image" '.tags[] | select(startswith($img + ":")) | ("-t", .)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+            docker buildx imagetools create "${tag_flags[@]}" "${references[@]}"
+          done <<< "$IMAGES"
 
       - name: Inspect image
         run: docker buildx imagetools inspect "${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.version }}"

@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cli
 
@@ -9,12 +9,12 @@ import (
 	"log"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/migrator"
-	"github.com/Rain-kl/Wavelet/internal/platform/bootstrap"
-	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	"github.com/Rain-kl/Wavelet/pkg/trace"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
+	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
+	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/pkg/trace"
 	"github.com/spf13/cobra"
 )
 
@@ -76,8 +76,20 @@ func runSingleService(mode string, register func(), opts bootstrap.Options, star
 		clickHouseDB: migrations.clickHouseDB,
 	})
 	if err := start(); err != nil {
+		shutdownBootstrap()
 		log.Fatalf("[%s] Failed to start: %v", mode, err)
 	}
+	shutdownBootstrap()
+}
+
+func shutdownBootstrap() {
+	timeout := time.Duration(config.Config.App.GracefulShutdownTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	bootstrap.Stop(ctx)
 }
 
 func shutdownTraceProvider() {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tls
 
@@ -8,15 +8,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +39,7 @@ func setupTLSRouter() *gin.Engine {
 	router.POST("/d/tls-certificates/:id/renew", RenewCertificateHandler)
 	router.POST("/d/tls-certificates/:id/rotate-revoke", RotateCompromisedCertificateHandler)
 	router.GET("/d/dns-accounts", GetDNSAccounts)
+	router.GET("/d/dns-accounts/:id/domains", ListDNSAccountDomainsHandler)
 	router.POST("/d/dns-accounts", CreateDNSAccountHandler)
 	router.POST("/d/dns-accounts/:id/update", UpdateDNSAccountHandler)
 	router.POST("/d/dns-accounts/:id/delete", DeleteDNSAccountHandler)
@@ -68,7 +71,7 @@ func TestTLSCertificateHandlersErrorClassificationAndAsyncConvert(t *testing.T) 
 	cleanup := setupTLSTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	require.NoError(t, db.DB(ctx).AutoMigrate(&model.DNSAccountScope{}, &model.CFPointingMember{}))
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.CFPointingMember{}))
 	router := setupTLSRouter()
 
 	certPEM, keyPEM := generateTestCertificatePair(t, []string{"edge.example.com"})
@@ -113,7 +116,7 @@ func TestTLSCertificateHandlersErrorClassificationAndAsyncConvert(t *testing.T) 
 
 	// Async ConvertCertificateToACME transitions provider and ready status via afterSuccess hook.
 	convertedDone := make(chan struct{})
-	restoreObtain := SetObtainCertificateFuncForTest(func(_ context.Context, _ *model.TLSCertificate) error {
+	restoreObtain := SetObtainCertificateFuncForTest(func(_ context.Context, _ *cpcert.TLSCertificate) error {
 		close(convertedDone)
 		return nil
 	})
@@ -129,7 +132,7 @@ func TestTLSCertificateHandlersErrorClassificationAndAsyncConvert(t *testing.T) 
 		t.Fatal("async convert-acme did not invoke obtainTLSCertificate")
 	}
 	require.Eventually(t, func() bool {
-		latest, getErr := repository.GetTLSCertificateByID(ctx, stored.ID)
+		latest, getErr := cpcert.GetCertificateByID(ctx, stored.ID)
 		return getErr == nil && latest.Provider == tlsProviderACME && latest.ApplyStatus == tlsApplyStatusReady
 	}, 2*time.Second, 20*time.Millisecond)
 
@@ -147,34 +150,51 @@ func TestDNSAccountHandlersAndACMEPersistHelpers(t *testing.T) {
 	cleanup := setupTLSTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	require.NoError(t, db.DB(ctx).AutoMigrate(&model.DNSAccountScope{}, &model.CFPointingMember{}))
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.CFPointingMember{}))
 	router := setupTLSRouter()
 
-	dnsAccount := &model.DNSAccount{Name: "Cloudflare Main", Type: "cloudflare", Authorization: "sealed"}
-	require.NoError(t, repository.CreateDNSAccountRecord(ctx, dnsAccount))
+	dnsAccount := &fixtures.DNSAccount{
+		Name: "Cloudflare Main", Type: "cloudflare", Authorization: "sealed",
+		VerificationStatus: fixtures.DNSAccountStatusReady,
+		Scopes:             []fixtures.DNSAccountScope{{ID: "zone", Name: "saved.example.com"}},
+	}
+	require.NoError(t, db.DB(ctx).Create(dnsAccount).Error)
+
+	rec, _ := doTLSJSON(t, router, http.MethodGet, "/d/dns-accounts/invalid/domains", nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	rec, _ = doTLSJSON(t, router, http.MethodGet, "/d/dns-accounts/99999/domains", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	rec, msg := doTLSJSON(t, router, http.MethodGet, fmt.Sprintf("/d/dns-accounts/%d/domains", dnsAccount.ID), nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, errDNSAccountOperation, msg)
+	var unchanged fixtures.DNSAccount
+	err := db.DB(ctx).First(&unchanged, dnsAccount.ID).Error
+	require.NoError(t, err)
+	assert.Equal(t, dnsAccount.VerificationStatus, unchanged.VerificationStatus)
+	assert.Equal(t, dnsAccount.Scopes, unchanged.Scopes)
 
 	// Provider change returns 400.
-	rec, msg := doTLSJSON(t, router, http.MethodPost, fmt.Sprintf("/d/dns-accounts/%d/update", dnsAccount.ID), DNSAccountInput{
+	rec, msg = doTLSJSON(t, router, http.MethodPost, fmt.Sprintf("/d/dns-accounts/%d/update", dnsAccount.ID), dnsaccount.Input{
 		Name: "Renamed", Type: "alidns", Authorization: `{"token":"x"}`,
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Equal(t, errDNSAccountTypeChange, msg)
+	assert.Equal(t, "DNS account provider cannot be changed", msg)
 
 	// Deleting DNS account referenced by a pointing record returns 409 Conflict.
-	member := &model.CFPointingMember{GroupID: 1, ZoneDomainID: 1, DNSAccountID: &dnsAccount.ID}
+	member := &fixtures.CFPointingMember{GroupID: 1, ZoneDomainID: 1, DNSAccountID: &dnsAccount.ID}
 	require.NoError(t, db.DB(ctx).Create(member).Error)
 	rec, msg = doTLSJSON(t, router, http.MethodPost, fmt.Sprintf("/d/dns-accounts/%d/delete", dnsAccount.ID), nil)
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, errDNSAccountUsedByDNS, msg)
 
 	// persistAcmeAccountUpdates creates/saves key and links cert even if obtain later fails.
-	cert := &model.TLSCertificate{
+	cert := &cpcert.TLSCertificate{
 		Name: "acme-persist", Provider: tlsProviderACME, PrimaryDomain: "acme.example.com",
 		CertPEM: " ", KeyPEM: " ", DNSAccountID: 99999,
 	}
-	require.NoError(t, repository.CreateTLSCertificateRecord(ctx, cert))
+	require.NoError(t, cpcert.CreateCertificate(ctx, cert))
 	_, privPEM := generateTestCertificatePair(t, []string{"acme.example.com"})
-	newAcc := &model.AcmeAccount{Email: "ops@example.com"}
+	newAcc := &cpcert.AcmeAccount{Email: "ops@example.com"}
 	require.NoError(t, persistAcmeAccountUpdates(ctx, cert, newAcc, "https://acme.example/acct/1", privPEM, ""))
 	assert.NotZero(t, newAcc.ID)
 	assert.Equal(t, newAcc.ID, cert.AcmeAccountID)

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 )
 
 const userAccessLogFilterClauseCapacity = 4
@@ -42,6 +42,10 @@ func (s *clickhouseUserAccessLogStore) BatchInsert(ctx context.Context, logs []a
 // DeleteAll 清空全部用户访问日志（TRUNCATE 语义，迁移「覆盖目标库已有日志」幂等前提用）。
 func (s *clickhouseUserAccessLogStore) DeleteAll(ctx context.Context) (int64, error) {
 	return s.chTruncateTable(ctx, analyticsmodel.UserAccessLog{}.TableName())
+}
+
+func (s *clickhouseUserAccessLogStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return s.chDeleteMatching(ctx, analyticsmodel.UserAccessLog{}.TableName(), "created_at < ?", cutoff.UTC())
 }
 
 func (s *clickhouseUserAccessLogStore) Count(ctx context.Context, filter analyticsmodel.AccessLogFilter) (uint64, error) {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"gorm.io/gorm"
 )
 
@@ -190,7 +190,7 @@ func TestUploadMetaInvalidationPubSubClearsPeerRAM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal invalidation payload: %v", err)
 	}
-	if err := db.Redis.Publish(ctx, uploadMetaInvalidationChan, string(payload)).Err(); err != nil {
+	if err := db.Redis.Publish(ctx, db.PrefixedKey(uploadMetaInvalidationChan), string(payload)).Err(); err != nil {
 		t.Fatalf("publish invalidation: %v", err)
 	}
 

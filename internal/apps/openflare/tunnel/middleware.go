@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tunnel
 
@@ -8,10 +8,10 @@ import (
 	"net"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cptunnel "github.com/Rain-kl/OpenFlare/internal/controlplane/tunnel"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,9 +31,7 @@ func abortTunnelAuthFailure(c *gin.Context, err error, tokenMsg, headerValue str
 }
 
 const (
-	ctxRelayKey               = "tunnel_relay"
 	ctxTunnelKey              = "tunnel_entity"
-	ctxRelayDiscoveryKey      = "relay_discovery"
 	quarantinedHeader         = "X-OpenFlare-Quarantined"
 	quarantinedHeaderTrue     = "true"
 	connectorRevokedHeader    = "X-OpenFlare-Connector-Revoked"
@@ -42,16 +40,6 @@ const (
 	authErrorInvalidToken     = "invalid_token"
 	authErrorRevokedConnector = "connector_revoked"
 )
-
-func extractRelayHeaderToken(c *gin.Context) string {
-	if token := strings.TrimSpace(c.GetHeader(protocol.HeaderRelayToken)); token != "" {
-		return token
-	}
-	if token := strings.TrimSpace(c.GetHeader(protocol.HeaderRelayBootstrapToken)); token != "" {
-		return token
-	}
-	return extractBearerToken(c)
-}
 
 func extractTunnelHeaderToken(c *gin.Context) string {
 	if token := strings.TrimSpace(c.GetHeader(protocol.HeaderTunnelToken)); token != "" {
@@ -66,53 +54,6 @@ func extractBearerToken(c *gin.Context) string {
 		return strings.TrimSpace(auth[7:])
 	}
 	return ""
-}
-
-// RelayRegisterAuth validates either an existing relay access token or the global relay discovery token.
-func RelayRegisterAuth() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		rawToken := extractRelayHeaderToken(c)
-		relay, authErr := AuthenticateRelayToken(c.Request.Context(), rawToken)
-		if authErr == nil {
-			if relay.IsQuarantined() {
-				c.Header(quarantinedHeader, quarantinedHeaderTrue)
-				response.AbortForbidden(c, errRelayQuarantined)
-				return
-			}
-			c.Set(ctxRelayKey, relay)
-			c.Next()
-			return
-		}
-		if !isTunnelValidationError(authErr) {
-			abortTunnelAuthFailure(c, authErr, errRelayTokenInvalid, authErrorInvalidToken)
-			return
-		}
-		if _, err := ValidateRelayDiscoveryToken(c.Request.Context(), rawToken); err != nil {
-			abortTunnelAuthFailure(c, err, errRelayDiscoveryTokenInvalid, authErrorInvalidToken)
-			return
-		}
-		c.Set(ctxRelayDiscoveryKey, true)
-		c.Next()
-	}
-}
-
-// RelayAuth authenticates an openflare-relay request using X-Relay-Token and blocks quarantined relays.
-func RelayAuth() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		rawToken := extractRelayHeaderToken(c)
-		relay, err := AuthenticateRelayToken(c.Request.Context(), rawToken)
-		if err != nil {
-			abortTunnelAuthFailure(c, err, errRelayTokenInvalid, authErrorInvalidToken)
-			return
-		}
-		if relay.IsQuarantined() {
-			c.Header(quarantinedHeader, quarantinedHeaderTrue)
-			response.AbortForbidden(c, errRelayQuarantined)
-			return
-		}
-		c.Set(ctxRelayKey, relay)
-		c.Next()
-	}
 }
 
 // TunnelAuth authenticates an openflared connector request and rejects quarantined tunnels or revoked connectors.
@@ -150,25 +91,15 @@ func TunnelAuth() gin.HandlerFunc {
 	}
 }
 
-// RelayFromContext returns the authenticated relay from Gin context.
-func RelayFromContext(c *gin.Context) (*model.TunnelRelay, bool) {
-	value, ok := c.Get(ctxRelayKey)
-	if !ok {
-		return nil, false
-	}
-	relay, ok := value.(*model.TunnelRelay)
-	return relay, ok
-}
-
 // TunnelFromContext returns the authenticated tunnel from Gin context.
 //
 //nolint:revive // keeps explicit Tunnel prefix to distinguish from Relay and RelayPool types/handlers and preserve Swagger schema
-func TunnelFromContext(c *gin.Context) (*model.Tunnel, bool) {
+func TunnelFromContext(c *gin.Context) (*cptunnel.Tunnel, bool) {
 	value, ok := c.Get(ctxTunnelKey)
 	if !ok {
 		return nil, false
 	}
-	tun, ok := value.(*model.Tunnel)
+	tun, ok := value.(*cptunnel.Tunnel)
 	return tun, ok
 }
 

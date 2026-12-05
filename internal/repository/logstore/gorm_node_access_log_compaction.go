@@ -9,8 +9,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -25,18 +24,23 @@ const (
 	dailySummaryRequestLength     = "request_length"
 )
 
-// compactNodeAccessLogs moves retained ordinary requests older than seven days. Each
-// batch is committed independently, so a subsequent run can resume without a cursor.
-func (s *gormLogStore) compactNodeAccessLogs(ctx context.Context, now, expiry time.Time) (int64, error) {
+// Compact one transaction per batch and recheck the active database under the write fence.
+func compactActiveNodeAccessLogs(ctx context.Context, now, expiry time.Time) (int64, error) {
 	before := now.Add(-nodeAccessDetailRetention)
 	if !expiry.Before(before) {
 		return 0, nil
 	}
-
 	var compacted int64
 	for {
-		n, err := s.compactNodeAccessLogBatch(ctx, expiry, before, nodeAccessCompactionBatchSize)
-		if err != nil {
+		var n int64
+		if err := WriteActive(ctx, func(ctx context.Context, s *Store) error {
+			if relational, ok := s.AccessLogs.(*gormLogStore); ok {
+				var err error
+				n, err = relational.compactNodeAccessLogBatch(ctx, expiry, before, nodeAccessCompactionBatchSize)
+				return err
+			}
+			return nil
+		}); err != nil {
 			return compacted, err
 		}
 		compacted += n
@@ -46,41 +50,23 @@ func (s *gormLogStore) compactNodeAccessLogs(ctx context.Context, now, expiry ti
 	}
 }
 
+// compactNodeAccessLogBatch runs in the relational transaction owned by WriteActive.
 func (s *gormLogStore) compactNodeAccessLogBatch(ctx context.Context, since, before time.Time, limit int) (int64, error) {
-	if err := s.ensureWritable(ctx); err != nil {
+	tx := s.db.WithContext(ctx)
+	deleteSQL, args := nodeAccessCompactionDelete(tx, since.UTC(), before.UTC(), limit)
+	// RETURNING supplies exactly the deleted rows; an upsert failure rolls the deletion back.
+	var removed []compactionRow
+	if err := tx.Raw(deleteSQL, args...).Scan(&removed).Error; err != nil {
+		return 0, fmt.Errorf("take node access detail batch: %w", err)
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	groups, err := summarizeNodeAccessLogBatch(removed)
+	if err != nil {
 		return 0, err
 	}
-	var removed []compactionRow
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if isPostgresDialect(tx) {
-			// Serialize batches with the switch task's UPDATE of this seeded marker.
-			// SQLite obtains its write lock with DELETE, the first statement in its transaction.
-			var marker model.SystemConfig
-			err := tx.Select("value").Clauses(clause.Locking{Strength: "UPDATE"}).Where("key = ?", logMigrationKey).Take(&marker).Error
-			if err != nil {
-				return fmt.Errorf("lock log database migration marker: %w", err)
-			}
-			if marker.Value == "migrating" {
-				return ErrMigrating
-			}
-		}
-
-		deleteSQL, args := nodeAccessCompactionDelete(tx, since.UTC(), before.UTC(), limit)
-		// RETURNING supplies exactly the deleted rows, including the timestamp in the
-		// PostgreSQL composite key. A failed upsert rolls the deletion back as well.
-		if err := tx.Raw(deleteSQL, args...).Scan(&removed).Error; err != nil {
-			return fmt.Errorf("take node access detail batch: %w", err)
-		}
-		if len(removed) == 0 {
-			return nil
-		}
-		groups, err := summarizeNodeAccessLogBatch(removed)
-		if err != nil {
-			return err
-		}
-		return upsertNodeAccessLogDailySummaries(tx, groups)
-	})
-	if err != nil {
+	if err := upsertNodeAccessLogDailySummaries(tx, groups); err != nil {
 		return 0, err
 	}
 	return int64(len(removed)), nil
@@ -88,13 +74,10 @@ func (s *gormLogStore) compactNodeAccessLogBatch(ctx context.Context, since, bef
 
 func nodeAccessCompactionDelete(tx *gorm.DB, since, before time.Time, limit int) (string, []any) {
 	table := analyticsmodel.NodeAccessLog{}.TableName()
-	configs := model.SystemConfig{}.TableName()
 	lower, args := rawAccessLogTimeBound(tx, ">=", since)
 	upper, upperArgs := rawAccessLogTimeBound(tx, "<", before)
-	filter := lower + " AND " + upper + ` AND waf_action = '' AND waf_audit = ''
-		AND NOT EXISTS (SELECT 1 FROM ` + configs + `
-			WHERE (key = ? AND value = 'migrating') OR (key = ? AND value = 'clickhouse'))`
-	args = append(append(args, upperArgs...), logMigrationKey, logDatabaseKey, limit)
+	filter := lower + " AND " + upper + " AND waf_action = '' AND waf_audit = ''"
+	args = append(append(args, upperArgs...), limit)
 	order := " ORDER BY logged_at, id LIMIT ?"
 	if isPostgresDialect(tx) {
 		// The outer time bounds also enable pruning on the partitioned DELETE target.

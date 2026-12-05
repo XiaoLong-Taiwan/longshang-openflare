@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package observability
 
@@ -9,9 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 const observabilityTrendBuckets = 24
@@ -153,7 +154,7 @@ func buildTrafficWindowSummaryFromAccessLogs(
 	nodeID string,
 	since, until time.Time,
 ) *TrafficWindowSummary {
-	row, err := repository.TrafficSummaryOpenFlareAccessLogs(ctx, model.OpenFlareAccessLogQuery{
+	row, err := cpobs.TrafficSummaryAccessLogs(ctx, model.OpenFlareAccessLogQuery{
 		NodeID: nodeID,
 		Since:  since,
 		Until:  until,
@@ -243,7 +244,7 @@ func BuildTrafficDistributionsFromAccessLogs(
 	topDomains := make(distributionAccumulator)
 
 	query := model.OpenFlareAccessLogQuery{NodeID: nodeID, Since: since, Until: until}
-	if statusRows, err := repository.ValueCountsOpenFlareAccessLogs(ctx, query, "status_code", limit); err == nil {
+	if statusRows, err := cpobs.ValueCountsAccessLogs(ctx, query, "status_code", limit); err == nil {
 		for _, row := range statusRows {
 			if strings.TrimSpace(row.Value) == "" || row.Count <= 0 {
 				continue
@@ -251,7 +252,7 @@ func BuildTrafficDistributionsFromAccessLogs(
 			statusCodes[row.Value] = row.Count
 		}
 	}
-	if hostRows, err := repository.ValueCountsOpenFlareAccessLogs(ctx, query, "host", limit); err == nil {
+	if hostRows, err := cpobs.ValueCountsAccessLogs(ctx, query, "host", limit); err == nil {
 		for _, row := range hostRows {
 			if strings.TrimSpace(row.Value) == "" || row.Count <= 0 {
 				continue
@@ -321,13 +322,11 @@ func BuildNodeTrends(
 ) NodeTrends {
 	trendSince := now.Add(-24 * time.Hour)
 
-	trafficTrend := BuildTrafficTrendPointsFromAccessLogs(ctx, now, nodeID, trendSince)
+	trafficTrend, networkTrend := buildAccessLogTrends(ctx, now, nodeID, trendSince)
 	capacityTrend := BuildCapacityTrendPoints(now, snapshots)
-	networkTrend := emptyNetworkTrendPoints(now)
-	applyAccessLogBytesToNetworkTrend(ctx, now, nodeID, trendSince, networkTrend)
 	diskIOTrend := BuildDiskIOTrendPoints(now, snapshots)
 
-	metricHourly, metricErr := repository.ListOpenFlareMetricHourlySince(ctx, nodeID, trendSince)
+	metricHourly, metricErr := cpobs.ListMetricHourlySince(ctx, nodeID, trendSince)
 	if metricErr == nil && len(metricHourly) > 0 {
 		capacityTrend = BuildCapacityTrendPointsFromHourly(now, metricHourly)
 		diskIOTrend = BuildDiskIOTrendPointsFromHourly(now, metricHourly)
@@ -341,18 +340,13 @@ func BuildNodeTrends(
 	}
 }
 
-// BuildTrafficTrendPointsFromAccessLogs builds 24h request/error/status buckets from access logs.
-// Uses raw bucket aggregates: the hourly rollup (of_access_log_hourly) has no per-status counts,
-// and the 24h window on the dashboard is cached, so the raw scan is acceptable.
-// UniqueVisitorCount from buckets is exact (uniqExact on raw); TrafficSummary is used elsewhere for UV.
-func BuildTrafficTrendPointsFromAccessLogs(ctx context.Context, now time.Time, nodeID string, since time.Time) []TrafficTrendPoint {
+// buildAccessLogTrends shares one raw bucket query across request counts and
+// fallback network totals. Prefer the hourly rollup for network bytes.
+func buildAccessLogTrends(ctx context.Context, now time.Time, nodeID string, since time.Time) ([]TrafficTrendPoint, []NetworkTrendPoint) {
 	start := trendWindowStart(now)
-	points := make([]TrafficTrendPoint, observabilityTrendBuckets)
-	for index := range points {
-		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
-	}
-
-	buckets, err := repository.ListOpenFlareAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
+	traffic := make([]TrafficTrendPoint, observabilityTrendBuckets)
+	network := make([]NetworkTrendPoint, observabilityTrendBuckets)
+	buckets, err := cpobs.ListAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
 		NodeID:      nodeID,
 		Since:       since,
 		Until:       now,
@@ -360,72 +354,42 @@ func BuildTrafficTrendPointsFromAccessLogs(ctx context.Context, now time.Time, n
 		SortBy:      defaultAccessLogSortBy,
 		SortOrder:   sortOrderAsc,
 	})
-	if err != nil || len(buckets) == 0 {
-		return points
+	if err != nil && ctx.Err() == nil {
+		logger.ErrorF(ctx, "[Observability] load request trend buckets: %v", err)
 	}
 	byEpoch := make(map[int64]*model.OpenFlareAccessLogBucketRow, len(buckets))
 	for _, row := range buckets {
-		if row == nil {
-			continue
-		}
-		byEpoch[row.BucketEpoch] = row
-	}
-	for index := range points {
-		epoch := points[index].BucketStartedAt.Unix()
-		if row, ok := byEpoch[epoch]; ok {
-			points[index].RequestCount = row.RequestCount
-			points[index].ErrorCount = row.ServerErrorCount
-			points[index].UniqueVisitorCount = row.UniqueIPCount
-			points[index].Status2xxCount = row.Status2xxCount
-			points[index].Status4xxCount = row.Status4xxCount
-			points[index].Status5xxCount = row.Status5xxCount
+		if row != nil {
+			byEpoch[row.BucketEpoch] = row
 		}
 	}
-	return points
-}
-
-func applyAccessLogBytesToNetworkTrend(ctx context.Context, now time.Time, nodeID string, since time.Time, points []NetworkTrendPoint) {
-	if len(points) == 0 {
-		return
+	hourly, err := analyticsListAccessLogHourlyBytes(ctx, nodeID, since)
+	if err != nil && ctx.Err() == nil {
+		logger.ErrorF(ctx, "[Observability] load hourly network totals: %v", err)
 	}
-	// Prefer of_access_log_hourly (summed across hosts).
-	if hourly, err := analyticsListAccessLogHourlyBytes(ctx, nodeID, since); err == nil && len(hourly) > 0 {
-		for hourUnix, totals := range hourly {
-			for index := range points {
-				if points[index].BucketStartedAt.Unix() == hourUnix {
-					points[index].BytesProvided = totals.provided
-					points[index].BytesReceived = totals.received
-				}
+	for index := range traffic {
+		at := start.Add(time.Duration(index) * time.Hour)
+		epoch := at.Unix()
+		traffic[index].BucketStartedAt = at
+		network[index].BucketStartedAt = at
+		if row := byEpoch[epoch]; row != nil {
+			traffic[index].RequestCount = row.RequestCount
+			traffic[index].ErrorCount = row.ServerErrorCount
+			traffic[index].UniqueVisitorCount = row.UniqueIPCount
+			traffic[index].Status2xxCount = row.Status2xxCount
+			traffic[index].Status4xxCount = row.Status4xxCount
+			traffic[index].Status5xxCount = row.Status5xxCount
+			if len(hourly) == 0 {
+				network[index].BytesProvided = row.BytesSent
+				network[index].BytesReceived = row.RequestLength
 			}
 		}
-		return
-	}
-
-	buckets, err := repository.ListOpenFlareAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
-		NodeID:      nodeID,
-		Since:       since,
-		Until:       now,
-		FoldMinutes: 60,
-		SortBy:      defaultAccessLogSortBy,
-		SortOrder:   sortOrderAsc,
-	})
-	if err != nil || len(buckets) == 0 {
-		return
-	}
-	byEpoch := make(map[int64]*model.OpenFlareAccessLogBucketRow, len(buckets))
-	for _, row := range buckets {
-		if row == nil {
-			continue
-		}
-		byEpoch[row.BucketEpoch] = row
-	}
-	for index := range points {
-		epoch := points[index].BucketStartedAt.Unix()
-		if row, ok := byEpoch[epoch]; ok {
-			points[index].BytesProvided = row.BytesSent
-			points[index].BytesReceived = row.RequestLength
+		if totals, ok := hourly[epoch]; ok {
+			network[index].BytesProvided = totals.provided
+			network[index].BytesReceived = totals.received
 		}
 	}
+	return traffic, network
 }
 
 type accessLogHourBytes struct {
@@ -434,7 +398,7 @@ type accessLogHourBytes struct {
 }
 
 func analyticsListAccessLogHourlyBytes(ctx context.Context, nodeID string, since time.Time) (map[int64]accessLogHourBytes, error) {
-	rows, err := repository.ListOpenFlareAccessLogHourlySince(ctx, nodeID, since)
+	rows, err := cpobs.ListAccessLogHourlySince(ctx, nodeID, since)
 	if err != nil {
 		return nil, err
 	}
@@ -530,15 +494,6 @@ func BuildCapacityTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlare
 		points[index].AverageCPUUsagePercent = row.AverageCPUUsagePercent
 		points[index].AverageMemoryUsagePercent = row.AverageMemoryUsagePercent
 		points[index].ReportedNodes = row.ReportedNodes
-	}
-	return points
-}
-
-func emptyNetworkTrendPoints(now time.Time) []NetworkTrendPoint {
-	start := trendWindowStart(now)
-	points := make([]NetworkTrendPoint, observabilityTrendBuckets)
-	for index := range points {
-		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
 	}
 	return points
 }

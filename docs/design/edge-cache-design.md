@@ -1,6 +1,6 @@
 # 边缘缓存策略设计
 
-OpenFlare Edge（`edge/src/proxy/cache.rs`）通过 `pingap-cache` 接入 TinyUFO 内存缓存及可选磁盘持久化存储，结合节点性能策略开关与站点规则（Proxy Route）策略实现可控的 HTTP 响应缓存。访问日志中的 `cache_status` 字段定义见 [OpenFlare Edge 上报协议与观测数据模型](./observability-data-model.md#25-access_logsl1-业务明细与被动链路观测)。
+OpenFlare Edge（`components/edge/src/proxy/cache.rs`）通过 `pingap-cache` 接入 TinyUFO 内存缓存及可选磁盘持久化存储，结合节点性能策略开关与站点规则（Proxy Route）策略实现可控的 HTTP 响应缓存。访问日志中的 `cache_status` 字段定义见 [OpenFlare Edge 上报协议与观测数据模型](./observability-data-model.md#25-access_logsl1-业务明细与被动链路观测)。
 
 ---
 
@@ -10,11 +10,11 @@ OpenFlare Edge（`edge/src/proxy/cache.rs`）通过 `pingap-cache` 接入 TinyUF
 
 1. **节点性能策略（`cache_enabled`）**：控制 `EdgeCache` 存储是否启用于当前节点；关闭时整台节点跳过缓存查写。
 2. **站点路由开关（`route.cache_enabled`）**：控制该反向代理路由是否参与缓存；关闭时直接回源。
-3. **功能互斥边界**：启用站点认证（`site_auth_ttl_hours != 0`）或 HTTP Basic Auth 的站点跳过响应缓存；Pages 静态资源直接由 `edge/src/pages/` 凭 `ETag`/`Range` 本地服务，不经过代理缓存层。
+3. **功能互斥边界**：启用站点认证（`site_auth_ttl_hours != 0`）或 HTTP Basic Auth 的站点跳过响应缓存；Pages 静态资源直接由 `components/edge/src/pages/` 凭 `ETag`/`Range` 本地服务，不经过代理缓存层。
 
 ---
 
-## 2. 两阶段缓存判定（`edge/src/proxy/cache.rs`）
+## 2. 两阶段缓存判定（`components/edge/src/proxy/cache.rs`）
 
 ### 2.1 请求侧准入（Stage A）
 
@@ -32,7 +32,7 @@ OpenFlare Edge（`edge/src/proxy/cache.rs`）通过 `pingap-cache` 接入 TinyUF
 | **`path_prefix`** | 自定义路径前缀列表（`cache_rules`） | 否 | 以 `/` 开头 |
 | **`path_exact`** | 自定义精确路径列表（`cache_rules`） | 否 | 以 `/` 开头 |
 
-内置 `static` 默认扩展名集合（来自 `internal/openflare/edgeconfig/types.go` / `edge/src/protocol/config.rs`）：
+内置 `static` 默认扩展名集合（来自 `internal/openflare/edgeconfig/types.go` / `components/edge/src/protocol/config.rs`）：
 
 ```text
 css js mjs map
@@ -48,18 +48,20 @@ zip 7z gz tar
 
 ### 2.2 响应侧可缓存性与默认 TTL（Stage B）
 
-请求准入后，回源响应在 `EdgeCache::response` 经过严格检验才写入 TinyUFO：
+请求通过准入后，Edge 检查回源响应并把符合条件的对象保存到 OFC。
 
-* **禁止入库条件**：响应包含 `Set-Cookie`、包含 `Vary: *` 或源站声明 `Cache-Control: private` / `no-store` / `no-cache` 等不可共享指令时，直接透传响应但不写入缓存（防止会话泄露）。
-* **缓存键隔离与 `Vary` 维度**：主缓存键对 `{snapshot_digest}|{max_object_bytes}|{scheme}|{host}|{request_uri}` 执行哈希（含查询串，日志与存储路径只留不透明哈希 ID），并通过 `Vary` 头列举请求头参与二次变体维度区分。
+* 带 `Set-Cookie`、`Vary: *`、`private` 或 `no-store` 的响应，以及 `206` 和带 `Content-Range` 的响应，跳过缓存。客户端的 `no-store` 请求绕过本机和邻居缓存。源站的 `no-cache` 响应可保存供条件验证，每次复用前都必须成功验证。
+* 缓存键包含站点配置摘要、对象大小限制、协议、Host 和完整 URI（含查询串）。Compute 还隔离部署及发布代次。`Vary` 指定需要区分的请求头。修改单个站点时，只切换该站点的缓存键。
 * **回源并发锁**：通过全局 `CacheLock`（60 秒超时、配合性能策略 `cache_lock_wait_timeout` 与 `cache_max_lock_retries`）合并回源，抑制缓存击穿；单对象上限同时受性能策略 `cache_max_object_mib` 与存储容量限制（磁盘模式下受节点内存预算 1/4 上限约束）。
-* **状态码默认 Edge TTL**：当源站未返回显式 freshness 头（`Cache-Control` / `Expires`）时，网关应用以下默认 TTL，并可选支持 `stale_updating` / `stale_on_error`（默认 60 秒陈旧服务窗口）：
+* 本机和邻居使用同一份缓存年龄。Edge 按上游 `Age`、`Date` 和响应时间计算剩余寿命。源站返回 `304` 时，用本次验证的 `Age` 和 `Date` 重新计算。允许使用陈旧响应时，普通站点的后台刷新和回源错误窗口默认各为 60 秒，可由源站指令调整。`no-cache`、`must-revalidate`、`proxy-revalidate` 和 `s-maxage` 响应到期后必须成功验证。
+* `only-if-cached` 只使用可直接复用的缓存响应，未命中返回 `504`。`304` 显式改变 `Vary` 时，本次验证的响应随附新规则，原 URL 的旧变体失效，后续请求按新规则重新填充。
+
+源站没有提供显式有效期时，默认 TTL 仅适用于后缀匹配的静态资源。HTML 响应和临时跳转需要源站声明有效期。
 
 | 响应状态码 | 默认 Edge TTL |
 | :--- | :--- |
-| `200`, `206`, `301` | `7200s`（120 分钟） |
-| `302`, `303` | `1200s`（20 分钟） |
-| `404`, `410` | `180s`（3 分钟） |
+| `200`, `301` | `7200s`（120 分钟） |
+| `404`, `410` | `30s` |
 
 ---
 
@@ -67,8 +69,8 @@ zip 7z gz tar
 
 | 组件 | 路径 |
 | :--- | :--- |
-| 边缘缓存键、准入、TinyUFO 内存/磁盘与后台清理 | `edge/src/proxy/cache.rs`、`edge/src/proxy/mod.rs` |
-| 性能策略存储参数与启动校验 | `edge/src/runtime/performance.rs` |
+| 边缘缓存键、准入、TinyUFO 内存/磁盘与后台清理 | `components/edge/src/proxy/cache.rs`、`components/edge/src/proxy/mod.rs` |
+| 性能策略存储参数与启动校验 | `components/edge/src/runtime/performance.rs` |
 | 路由缓存策略校验与 `url → all` 规范化 | `internal/apps/openflare/proxy_route/helpers.go` |
 | 快照编译默认扩展名注入 | `internal/openflare/edgeconfig/`、`internal/apps/openflare/config_version/snapshot.go` |
 | 控制台缓存策略面板 | `frontend/app/(main)/proxy-routes/detail/components/cache-section.tsx` |
@@ -77,13 +79,17 @@ zip 7z gz tar
 
 **OFC 直接实现当前锁定的 Pingora 0.9.1 `pingora::cache::storage::Storage`。** Edge 的 `EdgeCache::open` 选择存储实现，再沿用 `session.cache.enable(...)`。现有 OpenFlare 规则与 Pingora 继续处理请求和响应准入、缓存键及 `Vary`、回源合并、条件验证和陈旧响应。OFC 负责存储、分层、配额和记录代次。节点启用 OFC 后，由它管理该命名空间的容量和淘汰，沿用现有站点开关、对象上限和日志状态。 [现有 Edge 接入](https://github.com/Rain-kl/OpenFlare/blob/8314d81b61a2db210e958c43094434c0876b7335/edge/src/proxy/cache.rs#L35-L110) · [Pingora 0.9.1 存储接口](https://github.com/cloudflare/pingora/blob/f86ffda5d3ae5c3baf5125682138b33b26c01b08/pingora-cache/src/storage.rs#L144-L252) · [OFC 缓存框架](./edge-artifact-cache-framework.md)
 
+HTTP 正文和 Pages 使用同一套 OFC 存储，共享 `64 KiB` 分块、内存热层和连续磁盘段。HTTP 与 Pages 各自使用独立的块命名空间。默认持久存储容量为 `500 MiB`。对象目录和在途填充有限额。填充按块写入，容量不足、存储繁忙或内容未收全时放弃此次缓存，已发往用户的回源响应继续交付。整条响应完成后才发布对象目录。命中的读者固定一组块引用，按块读取，淘汰不会复用仍被读者持有的槽。
+
+主动删除、过期及 `304` 更新使用对象代次和元数据修订校验。失效时撤销在途填充的提交资格，旧的重验证结果无法覆盖新条目。OFC 的 HTTP 对象目录常驻内存，重启后重新建缓存。原 Pingap 存储可继续作为默认后端，按节点选择切换。
+
 现有 Pingap 磁盘后端已用 TinyUFO 作热层，区别在于磁盘命中使用 `fs::read` 读取整个对象，填充也在 `BytesMut` 中汇集整个响应。OFC 的目标是让首块先发、按窗口读写大对象，并通过统一字节配额控制高并发时的内存和磁盘峰值。 [Pingap 磁盘命中](https://github.com/vicanso/pingap/blob/a2c7975b1573afc8480efae58167bd0a362ed53c/pingap-cache/src/file.rs#L683-L729) · [Pingap 响应填充](https://github.com/vicanso/pingap/blob/a2c7975b1573afc8480efae58167bd0a362ed53c/pingap-cache/src/http_cache.rs#L429-L466)
 
 ### Pingora 接口映射
 
 | 接口 | OFC 实现 |
 | --- | --- |
-| `Storage::lookup` / `HandleHit` | 用 Pingora 的完整键和变体查找，恢复 `CacheMeta`，固定活动记录。响应头发出前检查元数据及首块可读性，缺件或读入超出预算则回源。命中后逐块返回 `Bytes`，读到结尾或取消时释放引用。后段故障时中止该响应，逐出损坏记录。 |
+| `Storage::lookup` / `HandleHit` | 用 Pingora 的完整键和变体查找，恢复 `CacheMeta`，固定活动记录。响应头发出前，在 20 ms 内读取首块。缺件、损坏或超时按未命中处理，继续回源。命中后逐块发送正文。 |
 | `get_miss_handler` / `HandleMiss` | 回源响应按块暂存，`write_body` 使用有界提交队列。收到完整响应且长度符合准入后才由 `finish` 原子发布元数据和数据引用。中断、超限或队列满则放弃缓存写入、释放预留，源站响应继续送达。首版保持 `support_streaming_partial_write=false`，并发请求由 Pingora 的 `CacheLock` 合并。 |
 | `update_meta` | 使用 `CacheMeta` 自带序列化。命中时通过 `CacheMeta::extensions` 携带原条目身份和代次，`304` 只更新仍匹配的元数据，继续引用已有响应体。被替换或删除的条目不能被晚到的 `304` 恢复。 |
 | `purge` / `expire` | 用 `CacheEntryId` 区分同键新旧记录，精确删除只作用于给定条目。主动失效同步撤下 L1 和 L2 映射，并拒绝旧代次的填充提交。单纯标陈旧时保留完整响应体，交由 Pingora 发起重验证。 |
@@ -92,12 +98,14 @@ Pingora 的重验证路径会把命中条目的扩展字段保留到 `update_met
 
 上游写入路径会等待 `write_body` 和结束提交，因此缓存队列和完成等待都设小额度。拿不到额度就放弃该填充，沿用 Pingora 的缓存存储错误退化路径，不能把容量耗尽变成用户请求失败。小响应和元数据使用小记录，大响应连续写入并逐块读取，保留来源的 HTTP 字节表示和 `Content-Encoding`。首版继续旁路 `Range`，只提交完整响应，`206` 不作为整对象写入。 [Pingora 写入与提交](https://github.com/cloudflare/pingora/blob/f86ffda5d3ae5c3baf5125682138b33b26c01b08/pingora-proxy/src/proxy_cache.rs#L722-L759) · [HTTP 缓存的部分响应规则](https://www.rfc-editor.org/rfc/rfc9111.html#section-3.3)
 
-### HTTP 区域共享条件
+### HTTP 缓存与失效边界
 
-先以本机 OFC 替换存储。后续按站点显式启用区域共享，仅限获准公开共享且源站表示等价的响应。共享键覆盖租户或站点、路由及缓存策略修订、协议、Host、完整 URI 和 `Vary` 变体。对按地区、回源或身份返回不同内容的路由，保留节点或共享组隔离。近邻传输完整响应及原有 `CacheMeta`，转移时保留其缓存年龄和原过期时间，接收方再验新鲜度和失效代次。区域首期只复用仍新鲜的已提交响应，条件重验证继续由 Pingora 执行。 [HTTP 新鲜度、年龄与验证](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2) · [OFC 区域查读](./edge-artifact-cache-framework.md#请求与切换)
+HTTP 缓存条目由处理请求的 Edge 按源站新鲜度与 `Vary` 独立管理。写请求收到源站成功或重定向响应后，该 Edge 清除同一 Host 和 URI 的本机缓存变体，并拦截仍在填充的旧版本。其他 Edge 按源站声明的 TTL 和条件验证处理自己的缓存。需要跨入口尽快读取更新的网站可对可变响应使用 `no-cache`，并提供可验证的 `ETag` 或 `Last-Modified`。 [HTTP 缓存失效语义](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.4)
+
+OFC 节点间共享 Pages 的不可变内容块。升级后的主控停止下发旧版 HTTP 共享目录，已存储的 `ofc_policy.http_groups` 不再生效。
 
 ### 验收与切换
 
 1. **同流量对照。** 用当前 Pingap 内存和磁盘模式作基线，对照 OFC 磁盘模式及小额 L1。在相同资源和回源条件下比较各层字节命中率、首字节与完传 p95/p99、上游请求数、内存峰值和磁盘写放大。重点验证大对象、多小对象、扫描、热点切换和慢客户端。
 2. **协议和故障验证。** 核对 `Vary`、`Age`、TTL、`304`、允许的陈旧窗口及授权旁路。演练半写取消、盘满、迟到的重验证和失效、低水位回收与 HTTP/1.1、HTTP/2 正常回源。目标是缓存故障时保持源站响应，缓存命中降低或维持尾延迟并满足节点硬预算。
-3. **按节点切换。** 先选少量节点将主存储切至 OFC。沿用性能策略配置内存、磁盘和回源锁，切换双方各自使用独立目录，同一卷核算两边存量。节点随时可回到 Pingap，切换可能产生短时间冷缓存，按回源负载分批扩大。验证本机存储和失效后，再启用符合条件的区域共享。
+3. **按节点切换。** 先选少量节点将主存储切至 OFC。沿用性能策略配置内存、磁盘和回源锁，切换双方各自使用独立目录，同一卷核算两边存量。节点随时可回到 Pingap，切换可能产生短时间冷缓存，按回源负载分批扩大。

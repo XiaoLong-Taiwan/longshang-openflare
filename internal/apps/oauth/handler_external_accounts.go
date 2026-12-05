@@ -1,13 +1,13 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
 import (
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,7 +17,7 @@ import (
 // @Tags oauth
 // @Produce json
 // @Security SessionCookie
-// @Success 200 {object} response.Any{data=[]model.ExternalAccountView} "外部帐号列表"
+// @Success 200 {object} response.Any{data=[]ExternalAccountView} "外部帐号列表"
 // @Failure 401 {object} response.Any "未登录"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/oauth/external-accounts [get]

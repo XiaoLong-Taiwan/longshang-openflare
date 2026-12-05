@@ -9,7 +9,7 @@
 
 **Distributed Reverse Proxy, Edge Security Gateway, and Authoritative SmartDNS**
 
-**longshang-openflare** is an OpenFlare distribution maintained by XiaoLong-Taiwan and based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare).
+> **Modified distribution.** XiaoLong-Taiwan maintains **longshang-openflare** and has modified the upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare) software. See [NOTICE](./NOTICE) for attribution.
 
 **[English](./README.md) | [简体中文](./README.zh-CN.md)**
 
@@ -162,7 +162,7 @@ flowchart TD
 
 Before deploying, check that the image tag or release assets you need have been published. The download commands and installers require public access to the source files and Release assets they fetch. If the repository is private, obtain those files with an authorized GitHub account. If the GHCR image is private, authenticate Docker to `ghcr.io` with pull access.
 
-New releases use one version tag for the native archives and all five container images. See [Versions and releases](./docs/en/deployment/index.md#versions-and-releases) for tag naming and publishing, and [Upgrades & maintenance](./docs/en/deployment/upgrade.md) for migrating existing deployments. Install `jq` on Linux hosts before running the Edge, DNS, Relay, or OpenFlared install or update scripts; they use it to select the release tag and exact archive.
+New releases use one version tag for the native archives and all five container images. See [Versions and releases](./docs/en/deployment/index.md#versions-and-releases) for tag naming and publishing, and [Upgrades & maintenance](./docs/en/deployment/upgrade.md) for migrating existing deployments. Install `jq` on Linux hosts before running the Edge, DNS, Compute, or OpenFlared install or update scripts; they use it to select the release tag and exact archive.
 
 In a new deployment directory, download the environment template and save the Compose example below as `docker-compose.yaml`.
 
@@ -290,7 +290,7 @@ The SmartDNS console can upgrade online Linux systemd instances individually or 
 | **Server Control Plane** | 1 CPU / 2 GB RAM / 20 GB Disk | 2 CPU / 4 GB RAM / 50 GB+ Disk | Scale disk based on access log retention |
 | **Agent Data Plane** | 1 CPU / 512 MB RAM / 2 GB Disk | 2 CPU / 2 GB RAM / 10 GB+ Disk | Scale based on concurrent connections and WAF load |
 | **OpenFlare DNS (SmartDNS)** | 1 CPU / 256 MB RAM / 1 GB Disk | 2 CPU / 512 MB RAM / 5 GB Disk | Authoritative DNS node with local snapshot failover |
-| **Relay Node** | 1 CPU / 1 GB RAM / 5 GB Disk | 2 CPU / 2 GB RAM / 20 GB Disk | Mainly bound by bandwidth and network throughput |
+| **Compute** | Depends on the Wasm workload | Size for application concurrency and memory limits | See [Compute deployment](./docs/deployment/openflare-compute.md) |
 | **OpenFlared Client** | 1 CPU / 256 MB RAM / 1 GB Disk | 1 CPU / 512 MB RAM / 5 GB Disk | Low memory footprint |
 
 </details>
@@ -312,7 +312,7 @@ OpenFlare is an independent, community-driven open-source project. It is not aff
 
 ## 📄 License
 
-This project is licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution and the modification notice.
+This distribution is licensed under the [Elastic License 2.0 (ELv2)](./LICENSE). See [NOTICE](./NOTICE) for upstream attribution and the modification notice.
 
 ## ⭐ Star History
 

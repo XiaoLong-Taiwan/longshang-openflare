@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,15 +129,15 @@ func TestProxyRouteOriginTimeoutCRUD(t *testing.T) {
 	request(http.MethodGet, base+"/"+strconv.FormatUint(uint64(id), 10), `{"total_connect_seconds":1}`, nil)
 }
 
-func TestNotifyAffectedTunnelsDeduplicatesSameTunnel(t *testing.T) {
+func TestTunnelRevisionFollowsProxyRouteMutations(t *testing.T) {
 	cleanup := setupProxyRouteTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
-	require.NoError(t, db.DB(ctx).AutoMigrate(&model.Tunnel{}))
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.Tunnel{}))
 
 	domain := createZoneDomain(t, ctx, "tunnel.example.com", nil)
-	tunnelA := &model.Tunnel{TunnelID: "tun-a", Name: "tunnel-a", Enabled: true}
-	tunnelB := &model.Tunnel{TunnelID: "tun-b", Name: "tunnel-b", Enabled: true}
+	tunnelA := &fixtures.Tunnel{TunnelID: "tun-a", Name: "tunnel-a", Enabled: true}
+	tunnelB := &fixtures.Tunnel{TunnelID: "tun-b", Name: "tunnel-b", Enabled: true}
 	require.NoError(t, db.DB(ctx).Create(tunnelA).Error)
 	require.NoError(t, db.DB(ctx).Create(tunnelB).Error)
 
@@ -151,7 +151,7 @@ func TestNotifyAffectedTunnelsDeduplicatesSameTunnel(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var gotA model.Tunnel
+	var gotA fixtures.Tunnel
 	require.NoError(t, db.DB(ctx).First(&gotA, tunnelA.ID).Error)
 	assert.Equal(t, int64(2), gotA.ConfigRevision)
 
@@ -179,10 +179,13 @@ func TestNotifyAffectedTunnelsDeduplicatesSameTunnel(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.DB(ctx).First(&gotA, tunnelA.ID).Error)
-	var gotB model.Tunnel
+	var gotB fixtures.Tunnel
 	require.NoError(t, db.DB(ctx).First(&gotB, tunnelB.ID).Error)
 	assert.Equal(t, int64(4), gotA.ConfigRevision)
 	assert.Equal(t, int64(2), gotB.ConfigRevision)
+	require.NoError(t, DeleteProxyRoute(ctx, created.ID))
+	require.NoError(t, db.DB(ctx).First(&gotB, tunnelB.ID).Error)
+	assert.Equal(t, int64(3), gotB.ConfigRevision)
 }
 
 func TestProxyRouteHandlersErrorMappingAndDirectSiteClassification(t *testing.T) {

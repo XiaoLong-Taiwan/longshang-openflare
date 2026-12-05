@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tunnel
 
@@ -7,26 +7,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	cptunnel "github.com/Rain-kl/OpenFlare/internal/controlplane/tunnel"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
 // AuthenticateTunnelToken verifies an openflared tunnel access token (or wrapped oftok1_ bootstrap token).
-func AuthenticateTunnelToken(ctx context.Context, rawToken string) (*model.Tunnel, error) {
+func AuthenticateTunnelToken(ctx context.Context, rawToken string) (*cptunnel.Tunnel, error) {
 	token := ExtractRawToken(rawToken, bootstrapKindTunnel)
 	if token == "" {
 		return nil, newValidationError(errTunnelTokenInvalid)
 	}
-	tun, err := repository.GetTunnelByAccessToken(ctx, token)
+	tun, err := cptunnel.GetTunnelByAccessToken(ctx, token)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, newValidationError(errTunnelTokenInvalid)
@@ -45,7 +44,7 @@ func CheckConnectorNotRevoked(ctx context.Context, tunnelID uint, connectorID st
 	if trimmed == "" {
 		return false, nil
 	}
-	conn, err := repository.GetTunnelConnectorByConnectorID(ctx, trimmed)
+	conn, err := cptunnel.GetTunnelConnectorByConnectorID(ctx, trimmed)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
@@ -53,13 +52,13 @@ func CheckConnectorNotRevoked(ctx context.Context, tunnelID uint, connectorID st
 		return false, err
 	}
 	if conn.TunnelID != tunnelID {
-		return false, nil
+		return true, nil
 	}
 	return conn.IsRevoked(), nil
 }
 
 // HeartbeatConnector upserts one openflared connector replica and returns sync/revocation/update directives.
-func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol.TunnelConnectorHeartbeatPayload, clientIP string) (*protocol.TunnelConnectorHeartbeatResponse, error) {
+func HeartbeatConnector(ctx context.Context, tun *cptunnel.Tunnel, payload protocol.TunnelConnectorHeartbeatPayload, clientIP string) (*protocol.TunnelConnectorHeartbeatResponse, error) {
 	if tun == nil {
 		return nil, newNotFoundError(errTunnelNotFound)
 	}
@@ -72,8 +71,8 @@ func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol
 	}
 
 	now := time.Now().UTC()
-	existing, err := repository.GetTunnelConnectorByConnectorID(ctx, connectorID)
-	if err == nil && existing.IsRevoked() {
+	existing, err := cptunnel.GetTunnelConnectorByConnectorID(ctx, connectorID)
+	if err == nil && (existing.TunnelID != tun.ID || existing.IsRevoked()) {
 		return &protocol.TunnelConnectorHeartbeatResponse{
 			TunnelID:          tun.ID,
 			TunnelPublicID:    tun.TunnelID,
@@ -100,11 +99,11 @@ func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol
 	if publicIP == "" {
 		publicIP = strings.TrimSpace(clientIP)
 	}
-	status := model.TunnelNodeStatusOnline
+	status := cptunnel.TunnelNodeStatusOnline
 	if payload.Draining {
-		status = model.TunnelNodeStatusDraining
+		status = cptunnel.TunnelNodeStatusDraining
 	}
-	conn := &model.TunnelConnector{
+	conn := &cptunnel.Connector{
 		ConnectorID:         connectorID,
 		TunnelID:            tun.ID,
 		Hostname:            strings.TrimSpace(payload.Hostname),
@@ -121,13 +120,18 @@ func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol
 		Draining:            payload.Draining,
 		LastSeenAt:          &now,
 	}
-	if err := repository.UpsertTunnelConnector(ctx, conn); err != nil {
+	if err := cptunnel.UpsertTunnelConnector(ctx, conn, true); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, newQuarantineError(errTunnelConnectorRevoked)
+		}
 		logger.ErrorF(ctx, "upsert tunnel connector failed: tunnel_id=%d connector_id=%s err=%v", tun.ID, connectorID, err)
 		return nil, err
 	}
 
 	if tun.UpdateRequested && matchesTunnelUpdateTag(tun.UpdateTag, payload.AppliedUpdateTag) {
-		_ = repository.UpdateTunnelColumns(ctx, tun, map[string]any{colTunnelUpdateRequested: false})
+		if err := cptunnel.AcknowledgeTunnelUpdate(ctx, tun); err != nil {
+			return nil, err
+		}
 		tun.UpdateRequested = false
 	}
 
@@ -145,8 +149,8 @@ func HeartbeatConnector(ctx context.Context, tun *model.Tunnel, payload protocol
 	}, nil
 }
 
-// GetConnectorConfig returns candidate relays in the tunnel's pool, existing grants, CIDR policy, and routes.
-func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID string) (*protocol.TunnelConnectorConfigResponse, error) {
+// GetConnectorConfig returns Edge candidates, existing grants, CIDR policy, and routes.
+func GetConnectorConfig(ctx context.Context, tun *cptunnel.Tunnel, connectorID string, edgeSupported bool) (*protocol.TunnelConnectorConfigResponse, error) {
 	if tun == nil {
 		return nil, newNotFoundError(errTunnelNotFound)
 	}
@@ -159,52 +163,36 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 		return nil, newQuarantineError(errTunnelConnectorRevoked)
 	}
 
-	now := time.Now().UTC()
-	minSeenAt := now.Add(-resolveRelayOfflineWindow(ctx))
-	candidates, err := repository.ListAvailableRelaysByPool(ctx, tun.PoolID, minSeenAt)
+	candidates := []protocol.TunnelRelayCandidate{}
+	if edgeSupported {
+		var err error
+		candidates, err = connectorEdgeCandidates(ctx, tun, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+	}
+	grants, err := connectorAttachmentGrants(ctx, tun, connectorID, candidates)
 	if err != nil {
 		return nil, err
 	}
-	candidateViews := make([]protocol.TunnelRelayCandidate, 0, len(candidates))
-	relayByID := make(map[uint]model.TunnelRelay, len(candidates))
-	for i := range candidates {
-		r := candidates[i]
-		relayByID[r.ID] = r
-		gatewayAddr := strings.TrimSpace(r.GatewayAddr)
-		if gatewayAddr == "" {
-			gatewayAddr = r.PublicAddr
-		}
-		candidateViews = append(candidateViews, protocol.TunnelRelayCandidate{
-			ID:                  r.ID,
-			RelayID:             r.RelayID,
-			PoolID:              r.PoolID,
-			Name:                r.Name,
-			PublicAddr:          r.PublicAddr,
-			TransportPort:       r.TransportPort,
-			WSPort:              r.WSPort,
-			GatewayAddr:         gatewayAddr,
-			GatewayPort:         r.GatewayPort,
-			GatewayTLS:          r.GatewayTLS,
-			HealthPath:          protocol.RelayHealthPath,
-			SupportedTransports: decodeJSONStringSlice(ctx, r.SupportedTransportsJSON),
-			NoisePublicKey:      r.NoisePublicKey,
-			GeoName:             r.GeoName,
-			GeoLatitude:         cloneCoordinate(r.GeoLatitude),
-			GeoLongitude:        cloneCoordinate(r.GeoLongitude),
-			ZoneTag:             r.ZoneTag,
-			Weight:              r.Weight,
-			Draining:            r.Draining,
-		})
-	}
+	return buildConnectorConfig(ctx, tun, candidates, grants)
+}
 
+func connectorAttachmentGrants(ctx context.Context, tun *cptunnel.Tunnel, connectorID string, candidates []protocol.TunnelRelayCandidate) ([]protocol.TunnelConnectorAttachmentGrant, error) {
+	publicIDs := make(map[uint]string, len(candidates))
+	for _, candidate := range candidates {
+		publicIDs[candidate.ID] = candidate.RelayID
+	}
 	grantViews := make([]protocol.TunnelConnectorAttachmentGrant, 0)
 	if trimmedID := strings.TrimSpace(connectorID); trimmedID != "" {
-		existing, err := repository.ListTunnelAttachments(ctx, tun.ID, 0, trimmedID)
+		existing, err := cptunnel.ListTunnelAttachments(ctx, tun.ID, trimmedID)
 		if err != nil {
 			return nil, err
 		}
 		for _, att := range existing {
-			if att.State == model.TunnelAttachmentStateStale {
+			target := attachmentTarget(att)
+			if att.State == cptunnel.TunnelAttachmentStateStale || publicIDs[target] == "" ||
+				att.LeaseExpiresAt == nil || !att.LeaseExpiresAt.After(time.Now().UTC()) {
 				continue
 			}
 			var expiresUnix int64
@@ -212,8 +200,8 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 				expiresUnix = att.LeaseExpiresAt.Unix()
 			}
 			grantViews = append(grantViews, protocol.TunnelConnectorAttachmentGrant{
-				RelayID:            att.RelayID,
-				RelayPublicID:      relayByID[att.RelayID].RelayID,
+				RelayID:            target,
+				RelayPublicID:      publicIDs[target],
 				ServiceName:        att.ServiceName,
 				SessionToken:       att.SessionToken,
 				Transport:          att.Transport,
@@ -222,8 +210,11 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 			})
 		}
 	}
+	return grantViews, nil
+}
 
-	routes, err := repository.ListEnabledProxyRoutesByTunnelID(ctx, tun.ID)
+func buildConnectorConfig(ctx context.Context, tun *cptunnel.Tunnel, candidateViews []protocol.TunnelRelayCandidate, grantViews []protocol.TunnelConnectorAttachmentGrant) (*protocol.TunnelConnectorConfigResponse, error) {
+	routes, err := cpsite.ListEnabledProxyRoutesByTunnelID(ctx, tun.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +239,7 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 		})
 	}
 
-	l4Rows, err := repository.ListTunnelServices(ctx, tun.ID, 0)
+	l4Rows, err := cptunnel.ListTunnelServices(ctx, tun.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -257,14 +248,13 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 		if !svc.Enabled {
 			continue
 		}
+		var target uint
+		if svc.EdgeNodeID != 0 {
+			target = edgeTunnelTargetBase + svc.EdgeNodeID
+		}
 		l4Rules = append(l4Rules, protocol.TunnelL4ServiceRule{
-			ID:          svc.ID,
-			Name:        svc.Name,
-			ServiceType: svc.ServiceType,
-			RelayID:     svc.RelayID,
-			ListenPort:  svc.ListenPort,
-			TargetAddr:  svc.TargetAddr,
-			OptionsJSON: svc.OptionsJSON,
+			ID: svc.ID, Name: svc.Name, ServiceType: svc.ServiceType, RelayID: target,
+			ListenPort: svc.ListenPort, TargetAddr: svc.TargetAddr, OptionsJSON: svc.OptionsJSON,
 		})
 	}
 
@@ -274,10 +264,10 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 		Name:               tun.Name,
 		ConfigRevision:     tun.ConfigRevision,
 		Enabled:            tun.Enabled,
-		PoolID:             tun.PoolID,
 		HARelayCount:       tun.HARelayCount,
-		PreferredTransport: tun.PreferredTransport,
-		FallbackTransports: decodeJSONStringSlice(ctx, tun.FallbackTransportsJSON),
+		EdgeIngress:        true,
+		PreferredTransport: cptunnel.TunnelTransportNoise,
+		FallbackTransports: []string{cptunnel.TunnelTransportNoise},
 		ClientProxyURL:     tun.ClientProxyURL,
 		AllowedTargetCIDRs: decodeJSONStringSlice(ctx, tun.AllowedTargetCIDRsJSON),
 		BlockedTargetCIDRs: decodeJSONStringSlice(ctx, tun.BlockedTargetCIDRsJSON),
@@ -292,7 +282,7 @@ func GetConnectorConfig(ctx context.Context, tun *model.Tunnel, connectorID stri
 // session tokens to prevent unnecessary Rathole tunnel restarts during lease renewals.
 func NegotiateConnectorAttachments(
 	ctx context.Context,
-	tun *model.Tunnel,
+	tun *cptunnel.Tunnel,
 	req protocol.TunnelNegotiateAttachmentsRequest,
 	clientIP string,
 ) (*protocol.TunnelNegotiateAttachmentsResponse, error) {
@@ -310,21 +300,25 @@ func NegotiateConnectorAttachments(
 		return nil, err
 	}
 
-	existing, err := repository.ListTunnelAttachments(ctx, tun.ID, 0, connectorID)
+	existing, err := cptunnel.ListTunnelAttachments(ctx, tun.ID, connectorID)
 	if err != nil {
 		return nil, err
 	}
-	existingByRelay := make(map[uint]model.TunnelAttachment, len(existing))
+	existingByRelay := make(map[uint]cptunnel.Attachment, len(existing))
 	for _, att := range existing {
-		existingByRelay[att.RelayID] = att
+		existingByRelay[attachmentTarget(att)] = att
+	}
+
+	edgeCandidates, err := edgeAttachmentCandidates(ctx, tun, req, now)
+	if err != nil {
+		return nil, err
 	}
 
 	leaseTTLSeconds := resolveTunnelLeaseTTLSeconds(ctx)
 	expiresAt := now.Add(time.Duration(leaseTTLSeconds) * time.Second)
-	desiredRows := make([]model.TunnelAttachment, 0, len(req.Desired))
+	desiredRows := make([]cptunnel.Attachment, 0, len(req.Desired))
 	grants := make([]protocol.TunnelConnectorAttachmentGrant, 0, len(req.Desired))
 	seenRelays := make(map[uint]struct{}, len(req.Desired))
-	wakeRelayIDs := make([]string, 0, len(req.Desired))
 
 	for _, want := range req.Desired {
 		if want.RelayID == 0 {
@@ -335,20 +329,24 @@ func NegotiateConnectorAttachments(
 		}
 		seenRelays[want.RelayID] = struct{}{}
 
-		row, grant, relayPublicID, err := negotiateSingleRelayAttachment(ctx, tun, connectorID, want, existingByRelay, expiresAt)
+		candidate, eligible := edgeCandidates[want.RelayID]
+		if !eligible {
+			return nil, newValidationError(errTunnelEdgeUnavailable)
+		}
+		row, grant, err := negotiateEdgeAttachment(tun, connectorID, candidate, want, existingByRelay, expiresAt)
 		if err != nil {
 			return nil, err
 		}
+		row.PrimaryLink = len(desiredRows) == 0
 		desiredRows = append(desiredRows, row)
 		grants = append(grants, grant)
-		wakeRelayIDs = append(wakeRelayIDs, relayPublicID)
 	}
 
-	if err := repository.ReconcileConnectorAttachments(ctx, connectorID, desiredRows); err != nil {
+	if err := cptunnel.ReconcileConnectorAttachments(ctx, connectorID, desiredRows); err != nil {
 		return nil, err
 	}
 
-	wakeAffectedRelays(ctx, existingByRelay, seenRelays, wakeRelayIDs)
+	websocket.NotifyAgentConfigChanged(ctx)
 
 	return &protocol.TunnelNegotiateAttachmentsResponse{
 		TunnelID:        tun.ID,
@@ -358,9 +356,43 @@ func NegotiateConnectorAttachments(
 	}, nil
 }
 
+const maxPinnedEdgeDesired = 10
+
+func edgeAttachmentCandidates(ctx context.Context, tun *cptunnel.Tunnel, req protocol.TunnelNegotiateAttachmentsRequest, now time.Time) (map[uint]protocol.TunnelRelayCandidate, error) {
+	if !slices.Contains(req.Capabilities, protocol.TunnelIngressCapability) {
+		return nil, newValidationError(errTunnelEdgeUnavailable)
+	}
+	maxDesired := tun.HARelayCount
+	services, err := cptunnel.ListTunnelServices(ctx, tun.ID)
+	if err != nil {
+		return nil, err
+	}
+	pinned := make(map[uint]struct{})
+	for _, svc := range services {
+		if svc.Enabled && svc.EdgeNodeID != 0 {
+			pinned[svc.EdgeNodeID] = struct{}{}
+		}
+	}
+	if len(pinned) > maxDesired {
+		maxDesired = min(maxPinnedEdgeDesired, len(pinned))
+	}
+	if len(req.Desired) > maxDesired {
+		return nil, newValidationError(errTunnelDesiredRelaysInvalid)
+	}
+	candidates, err := connectorEdgeCandidates(ctx, tun, now)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[uint]protocol.TunnelRelayCandidate, len(candidates))
+	for _, candidate := range candidates {
+		result[candidate.ID] = candidate
+	}
+	return result, nil
+}
+
 func validateNegotiateAttachmentsInput(
 	ctx context.Context,
-	tun *model.Tunnel,
+	tun *cptunnel.Tunnel,
 	req protocol.TunnelNegotiateAttachmentsRequest,
 ) (string, error) {
 	if tun == nil {
@@ -401,7 +433,7 @@ func upsertNegotiatingConnector(
 	if publicIP == "" {
 		publicIP = strings.TrimSpace(clientIP)
 	}
-	return repository.UpsertTunnelConnector(ctx, &model.TunnelConnector{
+	err := cptunnel.UpsertTunnelConnector(ctx, &cptunnel.Connector{
 		ConnectorID:      connectorID,
 		TunnelID:         tunnelID,
 		Hostname:         strings.TrimSpace(req.Hostname),
@@ -411,68 +443,20 @@ func upsertNegotiatingConnector(
 		EngineVersion:    strings.TrimSpace(req.EngineVersion),
 		ContractVersion:  req.ContractVersion,
 		CapabilitiesJSON: encodeJSONStringSlice(req.Capabilities),
-		Status:           model.TunnelNodeStatusOnline,
+		Status:           cptunnel.TunnelNodeStatusOnline,
 		LastSeenAt:       &now,
-	})
+	}, false)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return newQuarantineError(errTunnelConnectorRevoked)
+	}
+	return err
 }
 
-func negotiateSingleRelayAttachment(
-	ctx context.Context,
-	tun *model.Tunnel,
-	connectorID string,
-	want protocol.TunnelDesiredAttachment,
-	existingByRelay map[uint]model.TunnelAttachment,
-	expiresAt time.Time,
-) (model.TunnelAttachment, protocol.TunnelConnectorAttachmentGrant, string, error) {
-	relay, err := repository.GetTunnelRelayByID(ctx, want.RelayID)
-	if err != nil || relay.IsQuarantined() || relay.Draining || (tun.PoolID > 0 && relay.PoolID != tun.PoolID) {
-		return model.TunnelAttachment{}, protocol.TunnelConnectorAttachmentGrant{}, "", newValidationError(errTunnelRelayNotInPool)
-	}
-
-	transport := strings.ToLower(strings.TrimSpace(want.Transport))
-	if transport == "" {
-		transport = model.TunnelTransportNoise
-	}
-	supported := decodeJSONStringSlice(ctx, relay.SupportedTransportsJSON)
-	if !slices.Contains(supported, transport) {
-		return model.TunnelAttachment{}, protocol.TunnelConnectorAttachmentGrant{}, "", newValidationError(errRelayTransportsInvalid)
-	}
-
-	prev, hasPrev := existingByRelay[relay.ID]
-	serviceName := fmt.Sprintf("http_t%d_%s", tun.ID, sanitizeConnectorToken(connectorID))
-	sessionToken, state, err := resolveAttachmentSession(prev, hasPrev)
-	if err != nil {
-		return model.TunnelAttachment{}, protocol.TunnelConnectorAttachmentGrant{}, "", err
-	}
-
-	row := model.TunnelAttachment{
-		TunnelID:       tun.ID,
-		ConnectorID:    connectorID,
-		RelayID:        relay.ID,
-		ServiceName:    serviceName,
-		SessionToken:   sessionToken,
-		Transport:      transport,
-		State:          state,
-		RTTMs:          max(0, want.RTTMs),
-		LeaseExpiresAt: &expiresAt,
-	}
-	grant := protocol.TunnelConnectorAttachmentGrant{
-		RelayID:            relay.ID,
-		RelayPublicID:      relay.RelayID,
-		ServiceName:        serviceName,
-		SessionToken:       sessionToken,
-		Transport:          transport,
-		State:              state,
-		LeaseExpiresAtUnix: expiresAt.Unix(),
-	}
-	return row, grant, relay.RelayID, nil
-}
-
-func resolveAttachmentSession(prev model.TunnelAttachment, hasPrev bool) (string, string, error) {
-	if hasPrev && prev.SessionToken != "" && prev.State != model.TunnelAttachmentStateStale {
-		state := model.TunnelAttachmentStateConnecting
-		if prev.State == model.TunnelAttachmentStateActive {
-			state = model.TunnelAttachmentStateActive
+func resolveAttachmentSession(prev cptunnel.Attachment, hasPrev bool) (string, string, error) {
+	if hasPrev && prev.SessionToken != "" && prev.State != cptunnel.TunnelAttachmentStateStale {
+		state := cptunnel.TunnelAttachmentStateConnecting
+		if prev.State == cptunnel.TunnelAttachmentStateActive {
+			state = cptunnel.TunnelAttachmentStateActive
 		}
 		return prev.SessionToken, state, nil
 	}
@@ -480,43 +464,15 @@ func resolveAttachmentSession(prev model.TunnelAttachment, hasPrev bool) (string
 	if err != nil {
 		return "", "", err
 	}
-	return sessionToken, model.TunnelAttachmentStateConnecting, nil
+	return sessionToken, cptunnel.TunnelAttachmentStateConnecting, nil
 }
 
-func wakeAffectedRelays(
-	ctx context.Context,
-	existingByRelay map[uint]model.TunnelAttachment,
-	seenRelays map[uint]struct{},
-	wakeRelayIDs []string,
-) {
-	// Also wake previously attached relays that are now transitioning to draining.
-	for relayID := range existingByRelay {
-		if _, kept := seenRelays[relayID]; !kept {
-			if prevRelay, err := repository.GetTunnelRelayByID(ctx, relayID); err == nil {
-				wakeRelayIDs = append(wakeRelayIDs, prevRelay.RelayID)
-			}
-		}
-	}
-
-	woken := make(map[string]struct{}, len(wakeRelayIDs))
-	for _, rid := range wakeRelayIDs {
-		if rid == "" {
-			continue
-		}
-		if _, ok := woken[rid]; ok {
-			continue
-		}
-		woken[rid] = struct{}{}
-		websocket.NotifyTunnelRelayChanged(ctx, rid)
-	}
-}
-
-func ensureConnectorCapacity(ctx context.Context, tun *model.Tunnel, connectorID string, now time.Time) error {
+func ensureConnectorCapacity(ctx context.Context, tun *cptunnel.Tunnel, connectorID string, now time.Time) error {
 	if tun.MaxConnectors <= 0 {
 		return nil
 	}
-	minSeen := now.Add(-resolveRelayOfflineWindow(ctx))
-	count, err := repository.CountActiveTunnelConnectors(ctx, tun.ID, minSeen, connectorID)
+	minSeen := now.Add(-resolveConnectorOfflineWindow(ctx))
+	count, err := cptunnel.CountActiveTunnelConnectors(ctx, tun.ID, minSeen, connectorID)
 	if err != nil {
 		return err
 	}
@@ -524,21 +480,4 @@ func ensureConnectorCapacity(ctx context.Context, tun *model.Tunnel, connectorID
 		return newConflictError(errTunnelConnectorLimitHit)
 	}
 	return nil
-}
-
-func sanitizeConnectorToken(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	cleaned := b.String()
-	if len(cleaned) > maxSanitizedConnectorTokenLen {
-		return cleaned[:maxSanitizedConnectorTokenLen]
-	}
-	if cleaned == "" {
-		return "conn"
-	}
-	return cleaned
 }
