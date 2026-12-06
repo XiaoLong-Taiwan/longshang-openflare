@@ -19,6 +19,7 @@ jobs:
           set -euo pipefail
 
           # 僅接受具有明確預發行後綴的三段或四段版本。
+          # 保留 compute-v* 預發版，供 Compute 安裝器的 Canary 通道使用。
           number='(0|[1-9][0-9]*)'
           prerelease_pattern="^(edge-|tunnel-|dns-)?v${number}(\\.${number}){2,3}-(alpha|beta|rc|canary|preview)[0-9]*([.-][0-9A-Za-z]+)*$"
           releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \

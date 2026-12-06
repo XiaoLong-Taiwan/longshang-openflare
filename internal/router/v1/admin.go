@@ -1,26 +1,25 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package v1 contains router registrations for API V1
 package v1
 
 import (
-	"github.com/Rain-kl/Wavelet/internal/apps/admin"
-	admin_auth_source "github.com/Rain-kl/Wavelet/internal/apps/admin/auth_source"
-	admin_cache "github.com/Rain-kl/Wavelet/internal/apps/admin/cache"
-	admin_db_manage "github.com/Rain-kl/Wavelet/internal/apps/admin/db_manage"
-	admin_logs "github.com/Rain-kl/Wavelet/internal/apps/admin/logs"
-	admin_push "github.com/Rain-kl/Wavelet/internal/apps/admin/push"
-	admin_status "github.com/Rain-kl/Wavelet/internal/apps/admin/status"
-	"github.com/Rain-kl/Wavelet/internal/apps/admin/system_config"
-	admin_task "github.com/Rain-kl/Wavelet/internal/apps/admin/task"
-	admin_template "github.com/Rain-kl/Wavelet/internal/apps/admin/template"
-	admin_updater "github.com/Rain-kl/Wavelet/internal/apps/admin/updater"
-	admin_user "github.com/Rain-kl/Wavelet/internal/apps/admin/user"
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/automation"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/config_version"
-	"github.com/Rain-kl/Wavelet/internal/apps/upload"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin"
+	admin_auth_source "github.com/Rain-kl/OpenFlare/internal/apps/admin/auth_source"
+	admin_cache "github.com/Rain-kl/OpenFlare/internal/apps/admin/cache"
+	admin_db_manage "github.com/Rain-kl/OpenFlare/internal/apps/admin/db_manage"
+	admin_logs "github.com/Rain-kl/OpenFlare/internal/apps/admin/logs"
+	admin_push "github.com/Rain-kl/OpenFlare/internal/apps/admin/push"
+	admin_status "github.com/Rain-kl/OpenFlare/internal/apps/admin/status"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/system_config"
+	admin_task "github.com/Rain-kl/OpenFlare/internal/apps/admin/task"
+	admin_template "github.com/Rain-kl/OpenFlare/internal/apps/admin/template"
+	admin_updater "github.com/Rain-kl/OpenFlare/internal/apps/admin/updater"
+	admin_user "github.com/Rain-kl/OpenFlare/internal/apps/admin/user"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/automation"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload"
 	"github.com/gin-gonic/gin"
 )
 
@@ -121,7 +120,7 @@ func registerAdminIAMRoutes(adminRouter *gin.RouterGroup) {
 // registerAdminConfigRoutes registers system configurations and template settings.
 func registerAdminConfigRoutes(adminRouter *gin.RouterGroup) {
 	// System configs
-	configs := adminRouter.Group("/system-configs", config_version.WakeAfterWrite)
+	configs := adminRouter.Group("/system-configs", wakeAfterWrite)
 	{
 		configs.GET("", system_config.ListSystemConfigs)
 		configs.POST("", system_config.CreateSystemConfig)

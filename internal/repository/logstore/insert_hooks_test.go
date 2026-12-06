@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
 // TestGormAccessLogInsertBatchHooks 覆盖访问日志写入入口：

@@ -7,12 +7,12 @@ OpenFlare 基于众多开源项目与公开数据集构建，在此向所有上�
 | 项目 | 许可证 | 说明 |
 | :--- | :--- | :--- |
 | **[Pingora](https://github.com/cloudflare/pingora) & [Pingap](https://github.com/vicanso/pingap)** | Apache-2.0 | 边缘数据面（`openflare-edge`）异步网络代理框架与内存/磁盘两级缓存实现 |
-| **[Rathole](https://github.com/rathole-org/rathole)** | Apache-2.0 | 内嵌于 `openflare-relay` 与 `openflared` 的 Rust 内网穿透隧道引擎 |
+| **[Rathole](https://github.com/rathole-org/rathole)** | Apache-2.0 | 内嵌于 Edge 接入端与 `openflared` 的 Rust 内网穿透隧道引擎 |
 | **[Hickory DNS](https://github.com/hickory-dns/hickory-dns)** | MIT / Apache-2.0 | `openflare-dns` 的权威 DNS 服务器与协议编解码引擎（`hickory-server` / `hickory-proto`） |
 | **[ZEN Engine (GoRules Zen)](https://github.com/gorules/zen)** | MIT | 内嵌于 `openflare-dns` 的 Rust 业务规则引擎，用于评估 SmartDNS JDM 调度策略 |
 | **[Trippy](https://github.com/fujiapple852/trippy)** | Apache-2.0 | `openflare-probe` 的多协议（ICMP/UDP/TCP）Traceroute 探测与原始套接字权限隔离核心（`trippy-core` / `trippy-privilege`） |
 | **[Komari](https://github.com/komari-monitor/komari)** | MIT | 节点主机监控指标、延迟探测（`PingTask` / `PingRecord`）与远程任务模型参考 |
-| **[komari-monitor-rs](https://github.com/GenshinMinecraft/komari-monitor-rs)** | WTFPL | 纯 Rust 探针库 `openflare-probe`（`shared/probe`）的衍生基础 |
+| **[komari-monitor-rs](https://github.com/GenshinMinecraft/komari-monitor-rs)** | WTFPL | 纯 Rust 探针库 `openflare-probe`（`components/shared/probe`）的衍生基础 |
 | **[OWASP Core Rule Set (CRS)](https://github.com/coreruleset/coreruleset) & [zentinel-modsec](https://github.com/zentinelproxy/zentinel-modsec)** | Apache-2.0 | 边缘 WAF 内置 CRS v4.30.0 规则子集与纯 Rust ModSecurity 规则引擎 |
 | **[Anubis](https://github.com/TecharoHQ/anubis)** | MIT | 网关无感 PoW（Proof of Work）防 CC 人机挑战机制参考 |
 
@@ -33,7 +33,7 @@ OpenFlare 基于众多开源项目与公开数据集构建，在此向所有上�
 
 ## 署名与许可声明
 
-- longshang-openflare 由 XiaoLong-Taiwan 维护，源自上游 [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare)。本发行版采用 [Apache License 2.0](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE)，原有署名与修改声明见仓库根目录的 [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE)。
+- longshang-openflare 由 XiaoLong-Taiwan 维护，源自上游 [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare)。本发行版采用 [Elastic License 2.0 (ELv2)](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE)，原有署名与修改声明见仓库根目录的 [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE)。
 - 本产品包含由 MaxMind 创建的 GeoLite2 数据（[https://www.maxmind.com](https://www.maxmind.com)）。
 - 网络情报与路由分析功能使用 [bgp.tools](https://bgp.tools/) 数据，并支持在运行时加载 [CAIDA AS Relationships](https://www.caida.org/catalog/datasets/as-relationships/) 数据集。
 - 第三方软件与数据集保留原有版权和许可条款。如发现署名或授权信息遗漏，请在[本发行版的 GitHub Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues) 中报告。

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package proxy_route provides helpers for building proxy route configurations.
 package proxy_route
@@ -11,8 +11,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 )
 
 const (
@@ -43,6 +44,11 @@ type resolvedRouteFields struct {
 
 func resolveProxyRouteUpstreams(ctx context.Context, upstreamType string, input Input) (string, *uint, []string, error) {
 	switch upstreamType {
+	case edgeconfig.UpstreamTypeCompute:
+		if err := validateComputeRouteInput(ctx, input.ComputeProjectID); err != nil {
+			return "", nil, nil, err
+		}
+		return "", nil, []string{}, nil
 	case edgeconfig.UpstreamTypeTunnel, edgeconfig.UpstreamTypePages:
 		if upstreamType == edgeconfig.UpstreamTypePages {
 			if err := validatePagesRouteInput(ctx, input.PagesProjectID); err != nil {
@@ -88,7 +94,7 @@ func marshalProxyRouteJSONFields(
 	}, nil
 }
 
-func applyProxyRouteAuth(route *model.ProxyRoute, input *Input) error {
+func applyProxyRouteAuth(route *cpsite.ProxyRoute, input *Input) error {
 	ttl := 0
 	if input.SiteAuthTTLHours != nil {
 		ttl = *input.SiteAuthTTLHours
@@ -142,10 +148,13 @@ func validateProxyRouteAuth(input *Input, ttl int) error {
 	return nil
 }
 
-func populateProxyRouteFields(route *model.ProxyRoute, input Input, resolved resolvedRouteFields) {
+func populateProxyRouteFields(route *cpsite.ProxyRoute, input Input, resolved resolvedRouteFields) {
 	route.SiteName = resolved.siteName
 	route.OriginID = resolved.originID
-	route.OriginURL = resolved.upstreams[0]
+	route.OriginURL = ""
+	if len(resolved.upstreams) != 0 {
+		route.OriginURL = resolved.upstreams[0]
+	}
 	route.OriginHost = resolved.originHost
 	route.Upstreams = resolved.jsonFields.upstreamsJSON
 	route.Enabled = input.Enabled
@@ -165,7 +174,7 @@ func populateProxyRouteFields(route *model.ProxyRoute, input Input, resolved res
 	route.UpstreamType = resolved.upstreamType
 }
 
-func applyProxyRouteHTTP2(route *model.ProxyRoute, input Input) {
+func applyProxyRouteHTTP2(route *cpsite.ProxyRoute, input Input) {
 	if input.EnableHTTP2 != nil {
 		route.EnableHTTP2 = *input.EnableHTTP2
 	} else if route.ID == 0 {
@@ -173,7 +182,16 @@ func applyProxyRouteHTTP2(route *model.ProxyRoute, input Input) {
 	}
 }
 
-func applyProxyRouteUpstreamType(ctx context.Context, route *model.ProxyRoute, upstreamType string, input Input) error {
+func applyProxyRouteUpstreamType(ctx context.Context, route *cpsite.ProxyRoute, upstreamType string, input Input) error {
+	route.PagesProjectID = nil
+	route.ComputeProjectID = nil
+	route.ComputeRegionID = 0
+	if upstreamType != edgeconfig.UpstreamTypeTunnel {
+		route.TunnelID = nil
+		route.TunnelTargetAddr = ""
+		route.TunnelTargetProtocol = ""
+		route.TunnelOptionsJSON = "{}"
+	}
 	switch upstreamType {
 	case edgeconfig.UpstreamTypeTunnel:
 		tunnelID, err := normalizeTunnelID(input.TunnelID)
@@ -191,19 +209,11 @@ func applyProxyRouteUpstreamType(ctx context.Context, route *model.ProxyRoute, u
 		route.TunnelTargetAddr = strings.TrimSpace(input.TunnelTargetAddr)
 		route.TunnelTargetProtocol = edgeconfig.NormalizeTunnelTargetProtocol(input.TunnelTargetProtocol)
 		route.TunnelOptionsJSON = optionsJSON
-		route.PagesProjectID = nil
 	case edgeconfig.UpstreamTypePages:
-		route.TunnelID = nil
-		route.TunnelTargetAddr = ""
-		route.TunnelTargetProtocol = ""
-		route.TunnelOptionsJSON = "{}"
 		route.PagesProjectID = input.PagesProjectID
-	default:
-		route.TunnelID = nil
-		route.TunnelTargetAddr = ""
-		route.TunnelTargetProtocol = ""
-		route.TunnelOptionsJSON = "{}"
-		route.PagesProjectID = nil
+	case edgeconfig.UpstreamTypeCompute:
+		route.ComputeProjectID = input.ComputeProjectID
+		route.ComputeRegionID = input.ComputeRegionID
 	}
 	return nil
 }

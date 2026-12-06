@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package zone
 
@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/google/go-cmp/cmp"
 )
 
@@ -56,7 +57,7 @@ func TestGetStatsWildcardHosts(t *testing.T) {
 			}
 			// 直接登记域名，隔离流量统计与业务层域名校验的回归范围。
 			for _, domain := range tt.domains {
-				if err := repository.CreateZoneDomain(ctx, &model.ZoneDomain{ZoneID: site.ID, Domain: domain}); err != nil {
+				if err := cpsite.CreateZoneDomain(ctx, &cpsite.ZoneDomain{ZoneID: site.ID, Domain: domain}); err != nil {
 					t.Fatalf("CreateZoneDomain(%q) error = %v, want nil", domain, err)
 				}
 			}
@@ -74,7 +75,7 @@ func TestGetStatsWildcardHosts(t *testing.T) {
 				{Host: "bucket.s3.example.com.evil", LoggedAt: base.Add(time.Minute), RemoteAddr: "9.9.9.9", BytesSent: 80},
 				{Host: "bucket.s3.example.com", LoggedAt: base.Add(-48 * time.Hour), RemoteAddr: "9.9.9.9", BytesSent: 90},
 			}
-			if err := repository.InsertOpenFlareAccessLogsBatch(ctx, rows); err != nil {
+			if err := cpobs.InsertAccessLogsBatch(ctx, rows); err != nil {
 				t.Fatalf("InsertOpenFlareAccessLogsBatch(wildcard fixtures) error = %v, want nil", err)
 			}
 			stats, err := GetStats(ctx, site.ID, "24h")

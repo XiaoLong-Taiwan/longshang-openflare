@@ -1,10 +1,13 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package mail 提供 SMTP 邮件发送功能。
 package mail
 
 const (
+	errInvalidSMTPHost          = "invalid SMTP host"
+	errInvalidSMTPPort          = "SMTP port must be between 1 and 65535"
+	errInvalidMailbox           = "invalid email address"
 	errDialTLSFailed            = "dial tls failed: %w"
 	errSMTPClientCreationFailed = "smtp client creation failed: %w"
 	errSMTPAuthFailed           = "smtp auth failed: %w"

@@ -1,18 +1,19 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
 import (
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +46,49 @@ func TestCHListAccessLogs_EmptyUserIDs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), total)
 	assert.Empty(t, logs)
+}
+
+func TestCHListAccessLogsPagination(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		page, size int
+		wantArgs   []any
+	}{
+		{name: "defaults", page: 0, size: 0, wantArgs: []any{20, uint64(0)}},
+		{name: "supported maximum", page: 2, size: 100, wantArgs: []any{100, uint64(100)}},
+		{name: "size clamps", page: 2, size: 101, wantArgs: []any{100, uint64(100)}},
+		{name: "past last page", page: 3, size: 100},
+		{name: "offset overflow avoided", page: math.MaxInt, size: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &chUserAccessPaginationConn{}
+			previous := db.ChConn
+			db.SetChConnForTest(conn)
+			t.Cleanup(func() { db.SetChConnForTest(previous) })
+
+			logs, total, err := newClickHouseUserAccessLogStore().List(t.Context(), analyticsmodel.AccessLogFilter{}, tc.page, tc.size)
+			require.NoError(t, err)
+			require.Equal(t, uint64(101), total)
+			require.NotNil(t, logs)
+			if tc.wantArgs == nil {
+				require.Empty(t, conn.queries)
+				return
+			}
+			require.Equal(t, [][]any{tc.wantArgs}, conn.queryArgs)
+		})
+	}
+}
+
+type chUserAccessPaginationConn struct{ chMockConn }
+
+func (*chUserAccessPaginationConn) QueryRow(context.Context, string, ...any) driver.Row {
+	return chUserAccessPaginationCount{}
+}
+
+type chUserAccessPaginationCount struct{ driver.Row }
+
+func (chUserAccessPaginationCount) Scan(dest ...any) error {
+	return assignCHMockScanValue(dest[0], uint64(101))
 }
 
 func TestCHUserAccessLogBatchInsert_Empty(t *testing.T) {

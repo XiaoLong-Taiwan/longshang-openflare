@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package scheduler 提供定时任务调度功能。
 package scheduler
@@ -12,9 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/hibiken/asynq"
 )
 
@@ -77,7 +76,7 @@ func ReloadScheduler(ctx context.Context) error {
 	}
 
 	// 2. 从数据库载入启用的定时任务配置
-	schedules, err := repository.ListActiveSchedules(ctx)
+	schedules, err := task.ListActiveSchedules(ctx)
 	if err != nil {
 		return fmt.Errorf("load schedules from db failed: %w", err)
 	}
@@ -109,6 +108,7 @@ func ReloadScheduler(ctx context.Context) error {
 			t,
 			asynq.MaxRetry(meta.MaxRetry),
 			asynq.Queue(meta.Queue),
+			asynq.Timeout(meta.Timeout),
 		); err != nil {
 			// 定时任务配置可能有误（如 Cron 格式不被 Asynq 识别），记录日志并跳过
 			logger.ErrorF(ctx, "[Scheduler] Failed to register scheduled task id=%d name=%s: %v", s.ID, s.Name, err)

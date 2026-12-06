@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -154,7 +154,7 @@ func applyBGPToolsManifest(status *DatasetFileStatus, manifest *Manifest) {
 	if !ok {
 		return
 	}
-	if entry.Filename != "" {
+	if isDatasetFilename(entry.Filename) {
 		status.Filename = entry.Filename
 	}
 	if entry.SourceURL != "" {

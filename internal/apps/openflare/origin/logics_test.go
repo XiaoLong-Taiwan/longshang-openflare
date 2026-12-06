@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package origin
 
@@ -7,8 +7,9 @@ import (
 	"context"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +23,7 @@ func setupOriginTestDB(t *testing.T) func() {
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
 	require.NoError(t, err)
-	require.NoError(t, sqliteDB.AutoMigrate(&model.Origin{}))
+	require.NoError(t, sqliteDB.AutoMigrate(&fixtures.Origin{}))
 
 	db.SetDB(sqliteDB)
 	return func() {

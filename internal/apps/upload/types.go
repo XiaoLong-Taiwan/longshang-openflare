@@ -1,12 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
 import (
 	"io"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 // IngestPolicy controls how ingest handles hash collisions and record creation.

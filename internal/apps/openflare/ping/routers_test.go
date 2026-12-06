@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package ping
 
@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -29,7 +31,7 @@ func setupPingRouterTestEnv(t *testing.T) func() {
 	t.Helper()
 	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
 	require.NoError(t, err)
-	require.NoError(t, conn.AutoMigrate(&model.OpenFlareNode{}, &model.OpenFlarePingTask{}, &model.OpenFlarePingRecord{}))
+	require.NoError(t, conn.AutoMigrate(&fixtures.OpenFlareNode{}, &fixtures.OpenFlarePingTask{}, &model.OpenFlarePingRecord{}))
 	db.SetDB(conn)
 	logstore.ResetForTest()
 	logstore.SetConfigReader(func(context.Context, string) (string, error) { return "", nil })
@@ -75,7 +77,7 @@ func TestPingHandlersErrorMappingAndDBSanitization(t *testing.T) {
 	ctx := context.Background()
 	router := newPingTestRouter()
 
-	node := &model.OpenFlareNode{
+	node := &fixtures.OpenFlareNode{
 		NodeID: "edge-ping-r1", Name: "R1", AccessToken: "tok", NodeType: "edge_node", IP: "203.0.113.10", Status: "online", CapabilitiesJSON: "[]",
 	}
 	require.NoError(t, db.DB(ctx).Create(node).Error)
@@ -89,7 +91,7 @@ func TestPingHandlersErrorMappingAndDBSanitization(t *testing.T) {
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 
 	var createEnv struct {
-		Data model.OpenFlarePingTask `json:"data"`
+		Data nodeops.OpenFlarePingTask `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &createEnv))
 	taskID := createEnv.Data.ID
@@ -154,8 +156,8 @@ func TestDownsamplePingRecordsRespectsMaxPointsAndSchedulerConcurrency(t *testin
 	cleanup := setupPingRouterTestEnv(t)
 	defer cleanup()
 	ctx := context.Background()
-	require.NoError(t, db.DB(ctx).Create(&model.OpenFlarePingTask{
-		Name: "sched-1", Clients: model.StringSliceJSON{"edge-1"}, Type: "icmp", Target: "1.1.1.1", Interval: 30,
+	require.NoError(t, db.DB(ctx).Create(&fixtures.OpenFlarePingTask{
+		Name: "sched-1", Clients: nodeops.StringSliceJSON{"edge-1"}, Type: "icmp", Target: "1.1.1.1", Interval: 30,
 	}).Error)
 
 	StartScheduler(ctx)

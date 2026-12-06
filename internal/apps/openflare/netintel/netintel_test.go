@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -13,11 +13,13 @@ import (
 	"slices"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 func TestEnrichNodeASNAndReloadFromDir(t *testing.T) {
@@ -52,7 +54,7 @@ func TestEnrichNodeASNAndReloadFromDir(t *testing.T) {
 		t.Fatalf("unexpected lookup result: %+v", res)
 	}
 
-	node := &model.OpenFlareNode{
+	node := &cpnode.OpenFlareNode{
 		NodeID: "edge-1",
 		IP:     "1.1.1.1",
 	}
@@ -70,7 +72,7 @@ func TestEnrichNodeASNAndReloadFromDir(t *testing.T) {
 func TestSyncDatasetsFromMockServer(t *testing.T) {
 	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
-	if err := db.DB(context.Background()).AutoMigrate(&model.OpenFlareNode{}); err != nil {
+	if err := db.DB(context.Background()).AutoMigrate(&fixtures.OpenFlareNode{}); err != nil {
 		t.Fatalf("automigrate node table: %v", err)
 	}
 
@@ -115,17 +117,20 @@ func TestSyncDatasetsFromMockServer(t *testing.T) {
 	})
 	defer restoreEP()
 
-	if err := repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelDataDir, dir); err != nil {
+	if err := settings.SaveOrUpdateBusinessSystemConfig(ctx, model.ConfigKeyNetworkQualityEnabled, "true"); err != nil {
+		t.Fatalf("enable network quality config: %v", err)
+	}
+	if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelDataDir, dir); err != nil {
 		t.Fatalf("save data dir config: %v", err)
 	}
-	if err := repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelGeoIPSource, "fyralabs"); err != nil {
+	if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelGeoIPSource, "fyralabs"); err != nil {
 		t.Fatalf("save geoip source config: %v", err)
 	}
-	if err := repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelBGPToolsUA, "OpenFlare-Test/1.0"); err != nil {
+	if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelBGPToolsUA, "OpenFlare-Test/1.0"); err != nil {
 		t.Fatalf("save ua config: %v", err)
 	}
 
-	node := &model.OpenFlareNode{
+	node := &cpnode.OpenFlareNode{
 		NodeID:           "node-backfill-1",
 		Name:             "backfill-edge",
 		IP:               "1.1.1.1",
@@ -134,7 +139,7 @@ func TestSyncDatasetsFromMockServer(t *testing.T) {
 		NodeType:         "edge_node",
 		CapabilitiesJSON: "[]",
 	}
-	if err := repository.CreateOpenFlareNode(ctx, node); err != nil {
+	if err := cpnode.CreateNode(ctx, node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
@@ -152,7 +157,7 @@ func TestSyncDatasetsFromMockServer(t *testing.T) {
 		t.Fatalf("expected 1 backfilled node, got %d", summary.BackfilledNodes)
 	}
 
-	updatedNode, err := repository.GetOpenFlareNodeByNodeID(ctx, "node-backfill-1")
+	updatedNode, err := cpnode.GetNodeByNodeID(ctx, "node-backfill-1")
 	if err != nil {
 		t.Fatalf("load backfilled node: %v", err)
 	}
@@ -192,7 +197,10 @@ func TestSyncDatasetsPreservesExistingTagMembersOnDownloadFailureAndReportsError
 
 	dir := t.TempDir()
 	ctx := context.Background()
-	if err := repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelDataDir, dir); err != nil {
+	if err := settings.SaveOrUpdateBusinessSystemConfig(ctx, model.ConfigKeyNetworkQualityEnabled, "true"); err != nil {
+		t.Fatalf("enable network quality config: %v", err)
+	}
+	if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelDataDir, dir); err != nil {
 		t.Fatalf("save data dir: %v", err)
 	}
 	existingTags := filepath.Join(dir, "bgptools-asn-tags.txt")
@@ -256,5 +264,60 @@ func TestNetIntelSyncHandlerValidateAndExecute(t *testing.T) {
 	_ = os.WriteFile(badBZ2, []byte("not-bz2"), 0o600)
 	if err := verifyBzip2Readable(badBZ2); err == nil {
 		t.Fatalf("expected verifyBzip2Readable to fail on non-bz2 bytes")
+	}
+}
+
+func TestUnloadReloadAndSyncRespectNetworkQualitySwitch(t *testing.T) {
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
+	defer cleanup()
+	restoreMgr := SetManagerForTest(pkgnetintel.NewManager())
+	defer restoreMgr()
+	t.Cleanup(func() {
+		_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyNetworkQualityEnabled)
+	})
+
+	dir := t.TempDir()
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(dir, "bgptools-asns.csv"), []byte("asn,name,class,cc\nAS13335,Cloudflare,Content,US\n"), 0o600); err != nil {
+		t.Fatalf("write asns: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bgptools-table.jsonl"), []byte("{\"CIDR\":\"1.1.1.0/24\",\"ASN\":13335,\"Hits\":500}\n"), 0o600); err != nil {
+		t.Fatalf("write table: %v", err)
+	}
+	if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyNetIntelDataDir, dir); err != nil {
+		t.Fatalf("save data dir: %v", err)
+	}
+	if err := settings.SaveOrUpdateBusinessSystemConfig(ctx, model.ConfigKeyNetworkQualityEnabled, "true"); err != nil {
+		t.Fatalf("enable switch: %v", err)
+	}
+	if err := Reload(ctx); err != nil {
+		t.Fatalf("Reload(enabled) failed: %v", err)
+	}
+	if got := LookupIP("1.1.1.1"); got == nil || got.ASN != 13335 {
+		t.Fatalf("expected AS13335 after enabled reload, got %+v", got)
+	}
+	if LookupASN(13335) == nil {
+		t.Fatal("expected non-nil LookupASN after enabled reload")
+	}
+
+	if err := settings.SaveOrUpdateBusinessSystemConfig(ctx, model.ConfigKeyNetworkQualityEnabled, "false"); err != nil {
+		t.Fatalf("disable switch: %v", err)
+	}
+	if err := Reload(ctx); err != nil {
+		t.Fatalf("Reload(disabled) failed: %v", err)
+	}
+	if got := LookupIP("1.1.1.1"); got != nil && got.ASN != 0 {
+		t.Fatalf("expected ASN=0 after unload, got %+v", got)
+	}
+	if LookupASN(13335) != nil {
+		t.Fatal("expected nil LookupASN after unload")
+	}
+
+	summary, err := SyncDatasets(ctx, false)
+	if err != nil {
+		t.Fatalf("SyncDatasets(disabled) returned error: %v", err)
+	}
+	if !summary.Skipped || summary.SkipReason != "network_quality_disabled" {
+		t.Fatalf("expected skipped disabled summary, got %+v", summary)
 	}
 }

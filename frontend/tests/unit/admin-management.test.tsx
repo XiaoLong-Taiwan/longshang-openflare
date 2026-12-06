@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import type { ReactNode } from 'react';
@@ -253,7 +259,9 @@ describe('manual server update status', () => {
     mockApplyUpdate.mockRejectedValue(new Error('Upgrade unavailable'));
     renderWithProviders(<InfoTab />);
 
-    await user.click(await screen.findByRole('button', { name: 'Upgrade now' }));
+    await user.click(
+      await screen.findByRole('button', { name: 'Upgrade now' }),
+    );
     await user.click(screen.getByRole('button', { name: 'Confirm upgrade' }));
 
     expect(
@@ -308,7 +316,9 @@ describe('manual server update status', () => {
 
     await advanceTime(3000);
     expect(screen.getByText(copy.upgradeInProgress)).toBeInTheDocument();
-    expect(screen.queryByText(copy.platformNotSupported)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(copy.platformNotSupported),
+    ).not.toBeInTheDocument();
     await advanceTime(3000);
     expect(screen.getByText(copy.upgradeReconnecting)).toBeInTheDocument();
     expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument();
@@ -344,10 +354,16 @@ describe('manual server update status', () => {
     await advanceTime(0);
     await advanceTime(5 * 60 * 1000);
     expect(screen.getByText(copy.upgradeInProgress)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: copy.upgradeNow })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: copy.upgradeNow }),
+    ).toBeDisabled();
     await advanceTime(3000);
-    expect(screen.getByRole('alert')).toHaveTextContent(copy.upgradePrepareFailed);
-    expect(screen.queryByText(copy.platformNotSupported)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      copy.upgradePrepareFailed,
+    );
+    expect(
+      screen.queryByText(copy.platformNotSupported),
+    ).not.toBeInTheDocument();
     await advanceTime(3000);
     expect(mockGetUpdateStatus).toHaveBeenCalledTimes(3);
   });

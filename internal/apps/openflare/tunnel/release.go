@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tunnel
 
@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/httppool"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/integration/githubrelease"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/pkg/httppool"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -75,12 +75,7 @@ type githubReleaseEntry struct {
 	} `json:"assets"`
 }
 
-const (
-	relayReleaseRole     = "openflare-relay"
-	connectorReleaseRole = "openflared"
-)
-
-func (entry *githubReleaseEntry) hasTunnelAsset(role string) bool {
+func (entry *githubReleaseEntry) hasTunnelAsset() bool {
 	if strings.HasPrefix(entry.TagName, tunnelReleasePrefix) {
 		return true
 	}
@@ -90,9 +85,7 @@ func (entry *githubReleaseEntry) hasTunnelAsset(role string) bool {
 		}
 		for _, arch := range [...]string{"amd64", "arm64"} {
 			suffix := "_" + entry.TagName + "_linux_" + arch + ".tar.gz"
-			if asset.Name == "openflare-tunnel"+suffix ||
-				(role != "" && asset.Name == role+suffix) ||
-				(role == "" && (asset.Name == relayReleaseRole+suffix || asset.Name == connectorReleaseRole+suffix)) {
+			if asset.Name == "openflare-tunnel"+suffix || asset.Name == "openflared"+suffix {
 				return true
 			}
 		}
@@ -101,7 +94,7 @@ func (entry *githubReleaseEntry) hasTunnelAsset(role string) bool {
 }
 
 func resolveTunnelUpdateRepo(ctx context.Context) string {
-	sc, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyTunnelUpdateRepo)
+	sc, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyTunnelUpdateRepo)
 	if err == nil {
 		repo := strings.TrimSpace(sc.Value)
 		if githubRepoPattern.MatchString(repo) {
@@ -112,7 +105,7 @@ func resolveTunnelUpdateRepo(ctx context.Context) string {
 }
 
 func resolveTunnelHeartbeatMS(ctx context.Context) int {
-	val, err := repository.GetIntByKey(ctx, model.ConfigKeyTunnelHeartbeatInterval)
+	val, err := settings.GetIntByKey(ctx, model.ConfigKeyTunnelHeartbeatInterval)
 	if err == nil && val > 0 {
 		return val
 	}
@@ -120,7 +113,7 @@ func resolveTunnelHeartbeatMS(ctx context.Context) int {
 }
 
 func resolveTunnelLeaseTTLSeconds(ctx context.Context) int {
-	val, err := repository.GetIntByKey(ctx, model.ConfigKeyTunnelLeaseTTLSeconds)
+	val, err := settings.GetIntByKey(ctx, model.ConfigKeyTunnelLeaseTTLSeconds)
 	if err == nil && val > 0 {
 		return val
 	}
@@ -128,7 +121,7 @@ func resolveTunnelLeaseTTLSeconds(ctx context.Context) int {
 }
 
 func resolveDefaultHARelays(ctx context.Context) int {
-	val, err := repository.GetIntByKey(ctx, model.ConfigKeyTunnelDefaultHARelays)
+	val, err := settings.GetIntByKey(ctx, model.ConfigKeyTunnelDefaultHARelays)
 	if err == nil && val > 0 {
 		return val
 	}
@@ -150,9 +143,9 @@ func matchesTunnelUpdateTag(tag, applied string) bool {
 	return githubrelease.MatchesComponentTag(strings.TrimSpace(tag), strings.TrimSpace(applied), tunnelReleasePrefix)
 }
 
-func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (string, error) {
+func resolveTunnelUpdateTag(ctx context.Context, channel, tag string) (string, error) {
 	if tag == "" {
-		release, err := getLatestTunnelRelease(ctx, resolveTunnelUpdateRepo(ctx), channel, role)
+		release, err := GetLatestTunnelRelease(ctx, channel)
 		if err != nil {
 			return "", err
 		}
@@ -160,7 +153,10 @@ func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (str
 	}
 	version, ok := githubrelease.ParseComponentTag(tag, tunnelReleasePrefix)
 	if !ok {
-		return "", newValidationError(errRelayUpdateTagRequired)
+		return "", newValidationError(errTunnelUpdateTagRequired)
+	}
+	if channel == channelStable && version.IsPrerelease() {
+		return "", newValidationError(errTunnelReleaseNotFound)
 	}
 	if strings.HasPrefix(tag, tunnelReleasePrefix) {
 		return tag, nil
@@ -170,9 +166,8 @@ func resolveTunnelUpdateTag(ctx context.Context, channel, tag, role string) (str
 	if err := fetchTunnelReleaseMetadata(ctx, endpoint, &entry); err != nil {
 		return "", err
 	}
-	if entry.TagName != tag || entry.Draft || !entry.hasTunnelAsset(role) ||
-		(channel == channelStable && (entry.Prerelease || version.IsPrerelease())) {
-		return "", newValidationError(errRelayReleaseNotFound)
+	if entry.TagName != tag || entry.Draft || !entry.hasTunnelAsset() || (channel == channelStable && entry.Prerelease) {
+		return "", newValidationError(errTunnelReleaseNotFound)
 	}
 	return tag, nil
 }
@@ -208,10 +203,7 @@ func GetLatestTunnelRelease(ctx context.Context, rawChannel string) (*TunnelRele
 	if err != nil {
 		return nil, err
 	}
-	return getLatestTunnelRelease(ctx, resolveTunnelUpdateRepo(ctx), channel, "")
-}
-
-func getLatestTunnelRelease(ctx context.Context, repo, channel, role string) (*TunnelReleaseInfo, error) {
+	repo := resolveTunnelUpdateRepo(ctx)
 	endpoint := fmt.Sprintf(githubReleasesEndpointTemplate, repo, tunnelReleasePageSize)
 	var releases []githubReleaseEntry
 	if err := fetchTunnelReleaseMetadata(ctx, endpoint, &releases); err != nil {
@@ -226,7 +218,7 @@ func getLatestTunnelRelease(ctx context.Context, repo, channel, role string) (*T
 			continue
 		}
 		ver, ok := githubrelease.ParseComponentTag(entry.TagName, tunnelReleasePrefix)
-		if !ok || !entry.hasTunnelAsset(role) {
+		if !ok || !entry.hasTunnelAsset() {
 			continue
 		}
 		if channel == channelStable && (entry.Prerelease || ver.IsPrerelease()) {
@@ -238,7 +230,7 @@ func getLatestTunnelRelease(ctx context.Context, repo, channel, role string) (*T
 		}
 	}
 	if best == nil {
-		return nil, newValidationError(errRelayReleaseNotFound)
+		return nil, newValidationError(errTunnelReleaseNotFound)
 	}
 	return &TunnelReleaseInfo{
 		Channel:     channel,

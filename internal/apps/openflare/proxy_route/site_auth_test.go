@@ -1,18 +1,18 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
 import (
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 )
 
 func TestApplyProxyRouteAuthPreservesAndRotatesKey(t *testing.T) {
 	ttl := 24
 	input := Input{EnableHTTPS: true, BasicAuthUsername: "visitor", BasicAuthPassword: "secret", SiteAuthTTLHours: &ttl}
-	var route model.ProxyRoute
+	var route cpsite.ProxyRoute
 	if err := applyProxyRouteAuth(&route, &input); err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -10,7 +10,7 @@ import (
 	"math"
 	"time"
 
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"gorm.io/gorm"
 )
 
@@ -39,8 +39,9 @@ const (
 // gormLogStore 是 PG/SQLite 共用的 GORM 日志存储实现。
 type gormLogStore struct {
 	db *gorm.DB
-	// skipFreeze 为 true 时跳过迁移冻结检查（仅迁移目标 store 使用）。
-	skipFreeze bool
+	// WriteActive and migration targets already enforce the appropriate write fence.
+	skipFreeze      bool
+	migrationTarget bool
 }
 
 func newGormStore(db *gorm.DB) *gormLogStore { return &gormLogStore{db: db} }

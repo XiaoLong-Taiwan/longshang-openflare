@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package auth_source
 
@@ -12,16 +12,15 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
-
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
 )
 
-func setupTestRouter(authUser *model.User) *gin.Engine {
+func setupTestRouter(authUser *identity.User) *gin.Engine {
 	r := testhelper.NewTestGinEngine()
 	adminGroup := r.Group("/api/v1/admin")
 
@@ -46,7 +45,7 @@ func TestListAuthSources(t *testing.T) {
 	defer cleanup()
 
 	// Seed source
-	source := model.AuthSource{
+	source := fixtures.AuthSource{
 		ID:                 1,
 		Name:               "google",
 		Type:               "oidc",
@@ -58,7 +57,7 @@ func TestListAuthSources(t *testing.T) {
 	}
 	dbConn.Create(&source)
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	req, _ := http.NewRequest("GET", "/api/v1/admin/auth-sources", nil)
@@ -73,7 +72,7 @@ func TestListAuthSources(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 
 	dataBytes, _ := json.Marshal(resp.Data)
-	var sources []model.AuthSource
+	var sources []identity.AuthSource
 	_ = json.Unmarshal(dataBytes, &sources)
 
 	if len(sources) != 1 {
@@ -95,7 +94,7 @@ func TestCreateAuthSource(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("create successfully", func(t *testing.T) {
@@ -119,7 +118,7 @@ func TestCreateAuthSource(t *testing.T) {
 		}
 
 		// Verify database
-		var src model.AuthSource
+		var src fixtures.AuthSource
 		dbConn.Where("name = ?", "github").First(&src)
 		if src.ClientID != "client_id_gh" {
 			t.Errorf("expected client_id_gh, got '%s'", src.ClientID)
@@ -153,7 +152,7 @@ func TestUpdateAuthSource(t *testing.T) {
 	defer cleanup()
 
 	// Seed source
-	source := model.AuthSource{
+	source := fixtures.AuthSource{
 		ID:                 1,
 		Name:               "microsoft",
 		Type:               "oidc",
@@ -165,7 +164,7 @@ func TestUpdateAuthSource(t *testing.T) {
 	}
 	dbConn.Create(&source)
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("update keep client secret", func(t *testing.T) {
@@ -188,7 +187,7 @@ func TestUpdateAuthSource(t *testing.T) {
 			t.Fatalf("expected 200 OK, got %d. Body: %s", w.Code, w.Body.String())
 		}
 
-		var src model.AuthSource
+		var src fixtures.AuthSource
 		dbConn.First(&src, 1)
 		if src.DisplayName != "Microsoft Updated" {
 			t.Errorf("expected display name update, got '%s'", src.DisplayName)
@@ -218,7 +217,7 @@ func TestUpdateAuthSource(t *testing.T) {
 			t.Fatalf("expected 200 OK, got %d. Body: %s", w.Code, w.Body.String())
 		}
 
-		var src model.AuthSource
+		var src fixtures.AuthSource
 		dbConn.First(&src, 1)
 		if src.ClientSecret != "brand_new_secret" {
 			t.Errorf("expected secret update, got '%s'", src.ClientSecret)
@@ -230,7 +229,7 @@ func TestToggleAuthSource(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	source := model.AuthSource{
+	source := fixtures.AuthSource{
 		ID:                 1,
 		Name:               "test_source",
 		Type:               "oidc",
@@ -242,7 +241,7 @@ func TestToggleAuthSource(t *testing.T) {
 	}
 	dbConn.Create(&source)
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("cannot activate without credentials", func(t *testing.T) {
@@ -260,7 +259,7 @@ func TestToggleAuthSource(t *testing.T) {
 
 	t.Run("toggle success after setting credentials", func(t *testing.T) {
 		// Set credentials first
-		dbConn.Model(&model.AuthSource{}).Where("id = ?", 1).Updates(map[string]interface{}{
+		dbConn.Model(&fixtures.AuthSource{}).Where("id = ?", 1).Updates(map[string]interface{}{
 			"client_id":     "id",
 			"client_secret": "secret",
 		})
@@ -276,7 +275,7 @@ func TestToggleAuthSource(t *testing.T) {
 			t.Errorf("expected 200 OK, got %d. Body: %s", w.Code, w.Body.String())
 		}
 
-		var src model.AuthSource
+		var src fixtures.AuthSource
 		dbConn.First(&src, 1)
 		if !src.IsActive {
 			t.Error("auth source should be activated")
@@ -288,7 +287,7 @@ func TestDeleteAuthSource(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	source := model.AuthSource{
+	source := fixtures.AuthSource{
 		ID:                 1,
 		Name:               "delete_me",
 		Type:               "oidc",
@@ -300,7 +299,7 @@ func TestDeleteAuthSource(t *testing.T) {
 	}
 	dbConn.Create(&source)
 
-	externalAccount := model.ExternalAccount{
+	externalAccount := fixtures.ExternalAccount{
 		ID:           10,
 		AuthSourceID: 1,
 		UserID:       50,
@@ -308,7 +307,7 @@ func TestDeleteAuthSource(t *testing.T) {
 	}
 	dbConn.Create(&externalAccount)
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	req, _ := http.NewRequest("DELETE", "/api/v1/admin/auth-sources/1", nil)
@@ -321,20 +320,20 @@ func TestDeleteAuthSource(t *testing.T) {
 
 	// Verify AuthSource is deleted
 	var srcCount int64
-	dbConn.Model(&model.AuthSource{}).Where("id = ?", 1).Count(&srcCount)
+	dbConn.Model(&fixtures.AuthSource{}).Where("id = ?", 1).Count(&srcCount)
 	if srcCount != 0 {
 		t.Error("AuthSource should be deleted from the database")
 	}
 
 	// Verify ExternalAccount bindings are also deleted
 	var extCount int64
-	dbConn.Model(&model.ExternalAccount{}).Where("auth_source_id = ?", 1).Count(&extCount)
+	dbConn.Model(&fixtures.ExternalAccount{}).Where("auth_source_id = ?", 1).Count(&extCount)
 	if extCount != 0 {
 		t.Error("related ExternalAccount bindings should be deleted")
 	}
 
 	// Verify active source cache no longer serves deleted entry
-	active, err := repository.GetActiveAuthSourcesCached(context.Background())
+	active, err := identity.GetActiveAuthSourcesCached(context.Background())
 	if err != nil {
 		t.Fatalf("GetActiveAuthSourcesCached() error = %v", err)
 	}
@@ -347,7 +346,7 @@ func TestAuthSourceErrorBoundaries(t *testing.T) {
 	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	// Missing source on update/toggle/delete should return 400 with safe message.

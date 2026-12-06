@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package main
 
@@ -15,7 +15,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/automationcontract"
+	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
 	"golang.org/x/oauth2"
@@ -82,7 +82,7 @@ func loginProfile(command *cobra.Command, name, rawOrigin, prefix string) error 
 	if err != nil {
 		return err
 	}
-	data, err := profile.call(ctx, http.MethodGet, "/connection", "", nil)
+	data, err := profile.call(ctx, http.MethodGet, "/connection", "", "", nil)
 	if err != nil {
 		return err
 	}

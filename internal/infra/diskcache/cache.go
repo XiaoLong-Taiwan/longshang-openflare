@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package diskcache wraps the generic pkg/cache/disk to provide database configuration integration.
 package diskcache
@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	pkgcache "github.com/Rain-kl/Wavelet/pkg/cache/disk"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	pkgcache "github.com/Rain-kl/OpenFlare/pkg/cache/disk"
 )
 
 // Status represents the runtime cache statistics.
@@ -71,7 +71,7 @@ func (c *DiskCache) ReloadConfig(ctx context.Context) {
 
 	// 1. Max Size
 	maxSizeMB := int64(defaultMaxSizeMB)
-	if scMaxSize, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheMaxSizeMB); err == nil && scMaxSize.Value != "" {
+	if scMaxSize, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheMaxSizeMB); err == nil && scMaxSize.Value != "" {
 		if val, err := strconv.ParseInt(scMaxSize.Value, 10, 64); err == nil && val > 0 {
 			maxSizeMB = val
 		}
@@ -79,7 +79,7 @@ func (c *DiskCache) ReloadConfig(ctx context.Context) {
 
 	// 2. Default TTL
 	ttlMinutes := int64(defaultTTLMinutes)
-	if scTTL, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheTTLMinutes); err == nil && scTTL.Value != "" {
+	if scTTL, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheTTLMinutes); err == nil && scTTL.Value != "" {
 		if val, err := strconv.ParseInt(scTTL.Value, 10, 64); err == nil && val >= 0 {
 			ttlMinutes = val
 		}
@@ -87,7 +87,7 @@ func (c *DiskCache) ReloadConfig(ctx context.Context) {
 
 	// 3. LRU Enabled
 	lruEnabled := true
-	if scLRU, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheLRUEnabled); err == nil && scLRU.Value != "" {
+	if scLRU, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyDiskCacheLRUEnabled); err == nil && scLRU.Value != "" {
 		if val, err := strconv.ParseBool(scLRU.Value); err == nil {
 			lruEnabled = val
 		}

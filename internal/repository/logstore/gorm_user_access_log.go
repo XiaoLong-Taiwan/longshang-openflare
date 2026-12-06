@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/idgen"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 )
 
 // userAccessLogGormStore 实现 UserAccessLogStore。gormLogStore 已占用 List/Count 方法名
@@ -37,6 +37,10 @@ func (s *userAccessLogGormStore) BatchInsert(ctx context.Context, logs []analyti
 // DeleteAll 清空全部用户访问日志（迁移「覆盖目标库已有日志」幂等前提用）。
 func (s *userAccessLogGormStore) DeleteAll(ctx context.Context) (int64, error) {
 	return gormDeleteAll(ctx, s.gormLogStore, &analyticsmodel.UserAccessLog{})
+}
+
+func (s *userAccessLogGormStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return gormDeleteBefore(ctx, s.gormLogStore, &analyticsmodel.UserAccessLog{}, "created_at < ?", cutoff.UTC())
 }
 
 // ListForMigration 按 id 升序分页读取（迁移复制用）。

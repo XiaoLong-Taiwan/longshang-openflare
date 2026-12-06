@@ -1,6 +1,6 @@
 'use client';
 
-import { Eye, Trash2 } from 'lucide-react';
+import { Eye, Pencil, Trash2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 import {
@@ -29,6 +29,7 @@ import {
 import { NodeStatusBadge } from './node-status-badge';
 import {
   formatUsageRatio,
+  getNodeDetailHref,
   getNodeStatusLabel,
   getNodeStatusTone,
   getOpenrestyStatusLabel,
@@ -40,6 +41,7 @@ export type NodeListView = 'list' | 'grid';
 type NodeActionsProps = {
   deletingId: number | null;
   actionsDisabled?: boolean;
+  onEdit: (node: NodeItem) => void;
   onDelete: (node: NodeItem) => void;
 };
 
@@ -47,6 +49,7 @@ function NodeActions({
   node,
   deletingId,
   actionsDisabled,
+  onEdit,
   onDelete,
 }: NodeActionsProps & { node: NodeItem }) {
   const t = useTranslations('nodes');
@@ -55,8 +58,14 @@ function NodeActions({
       <ListActionButton
         icon={Eye}
         label={t('detail')}
-        href={`/nodes/detail?id=${node.id}`}
+        href={getNodeDetailHref(node)}
         disabled={actionsDisabled}
+      />
+      <ListActionButton
+        icon={Pencil}
+        label={t('edit')}
+        disabled={actionsDisabled}
+        onClick={() => onEdit(node)}
       />
       <ListActionButton
         icon={Trash2}
@@ -75,9 +84,7 @@ function NodeIdentity({ node }: { node: NodeItem }) {
     ? t('ipLine', { ip: node.ip }) +
       (node.ip_manual_override ? t('lockedSuffix') : '')
     : '';
-  const description = [node.network_group, node.geo_name, ip]
-    .filter(Boolean)
-    .join(' · ');
+  const description = [node.geo_name, ip].filter(Boolean).join(' · ');
   const system = node.monitoring?.system;
 
   return (
@@ -93,6 +100,11 @@ function NodeIdentity({ node }: { node: NodeItem }) {
         <p className='truncate font-semibold' title={node.name}>
           {node.name}
         </p>
+        {node.owner_user_id === '0' && (
+          <Badge variant='warning' className='shrink-0 px-1.5 py-0 text-[10px]'>
+            {t('unownedBadge')}
+          </Badge>
+        )}
       </div>
       {description && (
         <p
@@ -134,17 +146,18 @@ function NodeIdentity({ node }: { node: NodeItem }) {
 
 function NodeHealth({ node }: { node: NodeItem }) {
   const t = useTranslations('nodes');
-  const online = node.status === 'online';
+  const showProxyHealth =
+    node.node_type === 'edge_node' && node.status === 'online';
   return (
     <NodeStatusBadge
       className='max-w-full justify-start border-0 bg-transparent p-0 text-xs whitespace-normal'
       label={
-        online
+        showProxyHealth
           ? getOpenrestyStatusLabel(node.openresty_status, t)
           : getNodeStatusLabel(node.status, t)
       }
       tone={
-        online
+        showProxyHealth
           ? getOpenrestyStatusTone(node.openresty_status)
           : getNodeStatusTone(node.status)
       }
@@ -162,10 +175,14 @@ function NodeVersions({ node }: { node: NodeItem }) {
       <dd className='truncate tabular-nums' title={node.version}>
         {node.version || <MissingMetric />}
       </dd>
-      <dt className='sr-only'>{t('table.currentVersion')}</dt>
-      <dd className='truncate tabular-nums' title={currentVersion}>
-        {currentVersion}
-      </dd>
+      {node.node_type === 'edge_node' && (
+        <>
+          <dt className='sr-only'>{t('table.currentVersion')}</dt>
+          <dd className='truncate tabular-nums' title={currentVersion}>
+            {currentVersion}
+          </dd>
+        </>
+      )}
     </dl>
   );
 }
@@ -270,7 +287,7 @@ export function NodesTable({
 
   return (
     <div aria-busy={actions.actionsDisabled}>
-      <Table className='min-w-[59.25rem] table-fixed border-separate border-spacing-y-2'>
+      <Table className='min-w-[60.25rem] table-fixed border-separate border-spacing-y-2'>
         <colgroup>
           <col />
           <col className='w-28' />
@@ -280,7 +297,7 @@ export function NodesTable({
           <col className='w-20' />
           <col className='w-24' />
           <col className='w-37' />
-          <col className='w-20' />
+          <col className='w-24' />
         </colgroup>
         <TableHeader>
           <TableRow className='hover:bg-transparent [&>th]:h-8 [&>th]:text-xs [&>th]:whitespace-normal [&>th]:text-muted-foreground [&>th:first-child]:pl-3'>

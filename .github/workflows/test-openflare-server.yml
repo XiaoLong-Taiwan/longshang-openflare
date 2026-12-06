@@ -1,0 +1,117 @@
+name: Test OpenFlare Server
+
+on:
+  pull_request:
+    paths:
+      - cmd/**
+      - internal/**
+      - pkg/**
+      - tests/**
+      - tools/**
+      - api/**
+      - components/shared/edgeassets/**
+      - frontend/**
+      - go.mod
+      - go.sum
+      - .golangci.yml
+      - Makefile
+      - .github/workflows/test-openflare-server.yml
+  push:
+    branches: [main, canary]
+    paths:
+      - cmd/**
+      - internal/**
+      - pkg/**
+      - tests/**
+      - tools/**
+      - api/**
+      - components/shared/edgeassets/**
+      - frontend/**
+      - go.mod
+      - go.sum
+      - .golangci.yml
+      - Makefile
+      - .github/workflows/test-openflare-server.yml
+  workflow_dispatch:
+
+concurrency:
+  group: server-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend Tests & Guards
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Architecture, license, and codegen guards
+        run: |
+          set -euo pipefail
+          if [ -d internal/model ] && rg -n 'db\.DB\(|db\.Redis' internal/model --glob '*.go' -g '!*_test.go'; then
+            echo 'error: internal/model must not access db.DB or db.Redis (non-test code)' >&2
+            exit 1
+          fi
+          go test -count=1 ./internal/controlplane -run TestArchitecture
+          go test -count=1 ./internal/repository/logstore -run TestAppsMustNotImportLogBackendDirectly
+          tools/lint/update_go_license.sh --check
+          node tools/codegen/generate-attack-rule-ids.mjs --check
+          go run ./tools/codegen/generate-automation-catalog -check
+
+      - name: Run golangci-lint (changed lines in PR)
+        if: github.event_name == 'pull_request'
+        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7
+        with:
+          version: v2.12.2
+          args: --new-from-rev=${{ github.event.pull_request.base.sha }}
+
+      - name: Run Go tests
+        run: go test -race -count=1 ./...
+
+  frontend:
+    name: Frontend Typecheck, Format & Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.10.0"
+          run_install: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify generated assets, formatting, types, and Vitest
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          node scripts/generate-pow-assets.mjs --check
+          node scripts/merge-i18n-fragments.mjs
+          pnpm format:check
+          pnpm exec tsc --noEmit --jsx preserve
+          pnpm vitest run

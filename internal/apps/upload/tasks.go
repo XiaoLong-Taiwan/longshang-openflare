@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -12,9 +12,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 const (
@@ -117,7 +118,7 @@ func (h *WarmImageCacheHandler) Execute(ctx context.Context, payload []byte) (*t
 			return nil, fmt.Errorf("image cache warmup canceled: %w", err)
 		}
 
-		uploads, err := repository.ListActiveImageUploadsAfterID(ctx, lastID, batchSize)
+		uploads, err := store.ListActiveImageUploadsAfterID(ctx, lastID, batchSize)
 		if err != nil {
 			task.AppendLog(ctx, "Failed to query image upload records: %v", err)
 			return nil, fmt.Errorf(errQueryImagesForCacheWarmup, err)

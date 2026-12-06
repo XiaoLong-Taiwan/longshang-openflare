@@ -1,5 +1,5 @@
 name: Build Image (openflare-edge)
-run-name: Publish Edge image from build #${{ github.event.workflow_run.run_number }}
+run-name: "Publish Edge image from build #${{ github.event.workflow_run.run_number }}"
 
 on:
   workflow_run:
@@ -40,7 +40,7 @@ jobs:
           count="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/artifacts" --jq '[.artifacts[] | select(.name == "edge-build-info")] | length')"
           echo "has_build_info=$([[ "$count" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.check.outputs.has_build_info == 'true'
         with:
           persist-credentials: false
@@ -74,7 +74,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
@@ -83,15 +83,57 @@ jobs:
             LICENSE
             NOTICE
             docker/Dockerfile.edge
-            edge
-            shared/probe
-            shared/edgeassets
+            components/edge
+            components/shared/probe
+            components/shared/compute-call
+            components/shared/rathole-client
+            components/tunnel
+            components/shared/edgeassets
             docker/entrypoints/edge-entrypoint.sh
           sparse-checkout-cone-mode: false
 
-      - uses: docker/setup-buildx-action@v4
+      - name: Restore musl Cargo cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .ci-cache/cargo/registry
+            .ci-cache/cargo/git
+            .ci-cache/target
+          key: musl-openflare-edge-${{ matrix.arch }}-${{ hashFiles('components/edge/Cargo.lock', 'docker/Dockerfile.edge') }}
+          restore-keys: |
+            musl-openflare-edge-${{ matrix.arch }}-
 
-      - uses: docker/login-action@v3
+      - name: Build static musl binary
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-cache/cargo .ci-cache/target .ci-prebuilt/out
+          docker run --rm \
+            -e OPENFLARE_EDGE_VERSION="${VERSION#edge-v}" \
+            -e CARGO_HOME=/cargo \
+            -e CARGO_TARGET_DIR=/target \
+            -e CARGO_INCREMENTAL=0 \
+            -e CARGO_PROFILE_RELEASE_STRIP=symbols \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${{ github.workspace }}:/work" \
+            -v "${{ github.workspace }}/.ci-cache/cargo:/cargo" \
+            -v "${{ github.workspace }}/.ci-cache/target:/target" \
+            -w /work/components/edge \
+            rust:1.95-alpine3.23 \
+            sh -ec '
+              trap '\''chown -R "${HOST_UID}:${HOST_GID}" /cargo /target /work/.ci-prebuilt'\'' EXIT
+              apk add --no-cache build-base ca-certificates cmake git perl pkgconf
+              cargo build --locked --release
+              install -D -m 0755 /target/release/openflare-edge /work/.ci-prebuilt/out/openflare-edge
+              elf="$(readelf --program-headers --dynamic --wide /work/.ci-prebuilt/out/openflare-edge)"
+              ! printf "%s\n" "$elf" | grep -E "INTERP|\(NEEDED\)"
+            '
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -99,7 +141,7 @@ jobs:
 
       - name: Publish image by digest
         id: image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/Dockerfile.edge
@@ -108,8 +150,8 @@ jobs:
             SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true,compression=gzip,compression-level=9
-          cache-from: type=registry,ref=${{ needs.prepare.outputs.image }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.image }}:buildcache-${{ matrix.arch }},mode=min,ignore-error=true
+          build-contexts: |
+            builder=.ci-prebuilt
 
       - name: Record image digest
         env:
@@ -119,7 +161,7 @@ jobs:
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '%s\n' "$DIGEST" > "image-digest-${ARCH}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: image-digest-${{ matrix.arch }}
           path: image-digest-${{ matrix.arch }}
@@ -134,15 +176,15 @@ jobs:
     permissions:
       packages: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: image-digest-*
           path: digests
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

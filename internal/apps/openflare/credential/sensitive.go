@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package credential seals and opens OpenFlare integration credentials.
 package credential
@@ -10,8 +10,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 )
 
 // Prefix identifies values encrypted with the current credential format.
@@ -32,8 +32,7 @@ func deriveKey(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Seal trims and encrypts plaintext when a session secret is configured.
-// Plaintext storage is preserved for installations without a session secret.
+// Seal trims and encrypts a credential using the configured session secret.
 func Seal(plaintext string) (string, error) {
 	plaintext = strings.TrimSpace(plaintext)
 	if plaintext == "" {
@@ -41,7 +40,7 @@ func Seal(plaintext string) (string, error) {
 	}
 	key := encryptionKey()
 	if key == "" {
-		return plaintext, nil
+		return "", errors.New("cannot encrypt sensitive field without session secret")
 	}
 	return sealWithKey(key, plaintext)
 }

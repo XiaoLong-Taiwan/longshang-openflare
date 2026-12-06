@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package exec manages remote shell command execution tasks dispatched to edge nodes.
 package exec
@@ -9,12 +9,14 @@ import (
 	"strings"
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/google/uuid"
 )
 
@@ -80,11 +82,11 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 	}
 
 	timeoutSeconds := normalizeExecTimeout(input.TimeoutSeconds)
-	nodes, err := repository.ListOpenFlareNodesByNodeIDs(ctx, requestedClients)
+	nodes, err := cpnode.ListNodesByNodeIDs(ctx, requestedClients)
 	if err != nil {
 		return nil, err
 	}
-	nodeByID := make(map[string]model.OpenFlareNode, len(nodes))
+	nodeByID := make(map[string]cpnode.OpenFlareNode, len(nodes))
 	for _, n := range nodes {
 		nodeByID[n.NodeID] = n
 	}
@@ -101,7 +103,7 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 
 	now := time.Now().UTC()
 	taskID := "exec-" + uuid.NewString()
-	initialResults := make([]model.OpenFlareExecTaskResult, 0, len(validClients))
+	initialResults := make([]nodeops.OpenFlareExecTaskResult, 0, len(validClients))
 	dispatchTargets := make([]string, 0, len(validClients))
 	offlineClients := make([]string, 0)
 
@@ -111,7 +113,7 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 		case n.IsQuarantined():
 			exitCode := -1
 			finished := now
-			initialResults = append(initialResults, model.OpenFlareExecTaskResult{
+			initialResults = append(initialResults, nodeops.OpenFlareExecTaskResult{
 				TaskID:     taskID,
 				Client:     clientID,
 				Result:     errExecNodeQuarantined,
@@ -123,7 +125,7 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 		case !isNodeReachable(&n, now):
 			exitCode := -1
 			finished := now
-			initialResults = append(initialResults, model.OpenFlareExecTaskResult{
+			initialResults = append(initialResults, nodeops.OpenFlareExecTaskResult{
 				TaskID:     taskID,
 				Client:     clientID,
 				Result:     errExecNodeOffline,
@@ -133,7 +135,7 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 			})
 			offlineClients = append(offlineClients, clientID)
 		default:
-			initialResults = append(initialResults, model.OpenFlareExecTaskResult{
+			initialResults = append(initialResults, nodeops.OpenFlareExecTaskResult{
 				TaskID:    taskID,
 				Client:    clientID,
 				Result:    "",
@@ -143,15 +145,15 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 		}
 	}
 
-	task := &model.OpenFlareExecTask{
+	task := &nodeops.OpenFlareExecTask{
 		TaskID:    taskID,
-		Clients:   model.StringSliceJSON(validClients),
+		Clients:   nodeops.StringSliceJSON(validClients),
 		Command:   input.Command,
 		CreatedBy: userID,
 		CreatedAt: now,
 	}
 	// Persist before dispatching so fast command completions never race database creation.
-	if err := repository.CreateOpenFlareExecTask(ctx, task, initialResults); err != nil {
+	if err := nodeops.CreateOpenFlareExecTask(ctx, task, initialResults); err != nil {
 		return nil, err
 	}
 
@@ -168,7 +170,7 @@ func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse,
 		}
 		offlineClients = append(offlineClients, clientID)
 		finished := time.Now().UTC()
-		if saveErr := repository.SaveOpenFlareExecTaskResult(ctx, taskID, clientID, errExecNodeDisconnected, -1, finished); saveErr != nil {
+		if saveErr := nodeops.SaveOpenFlareExecTaskResult(ctx, taskID, clientID, errExecNodeDisconnected, -1, finished); saveErr != nil {
 			logger.WarnF(ctx, "[Exec] failed to mark disconnected client result task=%s node=%s: %v", taskID, clientID, saveErr)
 		}
 		for i := range initialResults {
@@ -219,7 +221,7 @@ func RecordResult(ctx context.Context, nodeID string, payload protocol.RemoteExe
 		output = output[:maxExecOutputLength] + "\n...[output truncated]"
 	}
 	finishedAt := parseRFC3339OrNow(payload.FinishedAt)
-	return repository.SaveOpenFlareExecTaskResult(ctx, taskID, nodeID, output, payload.ExitCode, finishedAt)
+	return nodeops.SaveOpenFlareExecTaskResult(ctx, taskID, nodeID, output, payload.ExitCode, finishedAt)
 }
 
 // ListTasks returns recent remote execution tasks enriched with node names.
@@ -230,7 +232,7 @@ func ListTasks(ctx context.Context, limit int) ([]*TaskView, error) {
 	if limit > maxExecListLimit {
 		limit = maxExecListLimit
 	}
-	tasks, err := repository.ListOpenFlareExecTasks(ctx, limit)
+	tasks, err := nodeops.ListOpenFlareExecTasks(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +259,7 @@ func GetTask(ctx context.Context, taskID string) (*TaskView, error) {
 	if taskID == "" {
 		return nil, newValidationError(errExecTaskIDRequired)
 	}
-	task, err := repository.GetOpenFlareExecTaskByID(ctx, taskID)
+	task, err := nodeops.GetOpenFlareExecTaskByID(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -278,16 +280,16 @@ func DeleteTask(ctx context.Context, taskID string) error {
 	if taskID == "" {
 		return newValidationError(errExecTaskIDRequired)
 	}
-	return repository.DeleteOpenFlareExecTask(ctx, taskID)
+	return nodeops.DeleteOpenFlareExecTask(ctx, taskID)
 }
 
 // CleanupExpired purges remote execution tasks older than execRetentionDays.
 func CleanupExpired(ctx context.Context) (int64, error) {
 	cutoff := time.Now().UTC().AddDate(0, 0, -execRetentionDays)
-	return repository.DeleteOpenFlareExecTasksBefore(ctx, cutoff)
+	return nodeops.DeleteOpenFlareExecTasksBefore(ctx, cutoff)
 }
 
-func buildTaskView(task *model.OpenFlareExecTask, nameByID map[string]string) *TaskView {
+func buildTaskView(task *nodeops.OpenFlareExecTask, nameByID map[string]string) *TaskView {
 	clients := []string(task.Clients)
 	if clients == nil {
 		clients = []string{}
@@ -324,7 +326,7 @@ func loadNodeNames(ctx context.Context, idSet map[string]struct{}) map[string]st
 	for id := range idSet {
 		ids = append(ids, id)
 	}
-	nodes, err := repository.ListOpenFlareNodesByNodeIDs(ctx, ids)
+	nodes, err := cpnode.ListNodesByNodeIDs(ctx, ids)
 	if err != nil {
 		logger.WarnF(ctx, "[Exec] failed to resolve node names for remote exec tasks: %v", err)
 		return out
@@ -335,7 +337,7 @@ func loadNodeNames(ctx context.Context, idSet map[string]struct{}) map[string]st
 	return out
 }
 
-func isNodeReachable(n *model.OpenFlareNode, now time.Time) bool {
+func isNodeReachable(n *cpnode.OpenFlareNode, now time.Time) bool {
 	if ofws.IsAgentConnected(n.NodeID) {
 		return true
 	}

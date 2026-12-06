@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -31,8 +33,9 @@ func setupAgentAuthTestDB(t *testing.T) func() {
 	})
 	require.NoError(t, err)
 	require.NoError(t, sqliteDB.AutoMigrate(
-		&model.OpenFlareNode{},
+		&fixtures.OpenFlareNode{},
 		&model.SystemConfig{},
+		&fixtures.User{},
 	))
 
 	db.SetDB(sqliteDB)
@@ -50,7 +53,7 @@ func TestAuthenticateAccessToken(t *testing.T) {
 
 	ctx := context.Background()
 	now := time.Now()
-	require.NoError(t, db.DB(ctx).Create(&model.OpenFlareNode{
+	require.NoError(t, db.DB(ctx).Create(&fixtures.OpenFlareNode{
 		NodeID:      "node-auth-1",
 		Name:        "edge",
 		AccessToken: "valid-agent-token",
@@ -70,7 +73,7 @@ func TestAuthenticateAccessToken(t *testing.T) {
 		t.Cleanup(func() {
 			tokenCache.loadNodeByToken = originalLoader
 		})
-		tokenCache.loadNodeByToken = func(context.Context, string) (*model.OpenFlareNode, error) {
+		tokenCache.loadNodeByToken = func(context.Context, string) (*cpnode.OpenFlareNode, error) {
 			t.Fatal("db should not be queried for cached token")
 			return nil, nil
 		}
@@ -97,7 +100,7 @@ func TestAgentAuthMiddleware(t *testing.T) {
 
 	ctx := context.Background()
 	now := time.Now()
-	require.NoError(t, db.DB(ctx).Create(&model.OpenFlareNode{
+	require.NoError(t, db.DB(ctx).Create(&fixtures.OpenFlareNode{
 		NodeID:      "node-mw-1",
 		Name:        "edge",
 		AccessToken: "middleware-token",
@@ -144,7 +147,7 @@ func TestAgentRegisterAuthMiddleware(t *testing.T) {
 
 	ctx := context.Background()
 	now := time.Now()
-	require.NoError(t, db.DB(ctx).Create(&model.OpenFlareNode{
+	require.NoError(t, db.DB(ctx).Create(&fixtures.OpenFlareNode{
 		NodeID:      "node-register-1",
 		Name:        "edge",
 		AccessToken: "existing-node-token",
@@ -152,7 +155,7 @@ func TestAgentRegisterAuthMiddleware(t *testing.T) {
 		LastSeenAt:  &now,
 		NodeType:    "edge_node",
 	}).Error)
-	require.NoError(t, repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyAgentDiscoveryToken, "discovery-token"))
+	require.NoError(t, settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyAgentDiscoveryToken, "discovery-token"))
 
 	router := testhelper.NewTestGinEngine()
 	router.POST("/register", RegisterAuth(), func(c *gin.Context) {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netquality
 
@@ -12,10 +12,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/qualityapi"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/qualityapi"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 const (
@@ -40,11 +44,38 @@ type QualityProvider struct {
 	loader   func(ctx context.Context) (*Predictor, error)
 }
 
+var (
+	liveProvidersMu sync.Mutex
+	liveProviders   []*QualityProvider
+)
+
+func registerLiveQualityProvider(p *QualityProvider) {
+	if p == nil {
+		return
+	}
+	liveProvidersMu.Lock()
+	liveProviders = append(liveProviders, p)
+	liveProvidersMu.Unlock()
+}
+
+func clearLiveQualityProviders() {
+	liveProvidersMu.Lock()
+	providers := append([]*QualityProvider(nil), liveProviders...)
+	liveProvidersMu.Unlock()
+	for _, p := range providers {
+		if p != nil {
+			p.snapshot.Store(nil)
+		}
+	}
+}
+
 // NewQualityProvider constructs a QualityProvider backed by live database state.
 func NewQualityProvider() *QualityProvider {
-	return &QualityProvider{
+	p := &QualityProvider{
 		loader: LoadLivePredictor,
 	}
+	registerLiveQualityProvider(p)
+	return p
 }
 
 // NewStaticQualityProvider constructs a QualityProvider pinned to an in-memory Predictor (for tests/backtests).
@@ -79,6 +110,10 @@ func (p *QualityProvider) EvaluateNode(ctx context.Context, nodeID string, clien
 	if trimmedID == "" {
 		return qualityapi.DefaultFallbackQuality("")
 	}
+	if p.loader != nil && !settings.IsNetworkQualityEnabled(ctx) {
+		p.snapshot.Store(nil)
+		return qualityapi.DefaultFallbackQuality(trimmedID)
+	}
 	predictor := p.getPredictor(ctx)
 	if predictor == nil {
 		return qualityapi.DefaultFallbackQuality(trimmedID)
@@ -90,6 +125,13 @@ func (p *QualityProvider) EvaluateNode(ctx context.Context, nodeID string, clien
 func (p *QualityProvider) EvaluateNodes(ctx context.Context, nodeIDs []string, client qualityapi.ClientProfile) map[string]qualityapi.NodeLinkQuality {
 	out := make(map[string]qualityapi.NodeLinkQuality, len(nodeIDs))
 	if len(nodeIDs) == 0 {
+		return out
+	}
+	if p.loader != nil && !settings.IsNetworkQualityEnabled(ctx) {
+		p.snapshot.Store(nil)
+		for _, id := range nodeIDs {
+			out[id] = qualityapi.DefaultFallbackQuality(strings.TrimSpace(id))
+		}
 		return out
 	}
 	predictor := p.getPredictor(ctx)
@@ -114,6 +156,10 @@ func (p *QualityProvider) EvaluateNodes(ctx context.Context, nodeIDs []string, c
 
 // ExportSnapshot exports measured matrix rows and per-node priors in CompactQualitySnapshot v1 format.
 func (p *QualityProvider) ExportSnapshot(ctx context.Context, nodeIDs []string) (*qualityapi.CompactQualitySnapshot, error) {
+	if p.loader != nil && !settings.IsNetworkQualityEnabled(ctx) {
+		p.snapshot.Store(nil)
+		return qualityapi.FallbackProvider{}.ExportSnapshot(ctx, nodeIDs)
+	}
 	nodes, measuredRows, fallback, err := p.loadSnapshotInputs(ctx, nodeIDs)
 	if err != nil {
 		return nil, err
@@ -139,8 +185,8 @@ func (p *QualityProvider) ExportSnapshot(ctx context.Context, nodeIDs []string) 
 func (p *QualityProvider) loadSnapshotInputs(
 	ctx context.Context,
 	nodeIDs []string,
-) ([]model.OpenFlareNode, []*model.OpenFlareNetworkQualityMatrix, *qualityapi.CompactQualitySnapshot, error) {
-	if p.loader != nil && repository.Available(ctx) {
+) ([]cpnode.OpenFlareNode, []*networkquality.OpenFlareNetworkQualityMatrix, *qualityapi.CompactQualitySnapshot, error) {
+	if p.loader != nil && db.Available(ctx) {
 		if loaded, err := p.loader(ctx); err == nil && loaded != nil {
 			p.snapshot.Store(&predictorSnapshot{
 				predictor:  loaded,
@@ -152,26 +198,26 @@ func (p *QualityProvider) loadSnapshotInputs(
 
 	snap := p.snapshot.Load()
 	if snap != nil && snap.predictor != nil && p.loader == nil {
-		nodes := make([]model.OpenFlareNode, 0, len(snap.predictor.nodes))
+		nodes := make([]cpnode.OpenFlareNode, 0, len(snap.predictor.nodes))
 		for _, n := range snap.predictor.nodes {
 			nodes = append(nodes, n)
 		}
-		var measuredRows []*model.OpenFlareNetworkQualityMatrix
+		var measuredRows []*networkquality.OpenFlareNetworkQualityMatrix
 		for _, rows := range snap.predictor.rowsByNode {
 			measuredRows = append(measuredRows, rows...)
 		}
 		return nodes, measuredRows, nil, nil
 	}
 
-	if !repository.Available(ctx) {
+	if !db.Available(ctx) {
 		fb, err := qualityapi.FallbackProvider{}.ExportSnapshot(ctx, nodeIDs)
 		return nil, nil, fb, err
 	}
-	nodes, err := repository.ListOpenFlareNodes(ctx)
+	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	measuredRows, err := repository.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
+	measuredRows, err := networkquality.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -179,13 +225,13 @@ func (p *QualityProvider) loadSnapshotInputs(
 }
 
 func buildCompactQualityEntries(
-	measuredRows []*model.OpenFlareNetworkQualityMatrix,
+	measuredRows []*networkquality.OpenFlareNetworkQualityMatrix,
 	allowed map[string]bool,
 ) ([]qualityapi.CompactQualityEntry, map[string][]float64) {
 	entries := make([]qualityapi.CompactQualityEntry, 0, len(measuredRows))
 	extrasByNode := make(map[string][]float64)
 	for _, row := range measuredRows {
-		if row == nil || row.NodeID == "" || row.ClientASN == 0 || row.DataSource != model.QualityMatrixDataSourceMeasured {
+		if row == nil || row.NodeID == "" || row.ClientASN == 0 || row.DataSource != networkquality.QualityMatrixDataSourceMeasured {
 			continue
 		}
 		if len(allowed) > 0 && !allowed[row.NodeID] {
@@ -195,7 +241,7 @@ func buildCompactQualityEntries(
 			continue
 		}
 		p95 := row.EffectiveRTTMs
-		if row.MeasurementSource == model.NetworkQualitySourceTCPPassive {
+		if row.MeasurementSource == networkquality.SourceTCPPassive {
 			switch {
 			case row.ShortRTTP95Ms > p95 && row.ShortSampleCount >= p95MinSamples:
 				p95 = row.ShortRTTP95Ms
@@ -204,7 +250,7 @@ func buildCompactQualityEntries(
 			}
 		}
 		var p95Weight float64
-		if row.MeasurementSource == model.NetworkQualitySourceTCPPassive {
+		if row.MeasurementSource == networkquality.SourceTCPPassive {
 			p95Samples := row.TCPSampleCount
 			if row.ShortSampleCount >= p95MinSamples {
 				p95Samples = row.ShortSampleCount
@@ -252,7 +298,7 @@ func buildCompactQualityEntries(
 }
 
 func buildCompactNodePriors(
-	nodes []model.OpenFlareNode,
+	nodes []cpnode.OpenFlareNode,
 	allowed map[string]bool,
 	extrasByNode map[string][]float64,
 ) map[string]qualityapi.CompactNodePrior {
@@ -262,17 +308,20 @@ func buildCompactNodePriors(
 			continue
 		}
 		nodeDefaults[n.NodeID] = qualityapi.CompactNodePrior{
-			NetworkGroup: strings.TrimSpace(n.NetworkGroup),
-			ASN:          n.ASN,
-			Latitude:     n.GeoLatitude,
-			Longitude:    n.GeoLongitude,
-			MedianExtra:  round2(medianFloat64(extrasByNode[n.NodeID])),
+			ASN:         n.ASN,
+			Latitude:    n.GeoLatitude,
+			Longitude:   n.GeoLongitude,
+			MedianExtra: round2(medianFloat64(extrasByNode[n.NodeID])),
 		}
 	}
 	return nodeDefaults
 }
 
 func (p *QualityProvider) getPredictor(ctx context.Context) *Predictor {
+	if p.loader != nil && !settings.IsNetworkQualityEnabled(ctx) {
+		p.snapshot.Store(nil)
+		return nil
+	}
 	curGen := CurrentRollupGeneration()
 	now := time.Now().UTC()
 	if snap := p.snapshot.Load(); snap != nil && snap.predictor != nil {
@@ -280,7 +329,7 @@ func (p *QualityProvider) getPredictor(ctx context.Context) *Predictor {
 			return snap.predictor
 		}
 	}
-	if p.loader == nil || !repository.Available(ctx) {
+	if p.loader == nil || !db.Available(ctx) {
 		if snap := p.snapshot.Load(); snap != nil {
 			return snap.predictor
 		}
@@ -364,7 +413,7 @@ func mapPredictionToLinkQuality(nodeID string, res PredictionResult) qualityapi.
 }
 
 func tierFromAggregationLevel(level string) string {
-	if strings.EqualFold(strings.TrimSpace(level), model.QualityAggregationLevelRegion) {
+	if strings.EqualFold(strings.TrimSpace(level), networkquality.QualityAggregationLevelRegion) {
 		return qualityapi.SourceTierMeasuredRegion
 	}
 	return qualityapi.SourceTierMeasuredCountry

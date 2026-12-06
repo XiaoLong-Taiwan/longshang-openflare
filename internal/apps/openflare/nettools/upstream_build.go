@@ -1,13 +1,14 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
 import (
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
 	"sort"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
 )
 
 func buildLayeredUpstreamGraph(

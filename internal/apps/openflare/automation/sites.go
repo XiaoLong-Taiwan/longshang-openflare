@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -13,11 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/proxy_route"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/zone"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/proxy_route"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/zone"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 )
 
 // ZoneSummary identifies a registered root domain.
@@ -140,7 +141,7 @@ func summarizeDomainRecord(id, zoneID uint, hostname string, proxyRouteID, certI
 	return result
 }
 
-func summarizeDomain(item model.ZoneDomain) DomainSummary {
+func summarizeDomain(item cpsite.ZoneDomain) DomainSummary {
 	return summarizeDomainRecord(item.ID, item.ZoneID, item.Domain, item.ProxyRouteID, item.CertID)
 }
 
@@ -279,7 +280,7 @@ func createDomain(ctx context.Context, _ identity, input map[string]string) (any
 // @x-automation {"cli":"certificate list","scope":"sites:read","effect":"read"}
 // @Router /api/v1/automation/certificates [get]
 func listCertificates(ctx context.Context, _ identity, _ map[string]string) (any, *operationError) {
-	items, err := repository.ListTLSCertificates(ctx)
+	items, err := cpcert.ListCertificates(ctx)
 	if err != nil {
 		return nil, operationFailed(ctx, "list certificates", err)
 	}

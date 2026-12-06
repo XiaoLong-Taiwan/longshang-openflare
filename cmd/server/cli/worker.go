@@ -1,14 +1,14 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cli
 
 import (
 	"log"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task/worker"
-	"github.com/Rain-kl/Wavelet/internal/platform/bootstrap"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task/worker"
+	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
 	"github.com/spf13/cobra"
 )
 

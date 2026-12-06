@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package netintel manages runtime loading, hot reload, synchronization, and queries
 // for OpenFlare's network intelligence databases (GeoIP/ASN MMDB, bgp.tools, optional CAIDA).
@@ -8,22 +8,26 @@ package netintel
 import (
 	"context"
 	"io/fs"
+	"runtime/debug"
 	"strings"
 	"sync"
 
-	geodata "github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip/data"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/platform/lifecycle"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	geodata "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip/data"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 	"github.com/google/uuid"
 )
 
 const (
 	defaultDataDir      = "data/netintel"
 	reloadPubSubChannel = "netintel:reloaded"
+	pubsubActionReload  = "reload"
+	pubsubActionUnload  = "unload"
 )
 
 var (
@@ -63,7 +67,7 @@ func SetManagerForTest(mgr *pkgnetintel.Manager) func() {
 }
 
 func resolveDataDir(ctx context.Context) string {
-	cfg, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelDataDir)
+	cfg, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelDataDir)
 	if err == nil && strings.TrimSpace(cfg.Value) != "" {
 		return strings.TrimSpace(cfg.Value)
 	}
@@ -79,9 +83,14 @@ func readFallbackCountryMMDB() []byte {
 }
 
 // Init loads NetIntel databases from the configured directory (with embedded GeoIP fallback)
-// and subscribes to Redis hot-reload notifications across controller replicas.
+// when network quality analysis is enabled, and subscribes to Redis hot-reload notifications across replicas.
 func Init(ctx context.Context) error {
 	initOnce.Do(func() {
+		startReloadSubscriber(ctx)
+		if !settings.IsNetworkQualityEnabled(ctx) {
+			logger.InfoF(ctx, "[NetIntel] skipped initial dataset load because network quality analysis is disabled")
+			return
+		}
 		dir := resolveDataDir(ctx)
 		if err := currentManager().LoadFromDir(dir, readFallbackCountryMMDB()); err != nil {
 			lastInitErr = err
@@ -89,22 +98,45 @@ func Init(ctx context.Context) error {
 		} else {
 			logger.InfoF(ctx, "[NetIntel] loaded datasets from %q (%d entries tracked)", dir, len(Statuses()))
 		}
-		startReloadSubscriber(ctx)
 	})
 	return lastInitErr
 }
 
 // Reload reloads the active NetIntel databases from disk and broadcasts the update over Redis.
+// When network quality analysis is disabled, it unloads any in-memory datasets instead.
 func Reload(ctx context.Context) error {
+	if !settings.IsNetworkQualityEnabled(ctx) {
+		Unload(ctx)
+		return nil
+	}
 	if err := reloadLocal(ctx, resolveDataDir(ctx)); err != nil {
 		return err
 	}
-	if db.Redis != nil {
-		if err := db.Redis.Publish(ctx, db.PrefixedKey(reloadPubSubChannel), instancePubID).Err(); err != nil {
-			logger.WarnF(ctx, "[NetIntel] failed to publish reload notification: %v", err)
-		}
-	}
+	publishReloadNotification(ctx, pubsubActionReload)
 	return nil
+}
+
+// Unload drops any loaded in-memory NetIntel datasets locally and broadcasts unload to controller replicas.
+func Unload(ctx context.Context) {
+	unloadLocal(ctx)
+	publishReloadNotification(ctx, pubsubActionUnload)
+}
+
+func unloadLocal(ctx context.Context) {
+	if currentManager().Unload() {
+		debug.FreeOSMemory()
+		logger.InfoF(ctx, "[NetIntel] unloaded datasets and released memory")
+	}
+}
+
+func publishReloadNotification(ctx context.Context, action string) {
+	if db.Redis == nil {
+		return
+	}
+	payload := instancePubID + ":" + action
+	if err := db.Redis.Publish(ctx, db.PrefixedKey(reloadPubSubChannel), payload).Err(); err != nil {
+		logger.WarnF(ctx, "[NetIntel] failed to publish %s notification: %v", action, err)
+	}
 }
 
 // ReloadFromDir reloads datasets from an explicit directory without broadcasting over Redis.
@@ -134,7 +166,7 @@ func startReloadSubscriber(ctx context.Context) {
 		subCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		channel := db.PrefixedKey(reloadPubSubChannel)
 		sub := client.Subscribe(subCtx, channel)
-		lifecycle.OnShutdown("netintel dataset reload subscriber", func(context.Context) error {
+		lifecycle.OnShutdownPhase("netintel dataset reload subscriber", lifecycle.PhaseInfra, func(context.Context) error {
 			cancel()
 			return sub.Close()
 		})
@@ -145,7 +177,16 @@ func startReloadSubscriber(ctx context.Context) {
 				}
 			}()
 			for msg := range sub.Channel() {
-				if strings.TrimSpace(msg.Payload) == instancePubID {
+				sender, action, hasAction := strings.Cut(strings.TrimSpace(msg.Payload), ":")
+				if sender == instancePubID {
+					continue
+				}
+				if hasAction && action == pubsubActionUnload {
+					unloadLocal(subCtx)
+					continue
+				}
+				if !settings.IsNetworkQualityEnabled(subCtx) {
+					unloadLocal(subCtx)
 					continue
 				}
 				_ = reloadLocal(subCtx, resolveDataDir(subCtx))
@@ -201,7 +242,7 @@ func DataDir() string {
 
 // EnrichNodeASN populates ASN and ASNOrg on node using the active NetIntel databases.
 // Returns true when either field changed.
-func EnrichNodeASN(node *model.OpenFlareNode) bool {
+func EnrichNodeASN(node *cpnode.OpenFlareNode) bool {
 	if node == nil {
 		return false
 	}

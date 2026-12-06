@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
@@ -8,12 +8,13 @@ import (
 	"context"
 	"errors"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 
-	otel_trace "github.com/Rain-kl/Wavelet/pkg/trace"
+	"github.com/Rain-kl/OpenFlare/internal/shared"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+
+	otel_trace "github.com/Rain-kl/OpenFlare/pkg/trace"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
@@ -29,32 +30,21 @@ type loginRequiredAuditLog struct {
 	Referer    string `json:"referer"`
 }
 
-func getUserByToken(ctx context.Context, tokenStr string) (*model.User, *model.AccessToken, error) {
-	tokenHash := model.HashToken(tokenStr)
-	tokenRecord, err := GetCachedToken(ctx, tokenHash)
+func getUserByToken(ctx context.Context, tokenStr string) (*identity.User, *identity.AccessToken, error) {
+	tokenHash := identity.HashToken(tokenStr)
+	tokenRecord, err := identity.GetAccessTokenByHash(ctx, tokenHash)
 	if err != nil {
-		dbToken, err := repository.GetAccessTokenByHash(ctx, tokenHash)
-		if err != nil {
-			return nil, nil, err
-		}
-		tokenRecord = &dbToken
-		SetCachedToken(ctx, tokenHash, tokenRecord)
+		return nil, nil, err
 	}
-
-	user, err := GetCachedUser(ctx, tokenRecord.UserID)
-	if err != nil || !user.IsActive {
-		dbUser, err := repository.GetActiveUserByID(ctx, tokenRecord.UserID)
-		if err != nil {
-			return nil, nil, err
-		}
-		user = &dbUser
-		SetCachedUser(ctx, tokenRecord.UserID, user)
+	user, err := identity.GetActiveUserByID(db.WithPrimaryReads(ctx), tokenRecord.UserID)
+	if err != nil {
+		return nil, nil, err
 	}
-	return user, tokenRecord, nil
+	return &user, &tokenRecord, nil
 }
 
 // GetUserFromRequest 校验 Access Token 或 Session 并返回用户对象，如果未登录或用户失效则返回 error
-func GetUserFromRequest(c *gin.Context) (*model.User, error) {
+func GetUserFromRequest(c *gin.Context) (*identity.User, error) {
 	ctx := c.Request.Context()
 
 	// check token in headers
@@ -70,7 +60,7 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 	if tokenStr != "" {
 		if user, tokenRecord, err := getUserByToken(ctx, tokenStr); err == nil {
 			// 强行阻止 system 用户任何会话/Token 鉴权通过
-			if user.Username == "system" {
+			if user.Username == systemUsername {
 				return nil, errors.New("system user is not allowed to login")
 			}
 			SetToContext(c, TokenAuthKey, true)
@@ -88,7 +78,7 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 	user, err := GetCachedUser(ctx, userID)
 	if err != nil || !user.IsActive {
 		// load user from db to make sure is active
-		dbUser, loadErr := repository.GetActiveUserByID(ctx, userID)
+		dbUser, loadErr := identity.GetActiveUserByID(ctx, userID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -110,7 +100,7 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 	SetToContext(c, TokenAdminKey, false)
 
 	// 强行阻止 system 用户任何会话/Token 鉴权通过
-	if user.Username == "system" {
+	if user.Username == systemUsername {
 		return nil, errors.New("system user is not allowed to login")
 	}
 

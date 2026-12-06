@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -12,11 +12,11 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,14 +129,14 @@ func TestRuleGroupSitesHandlersListAndRemoveSelectedBindings(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	conn := db.DB(ctx)
-	require.NoError(t, conn.AutoMigrate(&model.ProxyRoute{}, &model.ZoneDomain{}))
-	routes := []model.ProxyRoute{
+	require.NoError(t, conn.AutoMigrate(&fixtures.ProxyRoute{}, &fixtures.ZoneDomain{}))
+	routes := []fixtures.ProxyRoute{
 		{SiteName: "Alpha", OriginURL: "https://origin.example"},
 		{SiteName: "Beta", OriginURL: "https://origin.example"},
 		{SiteName: "Gamma", OriginURL: "https://origin.example"},
 	}
 	require.NoError(t, conn.Create(&routes).Error)
-	require.NoError(t, conn.Create(&model.ZoneDomain{ZoneID: 1, ProxyRouteID: &routes[0].ID, Domain: "alpha.example"}).Error)
+	require.NoError(t, conn.Create(&fixtures.ZoneDomain{ZoneID: 1, ProxyRouteID: &routes[0].ID, Domain: "alpha.example"}).Error)
 
 	group, err := CreateRule(ctx, CreateRuleInput{Name: "guard"})
 	require.NoError(t, err)
@@ -144,12 +144,12 @@ func TestRuleGroupSitesHandlersListAndRemoveSelectedBindings(t *testing.T) {
 	require.NoError(t, err)
 	last, err := CreateRule(ctx, CreateRuleInput{Name: "last"})
 	require.NoError(t, err)
-	require.NoError(t, repository.ReplaceOpenFlareWAFSiteRuleGroupBindings(ctx, routes[0].ID, []uint{other.ID, group.ID, last.ID}))
-	require.NoError(t, repository.ReplaceOpenFlareWAFSiteRuleGroupBindings(ctx, routes[1].ID, []uint{group.ID}))
-	require.NoError(t, repository.ReplaceOpenFlareWAFSiteRuleGroupBindings(ctx, routes[2].ID, []uint{group.ID}))
-	require.NoError(t, conn.Create(&model.OpenFlareWAFRuleGroupBinding{RuleGroupID: group.ID, ProxyRouteID: 999}).Error)
+	require.NoError(t, cpsecurity.ReplaceWAFSiteRuleGroupBindings(ctx, routes[0].ID, []uint{other.ID, group.ID, last.ID}))
+	require.NoError(t, cpsecurity.ReplaceWAFSiteRuleGroupBindings(ctx, routes[1].ID, []uint{group.ID}))
+	require.NoError(t, cpsecurity.ReplaceWAFSiteRuleGroupBindings(ctx, routes[2].ID, []uint{group.ID}))
+	require.NoError(t, conn.Create(&fixtures.OpenFlareWAFRuleGroupBinding{RuleGroupID: group.ID, ProxyRouteID: 999}).Error)
 	require.NoError(t, EnsureDefaultRuleGroup(ctx))
-	global, err := repository.GetGlobalOpenFlareWAFRuleGroup(ctx)
+	global, err := cpsecurity.GetGlobalWAFRuleGroup(ctx)
 	require.NoError(t, err)
 
 	router := gin.New()
@@ -224,7 +224,7 @@ func TestSaveRuleGraphValidationAndRevisionConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), updated.Revision)
 	_, err = SaveRuleGraph(ctx, rule.ID, SaveRuleGraphInput{Revision: rule.Revision, Graph: DefaultRuleGraph()})
-	assert.ErrorIs(t, err, model.ErrWAFRuleRevisionConflict)
+	assert.ErrorIs(t, err, cpsecurity.ErrWAFRuleRevisionConflict)
 }
 
 func TestReplaceSiteRuleGroupsPreservesOrderAndRejectsGlobal(t *testing.T) {
@@ -232,7 +232,7 @@ func TestReplaceSiteRuleGroupsPreservesOrderAndRejectsGlobal(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	require.NoError(t, db.DB(ctx).Create(&model.OriginProxyRoute{ID: 7, Domain: "example.com"}).Error)
+	require.NoError(t, db.DB(ctx).Create(&fixtures.ProxyRoute{ID: 7, SiteName: "example.com"}).Error)
 	first, err := CreateRule(ctx, CreateRuleInput{Name: "first"})
 	require.NoError(t, err)
 	second, err := CreateRule(ctx, CreateRuleInput{Name: "second"})
@@ -245,11 +245,11 @@ func TestReplaceSiteRuleGroupsPreservesOrderAndRejectsGlobal(t *testing.T) {
 	assert.Equal(t, []uint{third.ID, first.ID, second.ID}, view.AppliedIDs)
 
 	require.NoError(t, EnsureDefaultRuleGroup(ctx))
-	global, err := repository.GetGlobalOpenFlareWAFRuleGroup(ctx)
+	global, err := cpsecurity.GetGlobalWAFRuleGroup(ctx)
 	require.NoError(t, err)
 	_, err = ReplaceSiteRuleGroups(ctx, 7, []uint{global.ID, second.ID})
 	require.Error(t, err)
-	require.NotErrorIs(t, err, model.ErrWAFRuleRevisionConflict)
+	require.NotErrorIs(t, err, cpsecurity.ErrWAFRuleRevisionConflict)
 	assert.Equal(t, []uint{third.ID, first.ID, second.ID}, mustListSiteRuleGroupIDs(t, ctx, 7))
 }
 

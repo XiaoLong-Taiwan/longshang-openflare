@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tls
 
@@ -10,12 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/credential"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/tls/acme"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/credential"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls/acme"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 const (
@@ -31,7 +32,7 @@ var (
 )
 
 // SetObtainCertificateFuncForTest swaps the async obtain implementation for tests.
-func SetObtainCertificateFuncForTest(fn func(context.Context, *model.TLSCertificate) error) func() {
+func SetObtainCertificateFuncForTest(fn func(context.Context, *cpcert.TLSCertificate) error) func() {
 	previous := obtainTLSCertificate
 	obtainTLSCertificate = fn
 	return func() {
@@ -40,7 +41,7 @@ func SetObtainCertificateFuncForTest(fn func(context.Context, *model.TLSCertific
 }
 
 // SetRevokeCertificateFuncForTest swaps the ACME revocation implementation for tests.
-func SetRevokeCertificateFuncForTest(fn func(context.Context, *model.TLSCertificate, string, uint) error) func() {
+func SetRevokeCertificateFuncForTest(fn func(context.Context, *cpcert.TLSCertificate, string, uint) error) func() {
 	previous := revokeTLSCertificate
 	revokeTLSCertificate = fn
 	return func() {
@@ -48,10 +49,10 @@ func SetRevokeCertificateFuncForTest(fn func(context.Context, *model.TLSCertific
 	}
 }
 
-func obtainCertificate(ctx context.Context, cert *model.TLSCertificate) error {
+func obtainCertificate(ctx context.Context, cert *cpcert.TLSCertificate) error {
 	task.AppendLog(ctx, "[Renewal] Starting renewal; setting application status to applying...")
 	cert.ApplyStatus = tlsApplyStatusApplying
-	if err := repository.SaveTLSCertificate(ctx, cert); err != nil {
+	if err := cpcert.SaveCertificate(ctx, cert); err != nil {
 		return err
 	}
 
@@ -62,13 +63,13 @@ func obtainCertificate(ctx context.Context, cert *model.TLSCertificate) error {
 	}
 
 	task.AppendLog(ctx, "[Renewal] Resolving DNS account information (ID=%d)...", cert.DNSAccountID)
-	dnsAccount, err := repository.GetDNSAccountByID(ctx, cert.DNSAccountID)
+	dnsType, encryptedDNSAuth, err := dnsaccount.EncryptedCredential(ctx, cert.DNSAccountID)
 	if err != nil {
 		return updateCertError(ctx, cert, fmt.Sprintf("Failed to get DNS account: %v", err))
 	}
 
 	task.AppendLog(ctx, "[Renewal] Decrypting DNS account credentials and ACME account private key...")
-	dnsAuth, err := credential.Open(dnsAccount.Authorization)
+	dnsAuth, err := credential.Open(encryptedDNSAuth)
 	if err != nil {
 		return updateCertError(ctx, cert, fmt.Sprintf("Failed to decrypt DNS credentials: %v", err))
 	}
@@ -86,7 +87,7 @@ func obtainCertificate(ctx context.Context, cert *model.TLSCertificate) error {
 		acmeAccount.Email,
 		acmePrivateKey,
 		acmeAccount.URL,
-		dnsAccount.Type,
+		dnsType,
 		dnsAuth,
 		cert.DNS1,
 		cert.DNS2,
@@ -113,7 +114,7 @@ func obtainCertificate(ctx context.Context, cert *model.TLSCertificate) error {
 	return nil
 }
 
-func revokeCertificate(ctx context.Context, cert *model.TLSCertificate, oldCertPEM string, reason uint) error {
+func revokeCertificate(ctx context.Context, cert *cpcert.TLSCertificate, oldCertPEM string, reason uint) error {
 	if strings.TrimSpace(oldCertPEM) == "" {
 		return nil
 	}
@@ -131,10 +132,10 @@ func revokeCertificate(ctx context.Context, cert *model.TLSCertificate, oldCertP
 	return acme.RevokeSSL(acmeAccount.Email, acmePrivateKey, acmeAccount.URL, oldCertPEM, reason)
 }
 
-func updateCertError(ctx context.Context, cert *model.TLSCertificate, message string) error {
+func updateCertError(ctx context.Context, cert *cpcert.TLSCertificate, message string) error {
 	cert.ApplyStatus = "error"
 	cert.ApplyMessage = message
-	if err := repository.SaveTLSCertificate(ctx, cert); err != nil {
+	if err := cpcert.SaveCertificate(ctx, cert); err != nil {
 		return err
 	}
 	return fmt.Errorf("%s", message)
@@ -165,8 +166,8 @@ func splitAcmeDomains(primaryDomain, otherDomains string) []string {
 }
 
 // CertificatesDueForRenewal returns ACME certificates that should be renewed at the given time.
-func CertificatesDueForRenewal(certificates []model.TLSCertificate, now time.Time) []model.TLSCertificate {
-	due := make([]model.TLSCertificate, 0)
+func CertificatesDueForRenewal(certificates []cpcert.TLSCertificate, now time.Time) []cpcert.TLSCertificate {
+	due := make([]cpcert.TLSCertificate, 0)
 	for _, cert := range certificates {
 		if !cert.AutoRenew || cert.Provider != tlsProviderACME || cert.ApplyStatus == tlsApplyStatusApplying {
 			continue

@@ -1,0 +1,618 @@
+pub(crate) mod cache;
+pub(crate) mod compute_paths;
+mod listener;
+mod request;
+mod request_preview;
+mod responses;
+mod upstream;
+
+pub use listener::run_server;
+
+use crate::{
+    config::{AppliedConfig, SnapshotStore},
+    policy::{self, RateLimiter},
+    protocol::config::TunnelEdgeRelayEndpoint,
+    runtime::{performance::LivePolicy, tunnel_routing::LiveTunnelRouting},
+    telemetry::{AccessLogBuffer, NodeAccessLog},
+};
+use async_trait::async_trait;
+use pingora::{
+    Error, Result,
+    cache::{CacheMeta, ForcedFreshness, storage::HitHandler},
+    proxy::{ProxyHttp, Session},
+    upstreams::peer::HttpPeer,
+};
+use pingora_error::ErrorType::{HTTPStatus, InternalError};
+use pingora_http::ResponseHeader;
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug)]
+pub struct RequestLogContext {
+    started_at: Instant,
+    host: String,
+    path: String,
+    remote_addr: String,
+    user_agent: String,
+    snapshot: Option<Arc<AppliedConfig>>,
+    upstream_index: usize,
+    upstream_start: usize,
+    tunnel_relays: Vec<TunnelEdgeRelayEndpoint>,
+    using_tunnel_attachment: bool,
+    compute_release: Option<crate::control::compute_routing::ActiveRelease>,
+    compute_deployment: Option<u64>,
+    remote_compute: Option<compute_paths::RemoteRequest>,
+    remote_ip: String,
+    https: bool,
+    request_header_bytes: usize,
+    request_limit: u64,
+    request_bytes: u64,
+    response_rate: u64,
+    next_response_write: Option<Instant>,
+    cache_request_sent_at: Option<Instant>,
+    cache_validation: Option<ResponseHeader>,
+    cache_validation_changed_vary: bool,
+    origin_error_body: Option<bytes::Bytes>,
+    origin_error_replaced: bool,
+    permit: Option<policy::RequestPermit>,
+    pow_cookie: Option<String>,
+    waf: Option<policy::WafAudit>,
+}
+
+impl Default for RequestLogContext {
+    fn default() -> Self {
+        Self {
+            started_at: Instant::now(),
+            host: String::new(),
+            path: String::new(),
+            remote_addr: String::new(),
+            user_agent: String::new(),
+            snapshot: None,
+            upstream_index: 0,
+            upstream_start: 0,
+            tunnel_relays: Vec::new(),
+            using_tunnel_attachment: false,
+            compute_release: None,
+            compute_deployment: None,
+            remote_compute: None,
+            remote_ip: String::new(),
+            https: false,
+            request_header_bytes: 0,
+            request_limit: 0,
+            request_bytes: 0,
+            response_rate: 0,
+            next_response_write: None,
+            cache_request_sent_at: None,
+            cache_validation: None,
+            cache_validation_changed_vary: false,
+            origin_error_body: None,
+            origin_error_replaced: false,
+            permit: None,
+            pow_cookie: None,
+            waf: None,
+        }
+    }
+}
+
+impl RequestLogContext {
+    fn new(session: &Session, host: &str) -> Self {
+        let req = session.req_header();
+        let path = req.uri.path_and_query().map_or("", |value| value.as_str());
+        let header_bytes = req
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len() + 4)
+            .sum::<usize>();
+        Self {
+            host: host.to_owned(),
+            path: path.to_owned(),
+            request_header_bytes: header_bytes + req.method.as_str().len() + path.len() + 14,
+            https: session
+                .as_downstream()
+                .digest()
+                .is_some_and(|digest| digest.ssl_digest.is_some()),
+            remote_addr: session
+                .as_downstream()
+                .client_addr()
+                .and_then(|addr| addr.as_inet())
+                .map(|addr| addr.ip().to_string())
+                .unwrap_or_default(),
+            user_agent: req
+                .headers
+                .get("user-agent")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+pub struct DataPlaneState {
+    pub shared: SnapshotStore,
+    pub keys: crate::config::CertificateKeyRing,
+    pub state_dir: PathBuf,
+    pub listeners: crate::runtime::Listeners,
+    pub access_logs: AccessLogBuffer,
+}
+
+pub struct ProxyService {
+    cache: cache::EdgeCache,
+    state: SnapshotStore,
+    rate_limiter: RateLimiter,
+    login_limiter: RateLimiter,
+    connections: policy::ConcurrencyLimiter,
+    pages_releases: crate::pages::PagesReleases,
+    pages_ofpd: crate::pages::ofpd::Reader,
+    mesh: Arc<std::sync::OnceLock<Arc<crate::mesh::Mesh>>>,
+    geo_ip: crate::geoip::GeoIpStore,
+    pow: policy::PowState,
+    access_logs: AccessLogBuffer,
+    performance: LivePolicy,
+    tunnel_routing: LiveTunnelRouting,
+    tunnel_ingress: Arc<crate::runtime::tunnel_ingress::TunnelIngress>,
+    compute_ingress: Option<crate::control::compute::Ingress>,
+    compute_routes: crate::control::compute_routing::RemoteRoutes,
+    compute_paths: compute_paths::PathQuality,
+    compute_observations: crate::control::compute_probe::ObservationRecorder,
+}
+
+#[async_trait]
+impl ProxyHttp for ProxyService {
+    type CTX = RequestLogContext;
+
+    fn new_ctx(&self) -> Self::CTX {
+        RequestLogContext::default()
+    }
+
+    async fn upstream_peer(
+        &self,
+        session: &mut Session,
+        ctx: &mut Self::CTX,
+    ) -> Result<Box<HttpPeer>> {
+        self.select_upstream(session, ctx).await
+    }
+
+    fn fail_to_connect(
+        &self,
+        session: &mut Session,
+        peer: &HttpPeer,
+        ctx: &mut Self::CTX,
+        error: Box<Error>,
+    ) -> Box<Error> {
+        self.retry_upstream(session, peer, ctx, error)
+    }
+
+    fn error_while_proxy(
+        &self,
+        peer: &HttpPeer,
+        session: &mut Session,
+        error: Box<Error>,
+        ctx: &mut Self::CTX,
+        client_reused: bool,
+    ) -> Box<Error> {
+        let mut error = error.more_context(format!("Peer: {peer}"));
+        if ctx.compute_deployment.is_some() {
+            if let Some(attempt) = ctx
+                .remote_compute
+                .as_mut()
+                .and_then(|remote| remote.attempt.as_mut())
+            {
+                attempt.transport_error = error.esource() == &pingora_error::ErrorSource::Upstream;
+            }
+            if crate::compute::admission_failed(&error) {
+                error = Error::because(HTTPStatus(503), "compute executor is unreachable", error);
+            } else if matches!(
+                error.etype(),
+                pingora_error::ErrorType::ReadTimedout | pingora_error::ErrorType::WriteTimedout
+            ) {
+                error = Error::because(HTTPStatus(504), "compute invocation timed out", error);
+            }
+            error.set_retry(false);
+        } else if ctx.using_tunnel_attachment
+            || !session.req_header().method.is_idempotent()
+            || session.as_ref().retry_buffer_truncated()
+        {
+            error.set_retry(false);
+        } else {
+            error.retry.decide_reuse(client_reused);
+        }
+        error
+    }
+
+    async fn connected_to_upstream(
+        &self,
+        _: &mut Session,
+        reused: bool,
+        _: &HttpPeer,
+        #[cfg(unix)] _: std::os::unix::io::RawFd,
+        #[cfg(windows)] _: std::os::windows::io::RawSocket,
+        _: Option<&pingora::protocols::Digest>,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if let Some(attempt) = ctx
+            .remote_compute
+            .as_mut()
+            .and_then(|remote| remote.attempt.as_mut())
+        {
+            attempt.connected = Some(attempt.started.elapsed());
+            attempt.reused = reused;
+        }
+        Ok(())
+    }
+
+    async fn upstream_response_filter(
+        &self,
+        session: &mut Session,
+        response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if session.cache.enabled() && response.status == http::StatusCode::NOT_MODIFIED {
+            ctx.cache_validation_changed_vary =
+                session.cache.maybe_cache_meta().is_some_and(|meta| {
+                    cache::validation_changes_vary(meta.response_header(), response)
+                });
+            ctx.cache_validation = Some(response.clone());
+        }
+        let write_succeeded = !session.req_header().method.is_safe()
+            && (response.status.is_success() || response.status.is_redirection());
+        if write_succeeded || ctx.cache_validation_changed_vary {
+            if let Some(route) = ctx
+                .snapshot
+                .as_ref()
+                .and_then(|config| config.route_for_host(&ctx.host))
+                .filter(|route| route.cache.is_some() && !route.is_pages())
+            {
+                self.cache
+                    .notify_write(route.id, &ctx.host, session.req_header());
+            }
+        }
+        if let Some(attempt) = ctx
+            .remote_compute
+            .as_mut()
+            .and_then(|remote| remote.attempt.as_mut())
+        {
+            if !response.status.is_informational() {
+                attempt
+                    .first_response
+                    .get_or_insert_with(|| (attempt.started.elapsed(), response.status));
+                attempt.probe_reply = response
+                    .headers
+                    .get(openflare_compute_call::PROBE_REPLY_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                attempt.relay_error = response
+                    .headers
+                    .get(openflare_compute_call::RELAY_ERROR_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+            }
+        }
+        Ok(())
+    }
+
+    async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
+        self.handle_request(session, ctx).await
+    }
+
+    async fn request_body_filter(
+        &self,
+        session: &mut Session,
+        body: &mut Option<bytes::Bytes>,
+        _: bool,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if session.was_upgraded() {
+            return Ok(());
+        }
+        ctx.request_bytes = ctx
+            .request_bytes
+            .saturating_add(body.as_ref().map_or(0, |chunk| chunk.len() as u64));
+        if ctx.request_limit != 0 && ctx.request_bytes > ctx.request_limit {
+            return Err(Error::explain(
+                HTTPStatus(413),
+                "request body exceeds the configured limit",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn response_filter(
+        &self,
+        session: &mut Session,
+        response: &mut ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        if ctx.cache_validation_changed_vary {
+            if let Some(validation) = ctx.cache_validation.as_ref() {
+                cache::use_validation_vary(response, validation)?;
+            }
+        }
+        self.filter_response(session, response, ctx).await
+    }
+
+    fn response_body_filter(
+        &self,
+        session: &mut Session,
+        body: &mut Option<bytes::Bytes>,
+        end: bool,
+        ctx: &mut Self::CTX,
+    ) -> Result<Option<Duration>> {
+        self.filter_response_body(session, body, end, ctx)
+    }
+
+    async fn fail_to_proxy(
+        &self,
+        session: &mut Session,
+        error: &Error,
+        ctx: &mut Self::CTX,
+    ) -> pingora::proxy::FailToProxy {
+        self.respond_to_failure(session, error, ctx).await
+    }
+
+    fn request_cache_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
+        if let Some(snapshot) = ctx.snapshot.as_ref() {
+            if let Some(policy) = snapshot.config.cache.as_ref() {
+                if let Some(route) = snapshot
+                    .route_for_host(&ctx.host)
+                    .filter(|route| !route.is_pages())
+                {
+                    if route.is_compute()
+                        && (ctx
+                            .compute_release
+                            .as_ref()
+                            .is_none_or(|release| release.rolling)
+                            || !cache::allows_compute_request(session.req_header()))
+                    {
+                        return Ok(());
+                    }
+                    if let Some(route_cache) = route.cache.as_ref() {
+                        if route.site_auth_ttl_hours == 0 && !route.basic_auth_enabled {
+                            let performance = self.performance.current();
+                            self.cache.enable(
+                                session,
+                                policy,
+                                route_cache,
+                                performance.policy.settings.as_ref().map(|s| &s.cache),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cache_key_callback(
+        &self,
+        session: &Session,
+        ctx: &mut Self::CTX,
+    ) -> Result<pingora::cache::CacheKey> {
+        let snapshot = ctx
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| Error::explain(InternalError, "cache snapshot disappeared"))?;
+        let max_object = session.cache.max_file_size_bytes().unwrap_or_default();
+        let route = snapshot
+            .route_for_host(&ctx.host)
+            .ok_or_else(|| Error::explain(InternalError, "cache route disappeared"))?;
+        let route_revision = snapshot
+            .cache_routes
+            .get(&route.id)
+            .ok_or_else(|| Error::explain(InternalError, "cache route revision disappeared"))?;
+        let release_namespace = ctx.compute_release.as_ref().map(|release| {
+            format!(
+                "{}/compute/{}/{}",
+                route_revision, release.deployment_id, release.release_sequence
+            )
+        });
+        let mut key = cache::key(
+            session.req_header(),
+            if ctx.https { "https" } else { "http" },
+            &ctx.host,
+            release_namespace.as_deref().unwrap_or(route_revision),
+            max_object,
+        );
+        self.cache
+            .bind_resource(&mut key, route.id, &ctx.host, session.req_header());
+        Ok(key)
+    }
+
+    async fn proxy_upstream_filter(
+        &self,
+        session: &mut Session,
+        _: &mut Self::CTX,
+    ) -> Result<bool> {
+        if cache::only_if_cached(session.req_header()) {
+            return Err(Error::explain(
+                HTTPStatus(504),
+                "only-if-cached request has no usable cached response",
+            ));
+        }
+        Ok(true)
+    }
+
+    fn cache_vary_filter(
+        &self,
+        meta: &pingora::cache::CacheMeta,
+        _: &mut Self::CTX,
+        request: &pingora_http::RequestHeader,
+    ) -> Option<pingora::cache::key::HashBinary> {
+        cache::variance(meta, request)
+    }
+
+    async fn cache_hit_filter(
+        &self,
+        session: &mut Session,
+        meta: &CacheMeta,
+        _: &mut HitHandler,
+        _: bool,
+        _: &mut Self::CTX,
+    ) -> Result<Option<ForcedFreshness>> {
+        Ok(
+            cache::request_requires_revalidation(session.req_header(), meta)
+                .then_some(ForcedFreshness::ForceExpired),
+        )
+    }
+
+    fn should_serve_stale(
+        &self,
+        session: &mut Session,
+        _: &mut Self::CTX,
+        error: Option<&Error>,
+    ) -> bool {
+        // Pingora checks the response's stale window before calling this hook.
+        !cache::only_if_cached(session.req_header())
+            && error.is_none_or(|error| error.esource() == &pingora_error::ErrorSource::Upstream)
+    }
+
+    fn response_cache_filter(
+        &self,
+        session: &Session,
+        response: &ResponseHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<pingora::cache::RespCacheable> {
+        let Some(policy) = ctx
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.config.cache.as_ref())
+        else {
+            return Err(Error::explain(InternalError, "cache policy disappeared"));
+        };
+        Ok(cache::response(
+            session,
+            response,
+            policy,
+            ctx.compute_release.is_some(),
+            ctx.cache_validation.as_ref(),
+            ctx.cache_request_sent_at
+                .map_or(Duration::ZERO, |sent| sent.elapsed()),
+        ))
+    }
+
+    async fn upstream_request_filter(
+        &self,
+        session: &mut Session,
+        request: &mut pingora_http::RequestHeader,
+        ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        self.prepare_upstream_request(session, request, ctx).await?;
+        ctx.cache_validation = None;
+        ctx.cache_validation_changed_vary = false;
+        ctx.cache_request_sent_at = session.cache.enabled().then(Instant::now);
+        Ok(())
+    }
+
+    async fn logging(&self, session: &mut Session, error: Option<&Error>, ctx: &mut Self::CTX)
+    where
+        Self::CTX: Send + Sync,
+    {
+        self.observe_compute_call(session, error, ctx);
+        let status = session
+            .as_downstream()
+            .response_written()
+            .map(|response| response.status.as_u16())
+            .unwrap_or_default();
+        let downstream = session.as_downstream();
+        let waf = ctx.waf.take();
+        let mut path = std::mem::take(&mut ctx.path);
+        if waf.is_some() {
+            if let Some(query_start) = path.find('?') {
+                path.truncate(query_start);
+            }
+        }
+        let (
+            tcp_rtt_us,
+            tcp_min_rtt_us,
+            tcp_rtt_var_us,
+            tcp_retrans,
+            tcp_segs_out,
+            tls_handshake_ms,
+        ) = if self.access_logs.has_capacity() {
+            collect_downstream_metrics(downstream.digest(), ctx.https)
+        } else {
+            (None, None, None, None, None, None)
+        };
+        let log = NodeAccessLog {
+            logged_at_unix: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_secs() as i64)
+                .unwrap_or_default(),
+            remote_addr: std::mem::take(&mut ctx.remote_addr),
+            host: std::mem::take(&mut ctx.host),
+            path,
+            user_agent: std::mem::take(&mut ctx.user_agent),
+            cache_status: cache::status(session).to_owned(),
+            status_code: i32::from(status),
+            bytes_sent: downstream.body_bytes_sent() as i64,
+            request_length: (downstream.body_bytes_read() + ctx.request_header_bytes) as i64,
+            request_time_ms: ctx.started_at.elapsed().as_millis() as i64,
+            tcp_rtt_us,
+            tcp_min_rtt_us,
+            tcp_rtt_var_us,
+            tcp_retrans,
+            tcp_segs_out,
+            tls_handshake_ms,
+            waf,
+        };
+        self.access_logs.push(log);
+    }
+}
+
+fn collect_downstream_metrics(
+    digest: Option<&pingora::protocols::Digest>,
+    https: bool,
+) -> (
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+) {
+    let Some(digest) = digest else {
+        return (None, None, None, None, None, None);
+    };
+
+    #[cfg(target_os = "linux")]
+    let (tcp_rtt_us, tcp_min_rtt_us, tcp_rtt_var_us, tcp_retrans, tcp_segs_out) =
+        match digest.socket_digest.as_ref().and_then(|s| s.tcp_info()) {
+            Some(info) => (
+                (info.tcpi_rtt > 0).then_some(info.tcpi_rtt),
+                (info.tcpi_min_rtt > 0).then_some(info.tcpi_min_rtt),
+                (info.tcpi_rttvar > 0).then_some(info.tcpi_rttvar),
+                (info.tcpi_total_retrans > 0).then_some(info.tcpi_total_retrans),
+                (info.tcpi_segs_out > 0).then_some(info.tcpi_segs_out),
+            ),
+            None => (None, None, None, None, None),
+        };
+
+    #[cfg(not(target_os = "linux"))]
+    let (tcp_rtt_us, tcp_min_rtt_us, tcp_rtt_var_us, tcp_retrans, tcp_segs_out) =
+        (None, None, None, None, None);
+
+    let tls_handshake_ms = if https {
+        digest
+            .timing_digest
+            .iter()
+            .rev()
+            .flatten()
+            .next()
+            .and_then(|timing| timing.establishment_duration)
+            .map(|dur| u32::try_from(dur.as_millis()).unwrap_or(u32::MAX))
+    } else {
+        None
+    };
+
+    (
+        tcp_rtt_us,
+        tcp_min_rtt_us,
+        tcp_rtt_var_us,
+        tcp_retrans,
+        tcp_segs_out,
+        tls_handshake_ms,
+    )
+}

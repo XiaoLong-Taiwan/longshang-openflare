@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cli
 
@@ -11,9 +11,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/user"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/migrator"
-	"github.com/Rain-kl/Wavelet/internal/platform/bootstrap"
+	"github.com/Rain-kl/OpenFlare/internal/apps/user"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
+	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
 	"github.com/spf13/cobra"
 )
 

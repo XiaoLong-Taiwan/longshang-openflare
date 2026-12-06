@@ -1,0 +1,1245 @@
+use crate::{config::SnapshotStore, mesh::Mesh, ofc::peer::CachePeers};
+pub(crate) use compute::read_control_body;
+use compute::{decode_bounded_response, ApiResponse, RetryDelay};
+pub(crate) use openflare_compute_call::control as compute;
+pub(crate) mod compute_probe;
+pub(crate) mod compute_routing;
+pub(crate) mod config_sync;
+mod node_ip;
+mod pages_sync;
+mod site_sync;
+pub(crate) mod update;
+mod websocket;
+
+use config_sync::{Manifest, PERFORMANCE_KEY, TUNNEL_ROUTING_KEY};
+use site_sync::{ActiveConfigMeta, SiteSync};
+
+use crate::config::{self, AppliedConfig, CertificateKeyRing};
+use crate::pages::PagesReleases;
+use crate::protocol::config::TunnelRoutingSnapshot;
+use crate::runtime::{
+    performance::{LivePolicy, NodePolicy},
+    tunnel_ingress::{self, TunnelIngress},
+    tunnel_routing::LiveTunnelRouting,
+    Listeners,
+};
+use crate::telemetry::{AccessLogSpool, HostCollector, HostTelemetry, NodeAccessLog};
+use crate::{edge_user_agent, EDGE_VERSION};
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use pingora::server::ShutdownWatch;
+use pingora::services::background::BackgroundService;
+use rand::RngCore;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+};
+use std::time::Duration;
+use tokio::sync::{watch, Notify, Semaphore};
+
+#[derive(Clone)]
+pub struct Runtime {
+    base_url: String,
+    token_type: TokenType,
+    token: String,
+    state_dir: PathBuf,
+    state: SnapshotStore,
+    pages_releases: PagesReleases,
+    pages_ofpd: crate::pages::ofpd::Reader,
+    mesh: Arc<OnceLock<Arc<Mesh>>>,
+    cache_peers: CachePeers,
+    block_cache: Arc<crate::ofc::Cache>,
+    keys: CertificateKeyRing,
+    client: Client,
+    access_logs: AccessLogSpool,
+    listeners: Listeners,
+    geo_ip: crate::geoip::GeoIpStore,
+    performance: LivePolicy,
+    initial_ofc_port: u16,
+    tunnel_routing: LiveTunnelRouting,
+    tunnel_ingress: Arc<TunnelIngress>,
+    node_ip: node_ip::NodeIpResolver,
+    ready: Arc<AtomicBool>,
+    heartbeat_received: Arc<Notify>,
+    compute_executor: Option<compute::Executor>,
+    compute_invoke_socket: Option<String>,
+    host_fingerprint: String,
+    compute_routes: compute_routing::RemoteRoutes,
+    compute_probes: compute_probe::ProbeTargets,
+    compute_paths: crate::proxy::compute_paths::PathQuality,
+    compute_observations: compute_probe::ObservationRecorder,
+}
+
+struct PeerStreams {
+    cache: Arc<crate::ofc::peer::RegionalCache>,
+    cache_streams: Semaphore,
+    pages: Arc<crate::pages::ofpd::Reader>,
+    compute: crate::compute::Ingress,
+    tunnel: crate::tunnel::Ingress,
+}
+
+#[async_trait]
+impl crate::mesh::Handler for PeerStreams {
+    async fn handle(&self, mesh: &Mesh, stream: crate::mesh::Incoming) -> Result<()> {
+        if stream.prefix == crate::compute::STREAM_PREFIX {
+            self.compute.serve(mesh, stream).await
+        } else if stream.prefix == crate::tunnel::STREAM_PREFIX {
+            self.tunnel.serve(mesh, stream).await
+        } else {
+            let _permit = self
+                .cache_streams
+                .try_acquire()
+                .context("OFC cache capacity exhausted")?;
+            self.cache.serve(self.pages.clone(), stream).await
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenType {
+    Discovery,
+    Node,
+}
+
+#[derive(Serialize)]
+struct NodePayload<'a> {
+    schema_version: u8,
+    node_id: &'a str,
+    name: &'a str,
+    ip: &'a str,
+    version: &'a str,
+    ext_version: &'a str,
+    current_version: &'a str,
+    latest_config_version: &'a str,
+    openresty_status: &'a str,
+    openresty_message: &'a str,
+    engine: &'a str,
+    contract_version: u8,
+    config_sync_version: u8,
+    edge_update_supported: bool,
+    edge_update_ready: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    host_fingerprint: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    compute_invoke_socket: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    compute_executor_supported: bool,
+    compute_routing_supported: bool,
+    compute_rolling_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compute_capacity: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    compute_metrics: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    compute_path_observations: Vec<compute_probe::PathObservationReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ofc_peer: Option<crate::mesh::Advertisement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel_ingress: Option<tunnel_ingress::Report>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    access_logs: Vec<NodeAccessLog>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    last_error: &'a str,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    telemetry: Option<HostTelemetry>,
+}
+
+
+#[derive(Debug, Deserialize)]
+struct Registration {
+    node_id: String,
+    agent_token: String,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct PersistedIdentity {
+    node_id: String,
+    agent_token: String,
+    registration_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Heartbeat {
+    config: Manifest,
+    #[serde(default)]
+    agent_settings: Option<AgentSettings>,
+    compute_routes: Option<Vec<compute_routing::RemoteRoute>>,
+    compute_releases: Option<Vec<compute_routing::ActiveRelease>>,
+    compute_probes: Option<Vec<compute_probe::ConnectivityTarget>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgentSettings {
+    #[serde(default = "default_heartbeat_interval")]
+    heartbeat_interval: u32,
+    #[serde(default)]
+    restart_edge_now: bool,
+    edge_update: Option<update::Settings>,
+}
+
+fn default_heartbeat_interval() -> u32 {
+    3000
+}
+
+impl Runtime {
+    pub fn new(
+        server_url: String,
+        token_type: String,
+        token_file: PathBuf,
+        state_dir: PathBuf,
+        state: SnapshotStore,
+        access_logs: AccessLogSpool,
+        listeners: Listeners,
+    ) -> Result<Self> {
+        let token_type = match token_type.to_lowercase().as_str() {
+            "discovery" => TokenType::Discovery,
+            "node" => TokenType::Node,
+            _ => anyhow::bail!("invalid token type; use discovery or node"),
+        };
+        let token = if matches!(token_type, TokenType::Discovery)
+            && load_identity(&state_dir)?
+                .is_some_and(|id| !id.node_id.is_empty() && !id.agent_token.is_empty())
+        {
+            String::new()
+        } else {
+            let token = std::fs::read_to_string(&token_file)
+                .with_context(|| format!("failed to read token file {}", token_file.display()))?;
+            if token.trim().is_empty() {
+                anyhow::bail!("token file is empty");
+            }
+            token.trim().to_owned()
+        };
+        let (base_url, client) = controller_client(&server_url)?;
+        let performance = LivePolicy::new(NodePolicy::load(&state_dir));
+        let tunnel_routing = LiveTunnelRouting::open(&state_dir);
+        let node_ip = node_ip::NodeIpResolver::new(&base_url)?;
+        let current = state.current();
+        let pages_releases = PagesReleases::open(
+            &state_dir,
+            current.as_ref().map(|config| &config.pages_releases),
+        );
+        let ofc = performance
+            .current()
+            .policy
+            .settings
+            .as_ref()
+            .map_or_else(crate::ofc::Settings::default, |settings| {
+                settings.startup.ofc
+            });
+        let cache_peers = CachePeers::default();
+        let block_cache = Arc::new(crate::ofc::Cache::new(ofc, Default::default()));
+        let pages_ofpd = crate::pages::ofpd::Reader::open(
+            &state_dir,
+            base_url.clone(),
+            client.clone(),
+            block_cache.clone(),
+            cache_peers.clone(),
+        );
+        Ok(Self {
+            base_url,
+            token_type,
+            token,
+            geo_ip: crate::geoip::GeoIpStore::open(state_dir.clone()),
+            tunnel_ingress: Arc::new(TunnelIngress::new(state_dir.join("tunnel-ingress"))),
+            state_dir,
+            state,
+            pages_releases,
+            pages_ofpd,
+            mesh: Arc::default(),
+            cache_peers,
+            block_cache,
+            keys: CertificateKeyRing::new(),
+            client,
+            access_logs,
+            listeners,
+            performance,
+            initial_ofc_port: 0,
+            tunnel_routing,
+            node_ip,
+            ready: Arc::default(),
+            heartbeat_received: Arc::default(),
+            compute_executor: None,
+            compute_invoke_socket: None,
+            host_fingerprint: openflare_compute_call::host_fingerprint().unwrap_or_default(),
+            compute_routes: Default::default(),
+            compute_probes: Default::default(),
+            compute_paths: Default::default(),
+            compute_observations: Default::default(),
+        })
+    }
+
+    pub fn with_key_ring(mut self, keys: CertificateKeyRing) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    pub(crate) fn with_initial_ofc_port(mut self, port: u16) -> Self {
+        self.initial_ofc_port = port;
+        self
+    }
+
+    pub fn with_host_fingerprint(mut self, fingerprint: Option<String>) -> Self {
+        if let Some(value) = fingerprint
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            self.host_fingerprint = value;
+        }
+        self
+    }
+
+    pub(crate) fn with_compute_executor(
+        mut self,
+        control_socket: Option<PathBuf>,
+        invoke_socket: Option<PathBuf>,
+    ) -> Result<Self> {
+        if let Some(path) = invoke_socket.as_ref() {
+            anyhow::ensure!(path.is_absolute(), "compute invoke socket must be absolute");
+            self.compute_invoke_socket = Some(path.to_string_lossy().into_owned());
+        }
+        self.compute_executor = control_socket
+            .map(|control_socket| compute::Executor::open(control_socket, invoke_socket))
+            .transpose()?;
+        Ok(self)
+    }
+
+    pub(crate) fn compute_ingress(&self) -> Option<compute::Ingress> {
+        self.compute_executor.as_ref()?.ingress()
+    }
+
+    pub(crate) fn compute_routes(&self) -> compute_routing::RemoteRoutes {
+        self.compute_routes.clone()
+    }
+
+    pub fn performance(&self) -> LivePolicy {
+        self.performance.clone()
+    }
+
+    pub fn tunnel_routing(&self) -> LiveTunnelRouting {
+        self.tunnel_routing.clone()
+    }
+
+    pub(crate) fn tunnel_ingress(&self) -> Arc<TunnelIngress> {
+        self.tunnel_ingress.clone()
+    }
+
+    pub fn geo_ip(&self) -> crate::geoip::GeoIpStore {
+        self.geo_ip.clone()
+    }
+
+    pub fn pages_releases(&self) -> PagesReleases {
+        self.pages_releases.clone()
+    }
+
+    pub(crate) fn mesh(&self) -> Arc<OnceLock<Arc<Mesh>>> {
+        self.mesh.clone()
+    }
+
+    pub(crate) fn block_cache(&self) -> Arc<crate::ofc::Cache> {
+        self.block_cache.clone()
+    }
+
+    pub(crate) fn pages_ofpd(&self) -> crate::pages::ofpd::Reader {
+        self.pages_ofpd.clone()
+    }
+
+    pub(crate) fn compute_paths(&self) -> crate::proxy::compute_paths::PathQuality {
+        self.compute_paths.clone()
+    }
+
+    pub(crate) fn compute_observations(&self) -> compute_probe::ObservationRecorder {
+        self.compute_observations.clone()
+    }
+
+    async fn run(&self) {
+        let _lease = match crate::runtime::claim_control(&self.state_dir).await {
+            Ok(lease) => lease,
+            Err(error) => {
+                tracing::error!(%error, "could not claim the Edge control loop");
+                std::process::exit(1);
+            }
+        };
+        self.state.recover_latest(&self.state_dir);
+        tokio::join!(
+            self.node_ip.initialize(),
+            self.hydrate_persisted_keys(),
+            self.pages_ofpd.initialize_disk(&self.state_dir),
+        );
+        let node_ip_refresher = self.node_ip.clone();
+        let control_loop = async {
+            let mut retry = RetryDelay::default();
+            let identity = loop {
+                match self.ensure_identity().await {
+                    Ok(identity) => break identity,
+                    Err(error) => {
+                        tracing::warn!(%error, "node enrollment failed");
+                        retry.wait().await;
+                    }
+                }
+            };
+            let authenticated = Self {
+                token_type: TokenType::Node,
+                token: identity.agent_token,
+                ..self.clone()
+            };
+            authenticated.pages_ofpd.authorize(&authenticated.token);
+            let peer_port = self
+                .performance
+                .current()
+                .policy
+                .settings
+                .as_ref()
+                .map_or(self.initial_ofc_port, |settings| {
+                    settings.startup.ofc.ofc_peer_port
+                });
+            let mesh = if peer_port == 0 {
+                None
+            } else {
+                match Mesh::bind(&identity.node_id, peer_port) {
+                    Ok(mesh) => {
+                        let peers = Arc::new(crate::ofc::peer::RegionalCache::new(mesh.clone()));
+                        assert!(
+                            self.cache_peers.set(peers.clone()).is_ok(),
+                            "OFC peers already initialized"
+                        );
+                        assert!(
+                            self.mesh.set(mesh.clone()).is_ok(),
+                            "Edge mesh already initialized"
+                        );
+                        Some((
+                            mesh,
+                            Arc::new(PeerStreams {
+                                cache: peers,
+                                cache_streams: Semaphore::new(16),
+                                pages: Arc::new(self.pages_ofpd.clone()),
+                                compute: crate::compute::Ingress::new(self.compute_routes.clone(), Some(self.tunnel_ingress.clone())),
+                                tunnel: crate::tunnel::Ingress::new(self.tunnel_ingress.clone()),
+                            }),
+                        ))
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Edge mesh endpoint unavailable");
+                        None
+                    }
+                }
+            };
+            if let Some(current) = self.state.current() {
+                if let Err(error) = authenticated.fetch_missing_keys(&current).await {
+                    tracing::warn!(%error, "initial TLS private key hydration failed");
+                }
+            }
+            let wake = websocket::Wake::default();
+            let (pages_updates, pages_manifest) = watch::channel(pages_sync::Update::Unavailable);
+            let (plans, updates) = watch::channel(None);
+            let (update_errors, errors) = watch::channel(None);
+            tokio::join!(
+                authenticated.run_heartbeats(&identity.node_id, &wake, pages_updates, plans, errors),
+                authenticated.sync_pages(pages_manifest),
+                authenticated.tunnel_ingress.run(),
+                websocket::run(
+                    &authenticated.base_url,
+                    &authenticated.token,
+                    &authenticated.client,
+                    &wake,
+                    &authenticated.keys,
+                    authenticated.mesh.get().map(Arc::as_ref),
+                ),
+                async {
+                    if let Some((mesh, streams)) = mesh {
+                        mesh.run(streams).await;
+                    }
+                },
+                compute_probe::run(
+                    &authenticated.compute_routes,
+                    &authenticated.compute_probes,
+                    &authenticated.compute_paths,
+                    &authenticated.compute_observations,
+                ),
+                async {
+                    if let Some(executor) = &authenticated.compute_executor {
+                        executor
+                            .run(&compute::Controller::new(
+                                authenticated.base_url.clone(), authenticated.client.clone(),
+                                authenticated.token.clone(), false,
+                            ))
+                            .await;
+                    }
+                },
+                update::run(&self.state_dir, updates, update_errors),
+            );
+        };
+        tokio::join!(control_loop, node_ip_refresher.refresh_loop());
+    }
+
+    async fn run_heartbeats(
+        &self,
+        node_id: &str,
+        wake: &websocket::Wake,
+        pages_updates: watch::Sender<pages_sync::Update>,
+        updates: watch::Sender<Option<update::UpdatePlan>>,
+        errors: watch::Receiver<Option<String>>,
+    ) {
+        let mut interval = Duration::from_secs(3);
+        let mut retry = RetryDelay::default();
+        let mut site = SiteSync::open(&self.state_dir, self.state.current().as_deref());
+        let mut collector = HostCollector::new(self.state_dir.clone());
+        loop {
+            let current = self.state.current();
+            let update_error = errors.borrow().clone();
+            let last_error = match (site.last_error(), update_error) {
+                (config_error, Some(update_error)) if !config_error.is_empty() => {
+                    format!("{config_error}\n{update_error}")
+                }
+                ("", Some(update_error)) => update_error,
+                (config_error, _) => config_error.to_owned(),
+            };
+            let mesh_epoch = self.mesh.get().map(|mesh| mesh.directory_epoch());
+            let response = self
+                .heartbeat(
+                    node_id,
+                    current.as_deref(),
+                    site.latest_version(),
+                    &last_error,
+                    &mut collector,
+                )
+                .await;
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::warn!(%error, "node heartbeat failed");
+                    retry.wait().await;
+                    continue;
+                }
+            };
+            retry = RetryDelay::default();
+            if response.config.version == config_sync::VERSION {
+                self.heartbeat_received.notify_one();
+            }
+            let plan = if let Some(settings) = response.agent_settings {
+                interval = Duration::from_millis(settings.heartbeat_interval.max(100).into());
+                if settings.restart_edge_now {
+                    tracing::info!("controller requested a local Edge restart");
+                    crate::runtime::request_restart();
+                    return;
+                }
+                settings.edge_update.and_then(update::Settings::plan)
+            } else {
+                None
+            };
+            let plan = plan.filter(|_| self.ready.load(Ordering::Acquire));
+            updates.send_if_modified(|previous| {
+                if *previous == plan {
+                    return false;
+                }
+                *previous = plan;
+                true
+            });
+            let manifest = response.config;
+            if manifest.version != config_sync::VERSION {
+                tracing::error!(
+                    version = manifest.version,
+                    "unsupported Edge configuration sync protocol"
+                );
+                retry.wait().await;
+                continue;
+            }
+            if let Some(releases) = response.compute_releases {
+                self.compute_routes.replace(releases, response.compute_routes);
+            }
+            if let Some(probes) = response.compute_probes {
+                self.compute_probes.replace(probes);
+            }
+            let performance_policy = match manifest.resources.get(PERFORMANCE_KEY) {
+                Some(resource) => match resource.read(self, PERFORMANCE_KEY).await {
+                    Ok(policy) => Some(policy),
+                    Err(error) => {
+                        tracing::error!(%error, "could not load Pingora performance policy");
+                        None
+                    }
+                },
+                None => None,
+            };
+            if current.is_some() && self.reconcile_performance(performance_policy.clone()) {
+                return;
+            }
+            if let Some(resource) = manifest.resources.get(TUNNEL_ROUTING_KEY) {
+                self.reconcile_tunnel_routing(resource).await;
+            }
+            self.reconcile_tunnel_ingress(manifest.resources.get(tunnel_ingress::KEY)).await;
+            if let Some(epoch) = mesh_epoch {
+                self.reconcile_mesh(epoch, &manifest).await;
+            }
+            if let (Some(executor), Some(resource)) = (
+                &self.compute_executor,
+                manifest.resources.get(compute::ASSIGNMENTS_KEY),
+            ) {
+                executor.offer(&resource.sha256, &resource.inline_json);
+            }
+            site.reconcile(self, node_id, &manifest, wake).await;
+            let pages_update = match manifest.resources.get(pages_sync::KEY) {
+                Some(resource) => pages_sync::Update::Catalog(resource.clone()),
+                None if manifest.pages_delivery_supported => pages_sync::Update::Unavailable,
+                None => pages_sync::Update::Legacy,
+            };
+            pages_updates.send_replace(pages_update);
+            if current.is_none() && self.reconcile_performance(performance_policy) {
+                return;
+            }
+            let sleep = if mesh_epoch.is_some() {
+                interval.min(Duration::from_secs(10))
+            } else {
+                interval
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(sleep) => {}
+                _ = wake.changed() => {}
+            }
+        }
+    }
+
+    async fn reconcile_mesh(&self, epoch: u64, manifest: &Manifest) {
+        const KEY: &str = "ofc-neighbors.v1";
+        const BACKBONE_KEY: &str = "ofc-backbone.v1";
+        const TOPOLOGY_KEY: &str = "ofc-topology.v1";
+        const PROBE_KEY: &str = "ofc-probe.v1";
+        const GRAPH_KEY: &str = "ofc-graph.v1";
+        const OWNERS_KEY: &str = "ofc-fill-owners.v1";
+        let Some(mesh) = self.mesh.get() else {
+            return;
+        };
+        let probe = match manifest.resources.get(PROBE_KEY) {
+            Some(resource) => match resource.read(self, PROBE_KEY).await {
+                Ok(probe) => Some(probe),
+                Err(error) => {
+                    tracing::warn!(%error, "could not apply OFC probe assignment");
+                    None
+                }
+            },
+            None => None,
+        };
+        let backbone = match manifest.resources.get(BACKBONE_KEY) {
+            Some(resource) => match resource.read_bounded(self, BACKBONE_KEY, 4096).await {
+                Ok(peer) => Some(peer),
+                Err(error) => {
+                    tracing::warn!(%error, "could not apply OFC backbone authorization");
+                    None
+                }
+            },
+            None => None,
+        };
+        let result = match (
+            manifest.resources.get(TOPOLOGY_KEY),
+            manifest.resources.get(KEY),
+        ) {
+            (Some(resource), _) => resource.read(self, TOPOLOGY_KEY).await,
+            (None, Some(resource)) => resource.read::<Vec<_>>(self, KEY).await.map(Into::into),
+            (None, None) => Ok(crate::mesh::TopologyDirectory::default()),
+        }
+        .and_then(|directory| mesh.reconcile(epoch, directory, probe, backbone));
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not apply OFC neighbor directory");
+            return;
+        }
+        use crate::mesh::graph::{BackboneGraph, Graph, MAX_GRAPH_BYTES};
+        let result = match manifest.resources.get(GRAPH_KEY) {
+            Some(resource) if resource.revision == "backbone.v1" => resource
+                .read_bounded::<BackboneGraph>(self, GRAPH_KEY, MAX_GRAPH_BYTES)
+                .await
+                .and_then(|resource| {
+                    resource.validate_sources()?;
+                    Graph::new(resource.edges, "backbone.v1", mesh.node_id())
+                        .map(|graph| (graph, resource.sources))
+                }),
+            Some(resource) => resource
+                .read_bounded(self, GRAPH_KEY, MAX_GRAPH_BYTES)
+                .await
+                .and_then(|edges| Graph::new(edges, &resource.revision, mesh.node_id()))
+                .map(|graph| (graph, Vec::new())),
+            None => Ok((Graph::default(), Vec::new())),
+        };
+        let (graph, backbone_sources) = result.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not apply OFC graph");
+            (Graph::default(), Vec::new())
+        });
+        mesh.reconcile_graph(epoch, graph);
+        let owners = match manifest.resources.get(OWNERS_KEY) {
+            Some(resource) => resource.read(self, OWNERS_KEY).await.and_then(|members| {
+                crate::ofc::peer::fill::Owners::new(members, resource.sha256.clone()).map(Some)
+            }),
+            None => Ok(None),
+        };
+        let Some(cache) = self.cache_peers.get() else {
+            return;
+        };
+        cache.reconcile_directory(
+            epoch,
+            owners.unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not apply OFC fill owner directory");
+                None
+            }),
+            backbone_sources,
+        );
+    }
+
+    async fn reconcile_tunnel_routing(&self, resource: &config_sync::Resource) {
+        if self.tunnel_routing.matches_sha256(&resource.sha256) {
+            return;
+        }
+        match resource
+            .read::<TunnelRoutingSnapshot>(self, TUNNEL_ROUTING_KEY)
+            .await
+        {
+            Ok(snapshot) => {
+                if let Err(error) =
+                    self.tunnel_routing
+                        .apply(&self.state_dir, &resource.sha256, snapshot)
+                {
+                    tracing::error!(%error, "could not apply Pingora tunnel routing table");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not load Pingora tunnel routing snapshot");
+            }
+        }
+    }
+
+    async fn reconcile_tunnel_ingress(&self, resource: Option<&config_sync::Resource>) {
+        let Some(resource) = resource else {
+            self.tunnel_ingress.stop().await;
+            return;
+        };
+        if self.tunnel_ingress.renew(&resource.sha256).await {
+            return;
+        }
+        let configured = async {
+            let config = resource.read(self, tunnel_ingress::KEY).await?;
+            self.tunnel_ingress.apply(&resource.sha256, config).await
+        };
+        if let Err(error) = configured.await {
+            tracing::warn!(%error, "could not apply Tunnel ingress configuration");
+        }
+    }
+
+    fn reconcile_performance(&self, desired: Option<NodePolicy>) -> bool {
+        let Some(desired) = desired else {
+            return false;
+        };
+        self.performance
+            .reconcile(&self.state_dir, &self.listeners, desired)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "could not apply Pingora performance policy");
+                false
+            })
+    }
+
+    async fn report_result(
+        &self,
+        node_id: &str,
+        meta: &ActiveConfigMeta,
+        result: &str,
+        message: &str,
+    ) {
+        if let Err(error) = self.report_apply(node_id, meta, result, message).await {
+            tracing::warn!(version = %meta.version, %error, "could not report application result");
+        }
+    }
+
+    async fn ensure_identity(&self) -> Result<Registration> {
+        let saved = load_identity(&self.state_dir)?;
+        let node_token = match self.token_type {
+            TokenType::Node => Some(self.token.as_str()),
+            TokenType::Discovery => saved
+                .as_ref()
+                .filter(|identity| !identity.node_id.is_empty() && !identity.agent_token.is_empty())
+                .map(|identity| identity.agent_token.as_str()),
+        };
+        let (registration, registration_key) = if let Some(token) = node_token {
+            (
+                self.register(token, None).await?,
+                saved.and_then(|identity| identity.registration_key),
+            )
+        } else {
+            let mut key = saved
+                .and_then(|identity| identity.registration_key)
+                .unwrap_or_default();
+            if key.is_empty() {
+                let mut bytes = [0u8; 32];
+                rand::thread_rng().fill_bytes(&mut bytes);
+                key = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                save_identity(
+                    &self.state_dir,
+                    &PersistedIdentity {
+                        node_id: String::new(),
+                        agent_token: String::new(),
+                        registration_key: Some(key.clone()),
+                    },
+                )?;
+            }
+            (self.register(&self.token, Some(&key)).await?, Some(key))
+        };
+        let identity = PersistedIdentity {
+            node_id: registration.node_id.clone(),
+            agent_token: registration.agent_token.clone(),
+            registration_key,
+        };
+        save_identity(&self.state_dir, &identity)?;
+        Ok(Registration {
+            node_id: identity.node_id,
+            agent_token: identity.agent_token,
+        })
+    }
+
+    async fn register(
+        &self,
+        bearer_token: &str,
+        registration_key: Option<&str>,
+    ) -> Result<Registration> {
+        let node_ip = self.node_ip.current();
+        let mut payload = json!(NodePayload {
+            schema_version: 2,
+            node_id: "",
+            name: "openflare-edge",
+            ip: &node_ip,
+            version: EDGE_VERSION,
+            ext_version: "pingora",
+            current_version: self
+                .state
+                .current()
+                .as_ref()
+                .map_or("", |config| config.version.as_str()),
+            latest_config_version: "",
+            openresty_status: "unknown",
+            openresty_message: "Pingora enrollment",
+            engine: "pingora",
+            contract_version: config::CONTRACT_VERSION as u8,
+            config_sync_version: config_sync::VERSION,
+            edge_update_supported: update::supported(),
+            edge_update_ready: false,
+            host_fingerprint: &self.host_fingerprint,
+            compute_invoke_socket: self.compute_invoke_socket.as_deref().unwrap_or(""),
+            compute_executor_supported: self.compute_executor.is_some(),
+            compute_routing_supported: false,
+            compute_rolling_supported: true,
+            compute_capacity: None,
+            compute_metrics: Vec::new(),
+            compute_path_observations: Vec::new(),
+            ofc_peer: None,
+            tunnel_ingress: None,
+            access_logs: Vec::new(),
+            last_error: "",
+            telemetry: None,
+        });
+        if let Some(registration_key) = registration_key {
+            payload["registration_key"] = json!(registration_key);
+        }
+        let response = self
+            .client
+            .post(format!("{}/api/v1/agent/nodes/register", self.base_url))
+            .header("X-Agent-Token", bearer_token)
+            .json(&payload)
+            .send()
+            .await?;
+        let registration: Registration = decode_response(response).await?;
+        if registration.node_id.trim().is_empty() || registration.agent_token.trim().is_empty() {
+            anyhow::bail!("registration response is missing node identity");
+        }
+        Ok(registration)
+    }
+
+    async fn heartbeat(
+        &self,
+        node_id: &str,
+        current: Option<&AppliedConfig>,
+        latest_version: &str,
+        last_error: &str,
+        collector: &mut HostCollector,
+    ) -> Result<Heartbeat> {
+        const MAX_HEARTBEAT_ACCESS_LOGS: usize = 1024;
+        let spool = self.access_logs.clone();
+        let logs = match tokio::task::spawn_blocking(move || spool.peek(MAX_HEARTBEAT_ACCESS_LOGS))
+            .await
+            .context("access log reader stopped")
+            .and_then(|result| result)
+        {
+            Ok(logs) => logs,
+            Err(error) => {
+                tracing::warn!(%error, "access log spool unavailable");
+                vec![]
+            }
+        };
+        let (acknowledged, access_logs): (Vec<_>, Vec<_>) =
+            logs.into_iter().map(|entry| (entry.id, entry.log)).unzip();
+        let (status, message) = if !self.listeners.ready().await {
+            ("unhealthy", "Pingora listener unavailable")
+        } else if current.is_some() {
+            ("healthy", "Pingora serving active configuration")
+        } else {
+            ("unknown", "Waiting for configuration")
+        };
+        let node_ip = self.node_ip.current();
+        let (compute_capacity, compute_metrics) = match &self.compute_executor {
+            Some(executor) => tokio::join!(executor.capacity(), executor.take_metrics()),
+            None => (None, Vec::new()),
+        };
+        let pending_observations = self.compute_observations.take_batch();
+        let payload = NodePayload {
+            schema_version: 2,
+            node_id,
+            name: "openflare-edge",
+            ip: &node_ip,
+            version: EDGE_VERSION,
+            ext_version: "pingora",
+            current_version: current.map_or("", |config| config.version.as_str()),
+            latest_config_version: latest_version,
+            openresty_status: status,
+            openresty_message: message,
+            engine: "pingora",
+            contract_version: config::CONTRACT_VERSION as u8,
+            config_sync_version: config_sync::VERSION,
+            edge_update_supported: update::supported(),
+            edge_update_ready: self.ready.load(Ordering::Acquire),
+            host_fingerprint: &self.host_fingerprint,
+            compute_invoke_socket: self.compute_invoke_socket.as_deref().unwrap_or(""),
+            compute_executor_supported: self.compute_executor.is_some(),
+            compute_routing_supported: true,
+            compute_rolling_supported: true,
+            compute_capacity,
+            compute_metrics,
+            compute_path_observations: pending_observations.clone(),
+            ofc_peer: self.mesh.get().and_then(|mesh| mesh.advertisement()).map(|mut report| {
+                report.compute_supported = true;
+                report
+            }),
+            tunnel_ingress: Some(self.tunnel_ingress.report().await),
+            access_logs,
+            last_error,
+            telemetry: Some(collector.sample(status, message, last_error, &node_ip)),
+        };
+        let response = match self
+            .client
+            .post(format!("{}/api/v1/agent/nodes/heartbeat", self.base_url))
+            .header("X-Agent-Token", &self.token)
+            .json(&payload)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                self.compute_observations
+                    .restore_batch(pending_observations);
+                return Err(error.into());
+            }
+        };
+        self.clear_keys_if_revoked(&response);
+        let decoded = match decode_response(response).await {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                self.compute_observations
+                    .restore_batch(pending_observations);
+                return Err(error);
+            }
+        };
+        if !acknowledged.is_empty() {
+            let spool = self.access_logs.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || spool.commit(acknowledged))
+                .await
+                .context("access log acknowledgement task stopped")
+                .and_then(|result| result)
+            {
+                tracing::warn!(%error, "could not acknowledge access log batch");
+            }
+        }
+        Ok(decoded)
+    }
+
+    async fn report_apply(
+        &self,
+        node_id: &str,
+        config: &ActiveConfigMeta,
+        result: &str,
+        message: &str,
+    ) -> Result<()> {
+        let response = self
+            .client
+            .post(format!("{}/api/v1/agent/apply-logs", self.base_url))
+            .header("X-Agent-Token", &self.token)
+            .json(&json!({
+                "node_id": node_id,
+                "version": config.version,
+                "result": result,
+                "message": message,
+                "checksum": config.checksum,
+                "engine": "pingora",
+                "release_sequence": config.release_sequence,
+                "payload_checksum": config.payload_checksum,
+            }))
+            .send()
+            .await?;
+        decode_response::<serde_json::Value>(response).await?;
+        Ok(())
+    }
+
+    fn clear_keys_if_revoked(&self, response: &reqwest::Response) -> bool {
+        let quarantined = response
+            .headers()
+            .get("X-OpenFlare-Quarantined")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        let invalid_token = response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && response
+                .headers()
+                .get("X-OpenFlare-Auth-Error")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("invalid_token"));
+        if quarantined || invalid_token {
+            tracing::warn!(
+                status = %response.status(),
+                quarantined,
+                invalid_token,
+                "control plane revoked node credentials; wiping in-memory TLS keys"
+            );
+            self.keys.clear();
+            self.compute_routes.replace(Vec::new(), None);
+            if let Some(mesh) = self.mesh.get() {
+                mesh.revoke();
+            }
+            if let Some(executor) = &self.compute_executor {
+                executor.revoke();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) async fn hydrate_persisted_keys(&self) {
+        let Some(current) = self.state.current() else {
+            return;
+        };
+        let token = match self.token_type {
+            TokenType::Node => {
+                let trimmed = self.token.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                trimmed.to_owned()
+            }
+            TokenType::Discovery => match load_identity(&self.state_dir) {
+                Ok(Some(identity)) if !identity.agent_token.trim().is_empty() => {
+                    identity.agent_token
+                }
+                _ => return,
+            },
+        };
+        let preauth = Self {
+            token_type: TokenType::Node,
+            token,
+            ..self.clone()
+        };
+        preauth.pages_ofpd.authorize(&preauth.token);
+        match tokio::time::timeout(Duration::from_secs(3), preauth.fetch_missing_keys(&current))
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "startup TLS private key hydration failed");
+            }
+            Err(_) => {
+                tracing::warn!("startup TLS private key hydration timed out");
+            }
+        }
+    }
+
+    pub(super) async fn fetch_missing_keys(&self, config: &AppliedConfig) -> Result<()> {
+        const MAX_TLS_KEY_BATCH: usize = 1024;
+        const MAX_KEY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+        #[derive(Serialize)]
+        struct TLSKeyRequestItem {
+            certificate_id: u64,
+            cert_sha256: String,
+        }
+
+        #[derive(Deserialize)]
+        struct FetchTLSKeysData {
+            #[serde(default)]
+            keys: std::collections::HashMap<String, String>,
+        }
+
+        let missing = self.keys.missing_for(config);
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        for batch in missing.chunks(MAX_TLS_KEY_BATCH) {
+            let certificates: Vec<TLSKeyRequestItem> = batch
+                .iter()
+                .map(|(certificate_id, cert_sha256)| TLSKeyRequestItem {
+                    certificate_id: *certificate_id,
+                    cert_sha256: cert_sha256.clone(),
+                })
+                .collect();
+            let response = self
+                .client
+                .post(format!("{}/api/v1/agent/tls/keys", self.base_url))
+                .header("X-Agent-Token", &self.token)
+                .json(&json!({
+                    "release_sequence": config.release_sequence,
+                    "certificates": certificates,
+                }))
+                .send()
+                .await?;
+            self.clear_keys_if_revoked(&response);
+            let mut response = response.error_for_status()?;
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_KEY_RESPONSE_BYTES as u64)
+            {
+                anyhow::bail!("TLS key response exceeds the size limit");
+            }
+            let mut body = zeroize::Zeroizing::new(Vec::new());
+            while let Some(chunk) = response.chunk().await? {
+                anyhow::ensure!(
+                    body.len().saturating_add(chunk.len()) <= MAX_KEY_RESPONSE_BYTES,
+                    "TLS key response exceeds the size limit"
+                );
+                body.extend_from_slice(&chunk);
+            }
+            let mut decoded: ApiResponse<FetchTLSKeysData> = serde_json::from_slice(&body)?;
+            drop(body);
+            if !decoded.error_msg.is_empty() {
+                anyhow::bail!("server returned error: {}", decoded.error_msg);
+            }
+            let mut data = decoded
+                .data
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("server response has no TLS key data"))?;
+            for (cert_id, _) in batch {
+                let cert_key = cert_id.to_string();
+                let key_pem = data
+                    .keys
+                    .remove(&cert_key)
+                    .map(zeroize::Zeroizing::new)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("controller response omitted key for certificate {cert_id}")
+                    })?;
+                let loaded_cert = config.certificate_by_id(*cert_id).ok_or_else(|| {
+                    anyhow::anyhow!("snapshot certificate {cert_id} disappeared during key install")
+                })?;
+                self.keys.install(*cert_id, loaded_cert, key_pem)?;
+            }
+            for (_, mut leftover) in data.keys.drain() {
+                zeroize::Zeroize::zeroize(&mut leftover);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn controller_client(server_url: &str) -> Result<(String, Client)> {
+    compute::controller_client(server_url, &edge_user_agent())
+}
+
+async fn decode_response<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Result<T> {
+    decode_bounded_response(response, 128 * 1024 * 1024).await
+}
+
+#[async_trait]
+impl BackgroundService for Runtime {
+    async fn start(&self, mut shutdown: ShutdownWatch) {
+        tokio::select! {
+            _ = async {
+                let readiness = async {
+                    if update::trial_running(&self.state_dir) {
+                        self.heartbeat_received.notified().await;
+                    }
+                    if let Err(error) = crate::runtime::announce_ready(&self.listeners, &self.state_dir, &self.state).await {
+                        tracing::error!(%error, "Edge data plane failed to become ready");
+                        std::process::exit(1);
+                    }
+                    self.ready.store(true, Ordering::Release);
+                };
+                tokio::join!(self.run(), self.geo_ip.refresh_periodically(), readiness);
+            } => {}
+            _ = shutdown.changed() => {}
+        }
+    }
+}
+
+
+fn identity_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("identity.json")
+}
+
+fn load_identity(state_dir: &Path) -> Result<Option<PersistedIdentity>> {
+    let path = identity_path(state_dir);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let identity = serde_json::from_slice(&std::fs::read(&path)?)
+        .with_context(|| format!("failed to decode identity file {}", path.display()))?;
+    Ok(Some(identity))
+}
+
+fn save_identity(state_dir: &Path, identity: &PersistedIdentity) -> Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    config::persist_private_json(&identity_path(state_dir), identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn registration_decodes_the_controller_response() {
+        let payload = r#"{"node_id":"node-1","agent_token":"issued","access_token":"issued","name":"Fixture"}"#;
+        let registration: Registration = serde_json::from_str(payload).expect("registration");
+        assert_eq!(registration.agent_token, "issued");
+    }
+
+    #[test]
+    fn decodes_null_pow_lists_as_empty() {
+        let payload = r#"{
+          "schema_version":1,
+          "contract_version":4,
+          "required_capabilities":["tls-sni-h2-v1","policy-runtime-v1","shared-snapshot-v1","tls-memory-keys-v1"],
+          "snapshot":{
+          "routes":[{
+            "id":1,
+            "site_name":"example",
+            "domains":["example.com"],
+            "domain_cert_ids":[0],
+            "origin_url":"http://127.0.0.1:9080",
+            "upstreams":[],
+            "enabled":true,
+            "enable_https":true,
+            "enable_http2":true,
+            "redirect_http":true,
+            "pow_config":{
+              "difficulty":4,
+              "algorithm":"fast",
+              "session_ttl":600,
+              "challenge_ttl":300,
+              "whitelist":{"ips":null,"ip_cidrs":null,"paths":null,"path_regexes":null,"user_agents":null},
+              "blacklist":{"ips":null,"ip_cidrs":null,"paths":null,"path_regexes":null,"user_agents":null}
+            }
+          }],
+          "openresty_config":{}, "waf":{"rule_groups":[],"bindings":[]}},
+          "assets":{"certificates":{}}
+        }"#;
+        let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+        let config = crate::config::decode("v1", "checksum", 1, &digest, payload)
+            .expect("payload with null PoW lists decodes");
+        let route = config
+            .routes()
+            .next()
+            .expect("payload contains an enabled route");
+        let pow = route.pow.as_ref().expect("PoW config");
+        assert!(pow.whitelist.ips.is_empty());
+        assert!(pow.blacklist.user_agents.is_empty());
+    }
+}

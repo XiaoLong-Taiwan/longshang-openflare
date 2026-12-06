@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package user
 
@@ -17,15 +17,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/idgen"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	"github.com/Rain-kl/Wavelet/pkg/mail"
-	pkgu "github.com/Rain-kl/Wavelet/pkg/util"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/template"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/pkg/mail"
+	pkgu "github.com/Rain-kl/OpenFlare/pkg/util"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -72,30 +76,12 @@ type createTokenRequest struct {
 }
 
 type tokenResponse struct {
-	Token  string            `json:"token"`
-	Record model.AccessToken `json:"record"`
-}
-
-// LoginEmailVerificationStatus 登录邮箱验证的处理结果。
-type LoginEmailVerificationStatus int
-
-const (
-	// LoginEmailVerificationPassed 验证通过，可继续登录流程。
-	LoginEmailVerificationPassed LoginEmailVerificationStatus = iota
-	// LoginEmailVerificationPending 需要用户输入邮箱验证码。
-	LoginEmailVerificationPending
-	// LoginEmailVerificationRejected 验证被拒绝（验证码错误、临时码提示等）。
-	LoginEmailVerificationRejected
-)
-
-// LoginEmailVerificationResult 登录邮箱验证的业务结果。
-type LoginEmailVerificationResult struct {
-	Status  LoginEmailVerificationStatus
-	Message string
+	Token  string               `json:"token"`
+	Record identity.AccessToken `json:"record"`
 }
 
 type loginOutcome struct {
-	User               *model.User
+	User               *identity.User
 	NeedChangePassword bool
 }
 
@@ -150,7 +136,7 @@ func clearFailedLogins(ctx context.Context, ip string) {
 }
 
 func readBoolConfig(ctx context.Context, key string, defaultVal bool) bool {
-	enabled, err := repository.GetBoolByKey(ctx, key)
+	enabled, err := settings.GetBoolByKey(ctx, key)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.WarnF(ctx, "[User] Failed to read config %s, using default=%v: %v", key, defaultVal, err)
@@ -162,7 +148,7 @@ func readBoolConfig(ctx context.Context, key string, defaultVal bool) bool {
 
 func loadSMTPConfig(ctx context.Context) (mail.Config, bool) {
 	readKey := func(key string) string {
-		sc, err := repository.GetSystemConfigByKey(ctx, key)
+		sc, err := settings.GetSystemConfigByKey(ctx, key)
 		if err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				logger.WarnF(ctx, "[User] Failed to read SMTP config %s: %v", key, err)
@@ -213,7 +199,7 @@ func getEmailCooldownKey(scene, email string) string {
 	return fmt.Sprintf("email_code:cooldown:%s:%s", scene, email)
 }
 
-func sendEmailVerificationCode(ctx context.Context, email, scene, templateName string) error {
+func sendEmailVerificationCode(ctx context.Context, email, scene, scope, templateName string) error {
 	if !isSMTPConfigured(ctx) {
 		return badRequestError(errSMTPConfigIncomplete)
 	}
@@ -227,10 +213,10 @@ func sendEmailVerificationCode(ctx context.Context, email, scene, templateName s
 		logger.ErrorF(ctx, "[User] Failed to generate verification code: %v", err)
 		return badRequestError(errGenerateEmailCodeFailed)
 	}
-	codeKey := getEmailCodeKey(scene, email)
-	cooldownKey := getEmailCooldownKey(scene, email)
+	codeKey := getEmailCodeKey(scene, scope)
+	cooldownKey := getEmailCooldownKey(scene, scope)
 
-	tmpl, err := repository.GetTemplateByKey(ctx, templateName)
+	tmpl, err := template.Lookup(ctx, templateName)
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Email template %q unavailable: %v", templateName, err)
 		return badRequestError(errEmailTemplateUnavailable)
@@ -245,9 +231,6 @@ func sendEmailVerificationCode(ctx context.Context, email, scene, templateName s
 		logger.ErrorF(ctx, "[User] Failed to store email code in Redis: %v", err)
 		return badRequestError(errGenerateEmailCodeFailed)
 	}
-	if err := db.SetJSON(ctx, cooldownKey, "1", emailCodeCooldown); err != nil {
-		logger.WarnF(ctx, "[User] Failed to set email cooldown key in Redis: %v", err)
-	}
 
 	payloadBytes, err := json.Marshal(SendEmailPayload{
 		To:      email,
@@ -261,6 +244,9 @@ func sendEmailVerificationCode(ctx context.Context, email, scene, templateName s
 	if _, err := task.DispatchTask(ctx, TaskTypeSendEmail, payloadBytes, "system"); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to dispatch send-email task: %v", err)
 		return badRequestError(errDispatchEmailTaskFailed)
+	}
+	if err := db.SetJSON(ctx, cooldownKey, "1", emailCodeCooldown); err != nil {
+		logger.WarnF(ctx, "[User] Failed to set email cooldown key in Redis: %v", err)
 	}
 	return nil
 }
@@ -285,53 +271,64 @@ func verifyEmailCode(ctx context.Context, email, scene, code string) bool {
 	return true
 }
 
-func processLoginEmailVerification(ctx context.Context, code string, user *model.User) (LoginEmailVerificationResult, error) {
+const maxLoginEmailAttempts = 5
+
+// Count attempts across resends and consume a valid challenge in the same operation.
+var consumeLoginEmailCode = redis.NewScript(`
+local attempts = tonumber(redis.call("GET", KEYS[2]) or "0")
+if attempts >= tonumber(ARGV[2]) then return -1 end
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	redis.call("DEL", KEYS[1], KEYS[2])
+	return 1
+end
+if redis.call("INCR", KEYS[2]) == 1 then
+	redis.call("EXPIRE", KEYS[2], ARGV[3])
+end
+return 0
+`)
+
+func loginEmailScope(user *identity.User) string {
+	state := sha256.Sum256([]byte(user.Email + "\x00" + user.Password))
+	return fmt.Sprintf("{%d}:%x", user.ID, state)
+}
+
+func processLoginEmailVerification(ctx context.Context, code string, user *identity.User) error {
+	if user.Email == "" {
+		return badRequestError(errLoginEmailMissing)
+	}
+	if db.Redis == nil {
+		logger.ErrorF(ctx, "[User] Redis unavailable for login email verification")
+		return internalError(errGenerateEmailCodeFailed)
+	}
+
+	scope := loginEmailScope(user)
 	if code != "" {
-		if !verifyEmailCode(ctx, user.Email, "login", code) {
-			return LoginEmailVerificationResult{
-				Status:  LoginEmailVerificationRejected,
-				Message: errEmailCodeInvalidOrExpired,
-			}, nil
+		encodedCode := strconv.Quote(strings.TrimSpace(code))
+		result, err := consumeLoginEmailCode.Run(ctx, db.Redis, []string{
+			db.PrefixedKey(getEmailCodeKey("login", scope)),
+			db.PrefixedKey(fmt.Sprintf("email_code:login_attempts:{%d}", user.ID)),
+		}, encodedCode, maxLoginEmailAttempts, int(emailCodeExpiry/time.Second)).Int()
+		if err != nil {
+			logger.ErrorF(ctx, "[User] Failed to verify login email code for user %d: %v", user.ID, err)
+			return internalError(errGenerateEmailCodeFailed)
 		}
-		return LoginEmailVerificationResult{Status: LoginEmailVerificationPassed}, nil
-	}
-
-	// 如果 SMTP 未配置，或者用户没有绑定邮箱（无法发送验证码），则使用临时码 888888
-	if !isSMTPConfigured(ctx) || user.Email == "" {
-		if db.Redis == nil {
-			logger.ErrorF(ctx, "[User] Redis client is nil for temporary login code")
-			return LoginEmailVerificationResult{}, internalError(errGenerateEmailCodeFailed)
-		}
-		codeKey := getEmailCodeKey("login", user.Email)
-		if err := db.SetJSON(ctx, codeKey, "888888", emailCodeExpiry); err != nil {
-			logger.ErrorF(ctx, "[User] Failed to store temporary login code in Redis: %v", err)
-			return LoginEmailVerificationResult{}, badRequestError(errGenerateEmailCodeFailed)
-		}
-		msg := errSMTPInvalidUseTempCodePrefix + errSMTPInvalidUseTempCode
-		if isSMTPConfigured(ctx) {
-			msg = errSMTPInvalidUseTempCodePrefix + errEmailNoAddressTempCode
-		}
-		return LoginEmailVerificationResult{
-			Status:  LoginEmailVerificationRejected,
-			Message: msg,
-		}, nil
-	}
-
-	cooldownKey := getEmailCooldownKey("login", user.Email)
-	var temp string
-	if db.Redis != nil {
-		if err := db.GetJSON(ctx, cooldownKey, &temp); err != nil {
-			if err := sendEmailVerificationCode(ctx, user.Email, "login", "login_email"); err != nil {
-				return LoginEmailVerificationResult{}, err
-			}
+		switch result {
+		case 1:
+			return nil
+		case -1:
+			return badRequestError(errLoginRateLimited)
+		default:
+			return badRequestError(errEmailCodeInvalidOrExpired)
 		}
 	}
 
-	maskedEmail := pkgu.MaskEmail(user.Email)
-	return LoginEmailVerificationResult{
-		Status:  LoginEmailVerificationPending,
-		Message: errNeedEmailCodePrefix + maskedEmail,
-	}, nil
+	var cooldown string
+	if err := db.GetJSON(ctx, getEmailCooldownKey("login", scope), &cooldown); err != nil {
+		if err := sendEmailVerificationCode(ctx, user.Email, "login", scope, "login_email"); err != nil {
+			return err
+		}
+	}
+	return badRequestError(errNeedEmailCodePrefix + pkgu.MaskEmail(user.Email))
 }
 
 func authenticatePasswordLogin(ctx context.Context, clientIP string, req loginRequest) (*loginOutcome, error) {
@@ -347,7 +344,7 @@ func authenticatePasswordLogin(ctx context.Context, clientIP string, req loginRe
 		return nil, badRequestError(errInvalidParams)
 	}
 
-	user, err := repository.GetUserByUsernameOrEmail(ctx, req.Username)
+	user, err := identity.GetUserByUsernameOrEmail(ctx, req.Username)
 	if err != nil {
 		pkgu.DummyCheckPassword(req.Password)
 		recordFailedLogin(ctx, clientIP)
@@ -372,17 +369,16 @@ func authenticatePasswordLogin(ctx context.Context, clientIP string, req loginRe
 	}
 
 	if readBoolConfig(ctx, model.ConfigKeyEmailLoginVerificationEnabled, false) {
-		result, verifyErr := processLoginEmailVerification(ctx, req.Code, &user)
-		if verifyErr != nil {
-			return nil, verifyErr
-		}
-		if result.Status != LoginEmailVerificationPassed {
-			return nil, badRequestError(result.Message)
+		if err := processLoginEmailVerification(ctx, req.Code, &user); err != nil {
+			if req.Code != "" {
+				recordFailedLogin(ctx, clientIP)
+			}
+			return nil, err
 		}
 	}
 
 	user.LastLoginAt = time.Now()
-	if err := repository.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
+	if err := identity.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to update last_login_at for user %d: %v", user.ID, err)
 		return nil, badRequestError(errUpdateLastLoginFailed)
 	}
@@ -394,7 +390,7 @@ func authenticatePasswordLogin(ctx context.Context, clientIP string, req loginRe
 	}, nil
 }
 
-func registerPasswordUser(ctx context.Context, req registerRequest) (*model.User, error) {
+func registerPasswordUser(ctx context.Context, req registerRequest) (*identity.User, error) {
 	if !readBoolConfig(ctx, model.ConfigKeyRegistrationEnabled, false) ||
 		!readBoolConfig(ctx, model.ConfigKeyPasswordRegisterEnabled, false) {
 		return nil, badRequestError(errRegistrationDisabled)
@@ -434,7 +430,7 @@ func registerPasswordUser(ctx context.Context, req registerRequest) (*model.User
 		nickname = req.Username
 	}
 
-	user := model.User{
+	user := identity.User{
 		ID:          idgen.NextUint64ID(),
 		Username:    req.Username,
 		Nickname:    nickname,
@@ -448,7 +444,7 @@ func registerPasswordUser(ctx context.Context, req registerRequest) (*model.User
 		return nil, internalError(errPasswordEncryptFailed)
 	}
 
-	if err := repository.RegisterUserWithChecks(ctx, &user); err != nil {
+	if err := identity.RegisterUserWithChecks(ctx, &user); err != nil {
 		errLower := strings.ToLower(err.Error())
 		if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(errLower, "duplicate") || strings.Contains(errLower, "unique") {
 			return nil, badRequestError(errRegisterDuplicateUser)
@@ -469,7 +465,7 @@ func sendUserEmailCode(ctx context.Context, req sendEmailCodeRequest) error {
 		return badRequestError(errUnsupportedEmailScene)
 	}
 
-	count, err := repository.CountUsersByEmail(ctx, email)
+	count, err := identity.CountUsersByEmail(ctx, email)
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to check existing email %q: %v", email, err)
 		return internalError(errEmailCheckFailed)
@@ -486,7 +482,7 @@ func sendUserEmailCode(ctx context.Context, req sendEmailCodeRequest) error {
 		}
 	}
 
-	return sendEmailVerificationCode(ctx, email, "register", "register_email")
+	return sendEmailVerificationCode(ctx, email, "register", email, "register_email")
 }
 
 func isValidEmailFormat(raw string) bool {
@@ -498,8 +494,8 @@ func isValidEmailFormat(raw string) bool {
 	return ok && strings.Contains(domain, ".")
 }
 
-func updateUserProfile(ctx context.Context, userID uint64, req updateProfileRequest) (*model.User, error) {
-	dbUser, err := repository.GetUserByID(ctx, userID)
+func updateUserProfile(ctx context.Context, userID uint64, req updateProfileRequest) (*identity.User, error) {
+	dbUser, err := identity.GetUserByID(ctx, userID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.ErrorF(ctx, "[User] Failed to load user %d for profile update: %v", userID, err)
@@ -513,7 +509,7 @@ func updateUserProfile(ctx context.Context, userID uint64, req updateProfileRequ
 			return nil, badRequestError(errEmailFormatInvalid)
 		}
 
-		count, err := repository.CountUsersByEmailExceptID(ctx, email, dbUser.ID)
+		count, err := identity.CountUsersByEmailExceptID(ctx, email, dbUser.ID)
 		if err != nil {
 			logger.ErrorF(ctx, "[User] Failed to check duplicate email for user %d: %v", dbUser.ID, err)
 			return nil, internalError(errEmailCheckFailed)
@@ -535,7 +531,7 @@ func updateUserProfile(ctx context.Context, userID uint64, req updateProfileRequ
 	dbUser.Website = strings.TrimSpace(req.Website)
 	dbUser.Location = strings.TrimSpace(req.Location)
 
-	if err := repository.UpdateUser(ctx, &dbUser); err != nil {
+	if err := identity.UpdateUserProfile(ctx, &dbUser); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to update user %d profile: %v", dbUser.ID, err)
 		return nil, internalError(errUpdateProfileFailed)
 	}
@@ -543,13 +539,13 @@ func updateUserProfile(ctx context.Context, userID uint64, req updateProfileRequ
 }
 
 // ResetPasswordByUsername updates a user's password and revokes existing access tokens.
-func ResetPasswordByUsername(ctx context.Context, username, newPass string) (model.User, error) {
-	dbUser, err := repository.GetUserByUsername(ctx, username)
+func ResetPasswordByUsername(ctx context.Context, username, newPass string) (identity.User, error) {
+	dbUser, err := identity.GetUserByUsername(ctx, username)
 	if err != nil {
-		return model.User{}, err
+		return identity.User{}, err
 	}
 	if err := applyNewPasswordAndRevokeTokens(ctx, &dbUser, newPass); err != nil {
-		return model.User{}, err
+		return identity.User{}, err
 	}
 	return dbUser, nil
 }
@@ -564,7 +560,7 @@ func changePasswordLogic(ctx context.Context, userID uint64, req changePasswordR
 		return badRequestError(errNewPasswordTooShort)
 	}
 
-	dbUser, err := repository.GetUserByID(ctx, userID)
+	dbUser, err := identity.GetUserByID(ctx, userID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.ErrorF(ctx, "[User] Failed to load user %d for password change: %v", userID, err)
@@ -582,25 +578,21 @@ func changePasswordLogic(ctx context.Context, userID uint64, req changePasswordR
 	return nil
 }
 
-func applyNewPasswordAndRevokeTokens(ctx context.Context, dbUser *model.User, newPass string) error {
+func applyNewPasswordAndRevokeTokens(ctx context.Context, dbUser *identity.User, newPass string) error {
 	if err := dbUser.SetEncryptedPassword(newPass); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to encrypt new password for user %d: %v", dbUser.ID, err)
 		return internalError(errPasswordEncryptFailed)
 	}
-	tokenHashes, err := repository.UpdateUserPasswordAndRevokeTokens(ctx, dbUser.ID, dbUser.Password)
-	if err != nil {
+	if err := identity.UpdateUserPasswordAndRevokeTokens(ctx, dbUser.ID, dbUser.Password); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to update password and revoke tokens for user %d: %v", dbUser.ID, err)
 		return badRequestError(errUpdatePasswordFailed)
-	}
-	for _, hash := range tokenHashes {
-		oauth.InvalidateCachedToken(ctx, hash)
 	}
 	oauth.InvalidateCachedUser(ctx, dbUser.ID)
 	return nil
 }
 
-func listAccessTokensLogic(ctx context.Context, userID uint64) ([]model.AccessToken, error) {
-	tokens, err := repository.ListAccessTokensByUserID(ctx, userID)
+func listAccessTokensLogic(ctx context.Context, userID uint64) ([]identity.AccessToken, error) {
+	tokens, err := identity.ListAccessTokensByUserID(ctx, userID)
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to list access tokens for user %d: %v", userID, err)
 		return nil, internalError(errListTokensFailed)
@@ -608,7 +600,7 @@ func listAccessTokensLogic(ctx context.Context, userID uint64) ([]model.AccessTo
 	return tokens, nil
 }
 
-func createUserAccessToken(ctx context.Context, user *model.User, req createTokenRequest) (*tokenResponse, error) {
+func createUserAccessToken(ctx context.Context, user *identity.User, req createTokenRequest) (*tokenResponse, error) {
 	if user == nil {
 		return nil, unauthorizedError(errLoginRequired)
 	}
@@ -622,13 +614,13 @@ func createUserAccessToken(ctx context.Context, user *model.User, req createToke
 	}
 
 	maxLimit := defaultMaxAPIKeys
-	if val, err := repository.GetIntByKey(ctx, model.ConfigKeyMaxAPIKeysPerUser); err == nil {
+	if val, err := settings.GetIntByKey(ctx, model.ConfigKeyMaxAPIKeysPerUser); err == nil {
 		maxLimit = val
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		logger.WarnF(ctx, "[User] Failed to read %s, using default=%d: %v", model.ConfigKeyMaxAPIKeysPerUser, defaultMaxAPIKeys, err)
 	}
 
-	count, err := repository.CountAccessTokensByUserID(ctx, user.ID)
+	count, err := identity.CountAccessTokensByUserID(ctx, user.ID)
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to count access tokens for user %d: %v", user.ID, err)
 		return nil, internalError(errCountTokensFailed)
@@ -637,24 +629,23 @@ func createUserAccessToken(ctx context.Context, user *model.User, req createToke
 		return nil, badRequestError(errAccessTokenLimitReached)
 	}
 
-	tokenStr, err := model.GenerateTokenString()
+	tokenStr, err := identity.GenerateTokenString()
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to generate access token string for user %d: %v", user.ID, err)
 		return nil, internalError(errGenerateTokenFailed)
 	}
 
-	tokenRecord := model.AccessToken{
+	tokenRecord := identity.AccessToken{
 		UserID:      user.ID,
 		Name:        req.Name,
-		TokenHash:   model.HashToken(tokenStr),
-		MaskedToken: model.MaskTokenString(tokenStr),
+		TokenHash:   identity.HashToken(tokenStr),
+		MaskedToken: identity.MaskTokenString(tokenStr),
 		IsAdmin:     req.IsAdmin,
 	}
-	if err := repository.CreateAccessToken(ctx, &tokenRecord); err != nil {
+	if err := identity.CreateAccessToken(ctx, &tokenRecord); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to create access token for user %d: %v", user.ID, err)
 		return nil, internalError(errCreateTokenFailed)
 	}
-	oauth.SetCachedToken(ctx, tokenRecord.TokenHash, &tokenRecord)
 
 	return &tokenResponse{
 		Token:  tokenStr,
@@ -663,16 +654,7 @@ func createUserAccessToken(ctx context.Context, user *model.User, req createToke
 }
 
 func deleteAccessTokenLogic(ctx context.Context, id, userID uint64) error {
-	tokenRecord, err := repository.GetAccessTokenByIDAndUserID(ctx, id, userID)
-	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			logger.ErrorF(ctx, "[User] Failed to load access token %d for user %d: %v", id, userID, err)
-		}
-		return badRequestError(errTokenNotFoundOrForbidden)
-	}
-	oauth.InvalidateCachedToken(ctx, tokenRecord.TokenHash)
-
-	rows, err := repository.DeleteAccessTokenForUser(ctx, id, userID)
+	rows, err := identity.DeleteAccessTokenForUser(ctx, id, userID)
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to delete access token %d for user %d: %v", id, userID, err)
 		return internalError(errDeleteTokenFailed)
@@ -684,7 +666,7 @@ func deleteAccessTokenLogic(ctx context.Context, id, userID uint64) error {
 }
 
 func rotateAccessTokenLogic(ctx context.Context, id, userID uint64) (*tokenResponse, error) {
-	tokenRecord, err := repository.GetAccessTokenByIDAndUserID(ctx, id, userID)
+	tokenRecord, err := identity.GetAccessTokenByIDAndUserID(ctx, id, userID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.ErrorF(ctx, "[User] Failed to load access token %d for rotation (user=%d): %v", id, userID, err)
@@ -692,26 +674,28 @@ func rotateAccessTokenLogic(ctx context.Context, id, userID uint64) (*tokenRespo
 		return nil, badRequestError(errTokenNotFoundOrForbidden)
 	}
 
-	oauth.InvalidateCachedToken(ctx, tokenRecord.TokenHash)
-
-	newTokenStr, err := model.GenerateTokenString()
+	newTokenStr, err := identity.GenerateTokenString()
 	if err != nil {
 		logger.ErrorF(ctx, "[User] Failed to generate rotated token string for user %d: %v", userID, err)
 		return nil, internalError(errGenerateTokenFailed)
 	}
 
-	tokenRecord.TokenHash = model.HashToken(newTokenStr)
-	tokenRecord.MaskedToken = model.MaskTokenString(newTokenStr)
+	previousHash := tokenRecord.TokenHash
+	tokenRecord.TokenHash = identity.HashToken(newTokenStr)
+	tokenRecord.MaskedToken = identity.MaskTokenString(newTokenStr)
 
-	if err := repository.SaveAccessToken(ctx, &tokenRecord); err != nil {
+	if err := identity.RotateAccessToken(ctx, &tokenRecord, previousHash); err != nil {
 		logger.ErrorF(ctx, "[User] Failed to save rotated access token %d for user %d: %v", id, userID, err)
 		return nil, internalError(errRotateTokenFailed)
 	}
-
-	oauth.SetCachedToken(ctx, tokenRecord.TokenHash, &tokenRecord)
 
 	return &tokenResponse{
 		Token:  newTokenStr,
 		Record: tokenRecord,
 	}, nil
+}
+
+// SystemUserID returns the platform identity used for managed artifacts.
+func SystemUserID(ctx context.Context) uint64 {
+	return identity.GetSystemUser(ctx).ID
 }

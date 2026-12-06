@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package pow manages site proof-of-work policies independently of WAF.
 package pow
@@ -8,10 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"gorm.io/gorm"
 )
 
@@ -24,7 +25,7 @@ type Policy struct {
 
 // ListPolicies lists configured policies; unconfigured sites use disabled defaults.
 func ListPolicies(ctx context.Context) ([]Policy, error) {
-	rows, err := repository.ListOpenFlarePoWPolicies(ctx)
+	rows, err := cpsecurity.ListPoWPolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -41,10 +42,10 @@ func ListPolicies(ctx context.Context) ([]Policy, error) {
 
 // GetPolicy returns a site's policy or its disabled defaults.
 func GetPolicy(ctx context.Context, routeID uint) (*Policy, error) {
-	if _, err := repository.GetProxyRouteByID(ctx, routeID); err != nil {
+	if _, err := cpsite.GetProxyRouteByID(ctx, routeID); err != nil {
 		return nil, err
 	}
-	row, err := repository.GetOpenFlarePoWPolicy(ctx, routeID)
+	row, err := cpsecurity.GetPoWPolicy(ctx, routeID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &Policy{RouteID: routeID, Config: edgeconfig.DefaultPoWConfig()}, nil
 	}
@@ -76,10 +77,38 @@ func SetPolicy(ctx context.Context, routeID uint, enabled bool, config *edgeconf
 	if err != nil {
 		return err
 	}
-	return repository.SetOpenFlarePoWPolicy(ctx, model.OpenFlarePoWPolicy{RouteID: routeID, Enabled: enabled, Config: string(raw)}, config == nil)
+	return cpsecurity.SetPoWPolicy(ctx, cpsecurity.PoWPolicy{RouteID: routeID, Enabled: enabled, Config: string(raw)}, config == nil)
 }
 
 // ValidationError carries safe policy validation feedback.
 type ValidationError struct{ Err error }
 
 func (e *ValidationError) Error() string { return e.Err.Error() }
+
+// CompileSitePolicies validates configured policies for the enabled snapshot routes.
+func CompileSitePolicies(ctx context.Context, routeIDs []uint) (map[uint]Policy, error) {
+	rows, err := cpsecurity.ListPoWPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uint]cpsecurity.PoWPolicy, len(rows))
+	for _, row := range rows {
+		byID[row.RouteID] = row
+	}
+	policies := make(map[uint]Policy)
+	for _, id := range routeIDs {
+		row, found := byID[id]
+		if !found {
+			continue
+		}
+		var config edgeconfig.PoWConfig
+		if err := json.Unmarshal([]byte(row.Config), &config); err != nil {
+			return nil, fmt.Errorf("invalid PoW policy for route %d: %w", id, err)
+		}
+		if err := edgeconfig.ValidatePoWConfig(config); err != nil {
+			return nil, fmt.Errorf("invalid PoW policy for route %d: %w", id, err)
+		}
+		policies[id] = Policy{RouteID: id, Enabled: row.Enabled, Config: config}
+	}
+	return policies, nil
+}

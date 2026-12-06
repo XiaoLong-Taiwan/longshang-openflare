@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tunnel
 
@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -97,12 +99,16 @@ func GetTunnelDeployHandler(c *gin.Context) {
 // @Param body body tunnel.TunnelInput true "隧道参数"
 // @Success 200 {object} response.Any{data=tunnel.TunnelDeployView} "创建成功及部署命令"
 // @Failure 400 {object} response.Any "参数错误"
+// @Failure 409 {object} response.Any "计算节点已绑定隧道"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/tunnels [post]
 func CreateTunnelHandler(c *gin.Context) {
 	var input TunnelInput
 	if !httpx.BindJSON(c, &input) {
 		return
+	}
+	if user, ok := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey); ok {
+		input.ownerID = user.ID
 	}
 	view, err := CreateTunnel(c.Request.Context(), input)
 	if handleTunnelLogicError(c, err, errTunnelNotFound) {
@@ -122,6 +128,7 @@ func CreateTunnelHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=tunnel.TunnelView} "更新成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 404 {object} response.Any "隧道不存在"
+// @Failure 409 {object} response.Any "计算节点绑定不可变更"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/tunnels/{id}/update [post]
 func UpdateTunnelHandler(c *gin.Context) {
@@ -132,6 +139,9 @@ func UpdateTunnelHandler(c *gin.Context) {
 	var input TunnelInput
 	if !httpx.BindJSON(c, &input) {
 		return
+	}
+	if user, ok := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey); ok {
+		input.ownerID = user.ID
 	}
 	view, err := UpdateTunnel(c.Request.Context(), id, input)
 	if handleTunnelLogicError(c, err, errTunnelNotFound) {
@@ -303,6 +313,7 @@ func RevokeConnectorHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=tunnel.TunnelServiceView} "创建成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 404 {object} response.Any "隧道不存在"
+// @Failure 409 {object} response.Any "端口冲突"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/tunnels/{id}/services [post]
 func CreateTunnelServiceHandler(c *gin.Context) {
@@ -333,6 +344,7 @@ func CreateTunnelServiceHandler(c *gin.Context) {
 // @Success 200 {object} response.Any{data=tunnel.TunnelServiceView} "更新成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 404 {object} response.Any "服务不存在"
+// @Failure 409 {object} response.Any "端口冲突"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/d/tunnels/{id}/services/{service_id}/update [post]
 func UpdateTunnelServiceHandler(c *gin.Context) {
@@ -379,4 +391,22 @@ func DeleteTunnelServiceHandler(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OKNil())
+}
+
+// GetTunnelReleaseHandler returns the latest tunnel-v* release metadata.
+// @Summary 获取隧道组件最新版本信息
+// @Tags openflare-tunnel
+// @Produce json
+// @Security SessionCookie
+// @Param channel query string false "发布渠道（stable/preview）"
+// @Success 200 {object} response.Any{data=tunnel.TunnelReleaseInfo} "版本信息"
+// @Failure 400 {object} response.Any "参数或查询错误"
+// @Failure 500 {object} response.Any "内部错误"
+// @Router /api/v1/d/tunnels/release [get]
+func GetTunnelReleaseHandler(c *gin.Context) {
+	info, err := GetLatestTunnelRelease(c.Request.Context(), c.Query("channel"))
+	if handleTunnelLogicError(c, err, errTunnelNotFound) {
+		return
+	}
+	c.JSON(http.StatusOK, response.OK(info))
 }

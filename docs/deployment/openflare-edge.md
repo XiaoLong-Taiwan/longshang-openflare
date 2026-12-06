@@ -4,11 +4,13 @@ OpenFlare Edge（`openflare-edge`）是 OpenFlare 的边缘代理与安全网关
 
 ## 接入条件
 
-- **控制端连通**：节点须能通过 HTTPS 访问 OpenFlare Server 地址。
-- **入站端口**：Linux 主机开放 `80/tcp` 与 `443/tcp`；Docker 容器内默认监听 `8080` 与 `8443`，需映射到宿主机 `80` 与 `443`。
-- **认证令牌**（在控制台 **节点管理** 节点详情点击 **边缘节点部署** 可直接复制预填命令）：
-  - **专属令牌（`node`）**：在 **节点管理** 预建节点后获取，绑定特定节点配置，推荐生产使用。
+- **控制端连通**：节点须能通过 HTTP 或 HTTPS 访问 OpenFlare Server 地址。
+- **入站端口**：Linux 主机开放 `80/tcp` 与 `443/tcp`；Docker 容器内默认监听 `8080` 与 `8443`，需映射到宿主机 `80` 与 `443`。启用 Edge 互联时开放节点配置指定的 UDP 端口，默认 `19943`。内网穿透使用节点配置的 TCP 接入端口，默认 `19944`。控制台生成的 Docker 命令会映射所配置的端口。已有容器启用穿透或修改端口后，需要更新端口映射。Edge 为 Mesh UDP Socket 请求 2 MiB 接收缓冲，实际值受操作系统上限约束。
+- **认证令牌**（在控制台 **边缘节点** 打开节点详情，在 **部署与设置** 的 **节点操作** 上方找到 **边缘节点部署**，可复制预填命令）：
+  - **专属令牌（`node`）**：在 **边缘节点 → 节点列表** 新增节点后获取，绑定特定节点配置，推荐生产使用。
   - **发现令牌（`discovery`）**：在 **系统设置** > **OpenFlare** 获取，首次启动时自动登记为新节点。
+
+节点详情的 **概览** 展示主机资源与 Ping 探测记录。磁盘 IO 趋势按小时展示近 24 小时的读写速率，图表上方显示这段时间的平均速率。**代理** 展示配置同步、请求趋势、请求结构、代理流量与健康事件。代理流量按 HTTP 访问日志中的请求和响应字节数汇总。证书密钥下发审计和运行消息位于 **部署与设置**，该页底部的 **节点操作** 提供强制同步、紧急隔离和删除。编辑、更新和重启入口位于详情页顶部。
 
 ## Linux 主机安装
 
@@ -24,6 +26,7 @@ sudo bash install-openflare-edge.sh \
   --repo XiaoLong-Taiwan/longshang-openflare \
   --server-url https://control.example.com \
   --token-type node \
+  --ofc-peer-port 19943 \
   --token '<NODE_TOKEN>' \
   --http-listen 0.0.0.0:80 \
   --tls-listen 0.0.0.0:443
@@ -92,7 +95,7 @@ sudo journalctl -u openflare-edge -n 50 --no-pager
 docker logs -f openflare-edge
 ```
 
-在控制台 **节点管理** > **节点列表** 确认节点在线并已同步配置版本，再按服务器规格在 **性能策略** 绑定策略。
+在控制台 **边缘节点 → 节点列表** 确认节点在线并已同步配置版本，再按服务器规格在 **性能策略** 绑定策略。
 
 卸载 systemd 服务与程序文件（追加 `--remove-state` 可同时清除状态目录与 GeoIP 库）：
 
@@ -101,3 +104,63 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 ```
 
 节点升级与回滚流程见 [升级与维护](./upgrade.md)。
+
+## 本地验证边缘函数执行器
+
+在 Linux 上构建独立的 WASI HTTP 执行器。使用 [OpenFlare CLI](../guide/automation.md#5-生成边缘函数部署包) 生成 `deployment.zip`，用部署记录的 `package_sha256` 指定获准运行的 ZIP 摘要。
+
+```bash
+make build-compute
+
+run_dir="$(mktemp -d)"
+bin/openflare-compute \
+  --package ./deployment.zip \
+  --sha256 "$PACKAGE_SHA256" \
+  --socket "$run_dir/function.sock"
+```
+
+从同一用户的另一终端向该 socket 发送请求，将 `run_dir` 设为上一条命令使用的目录。
+
+```bash
+curl --unix-socket "$run_dir/function.sock" http://localhost/hello
+```
+
+执行器在实例化成功后创建 socket，进程正常退出时清理 socket。此命令用于本机验证部署包。
+
+如需从源码生成 Linux 归档，在同架构 Linux 构建机运行 `make package-compute VERSION=compute-v0.1.0`。归档位于 `dist/openflare-compute_compute-v0.1.0_linux_<arch>.tar.gz`，包含执行器、安装脚本、版本文件与 `SHA256SUMS`。正式版和 Canary 的安装方式见 [Compute 部署指南](./openflare-compute.md)。
+
+```bash
+sha256sum -c SHA256SUMS
+sudo install -m 0755 openflare-compute /usr/local/bin/openflare-compute
+```
+
+### 在同一执行进程准备多个版本
+
+使用 `--control-socket` 启动版本管理模式。`--socket` 接收调用，`--control-socket` 接收准备与回收指令。两个 socket 只供同一部署服务账户在本机访问。
+
+```bash
+bin/openflare-compute \
+  --control-socket "$run_dir/control.sock" \
+  --socket "$run_dir/function.sock"
+```
+
+用管理 socket 为部署 ID `42` 加载指定部署包，然后用调用 socket 向该版本发起请求。
+
+```bash
+curl --fail-with-body --unix-socket "$run_dir/control.sock" \
+  -H "X-OpenFlare-Package-SHA256: $PACKAGE_SHA256" \
+  --upload-file deployment.zip http://localhost/v1/deployments/42
+
+curl --unix-socket "$run_dir/function.sock" \
+  -H 'X-OpenFlare-Compute-Deployment: 42' http://localhost/hello
+```
+
+管理 socket 的 `GET /v1/deployments` 返回已加载的部署 ID。`GET /v1/deployments/{id}` 返回该版本的摘要，`DELETE /v1/deployments/{id}` 停止接收该版本的新调用，已开始的请求可在原期限内完成。默认最多驻留四个版本，同一时刻准备一个。
+
+### 由 Edge Agent 自动准备版本
+
+指定计算节点上的 `openflare-edge run` 可以追加 `--compute-control-socket /绝对路径/control.sock`，与版本管理模式的执行器使用同一服务账户。主控登记准备意图后，Agent 领取任务并按授权下载部署包，执行器完成编译和实例化后由 Agent 上报就绪。Agent 定期查询已加载版本并续租，执行器重启后重新领取和加载。主控撤销分配后，Agent 回收相应版本。默认代理节点无需配置执行器。
+
+入口与自管 `openflare-compute` 部署在同一台主机时，只要双方主机指纹一致且 Compute 已启用调用 socket，Edge 会自动通过主控下发的签名路径经本机 Unix socket 调用，无需绑定隧道。若使用 Edge Agent 托管本机执行器，则另加 `--compute-invoke-socket /绝对路径/function.sock`，再将站点绑定到计算项目。两条路径分别对应执行器的 `--control-socket` 与 `--socket`。站点请求经 Pingora 校验后，使用本机调用 socket 访问处于现役且租约有效的部署。 [站点绑定与请求限制](../guide/automation.md#将站点绑定到计算项目)
+
+如需其他 Edge 调用此节点上的版本，在节点设置中填写 Compute 直连地址，再为 `openflare-compute` 配置 `--token-file`、`--direct-listen`、`--direct-url`（使用 HTTPS 时加 `--tls-cert` 与 `--tls-key`）。令牌使用本机 Edge 的节点专属令牌，保存在仅运行账户可读的文件中。部署继续由 Edge Agent 管理。关闭直连监听后，下一次心跳上报会自动撤下直连能力。 [直连参数](../guide/automation.md#接入可直连或同机调用的计算节点)

@@ -1,6 +1,6 @@
 # 配置项
 
-OpenFlare Server、前端构建、`openflare-edge`、`openflare-dns`、`openflare-relay` 与 `openflared` 支持的配置来源、字段、环境变量与默认值说明。
+OpenFlare Server、前端构建、`openflare-edge`、`openflare-dns` 与 `openflared` 支持的配置来源、字段、环境变量与默认值说明。
 
 ---
 
@@ -12,7 +12,7 @@ OpenFlare Server、前端构建、`openflare-edge`、`openflare-dns`、`openflar
 - **系统运行时配置**：保存在关系数据库 `w_system_configs` 表中，支持通过管理端界面或 API 热更新生效。
 
 ### 2. 数据面与边缘组件配置来源
-- **命令行参数与环境变量**：`openflare-edge`、`openflare-dns`、`openflare-relay` 与 `openflared` 均为 Rust 原生二进制，通过 CLI 参数与环境变量（如 `--server-url`、`OPENFLARE_*`）配置启动参数；除凭证文件外不依赖本地 JSON/YAML 主配置文件。
+- **命令行参数与环境变量**：`openflare-edge`、`openflare-dns` 与 `openflared` 均为 Rust 原生二进制，通过 CLI 参数与环境变量（如 `--server-url`、`OPENFLARE_*`）配置启动参数；除凭证文件外不依赖本地 JSON/YAML 主配置文件。
 - **持久化状态目录**：运行时由组件自动在 `--state-dir` / `--cache-dir` 下维护节点身份与快照状态文件。
 
 ---
@@ -26,7 +26,6 @@ OpenFlare Server、前端构建、`openflare-edge`、`openflare-dns`、`openflar
 | Edge 状态目录 | `/var/lib/openflare-edge` | 由 `--state-dir` / `OPENFLARE_EDGE_STATE_DIR` 指定，内含 `identity.json`、`snapshot.json`、`bootstrap-token`、`ready.json` |
 | SmartDNS 状态目录 | `/var/lib/openflare-dns`（容器） / `data/smartdns` | 由 `--cache-dir` / `OPENFLARE_DNS_CACHE_DIR` 指定，内含 `identity.json`、`last-snapshot.bin`、`ready.json` |
 | SmartDNS GeoIP 目录 | `/var/lib/openflare-dns/geoip`（容器） / `data/netintel` | 由 `--geoip-dir` / `OPENFLARE_DNS_GEOIP_DIR` 指定 |
-| Relay 状态目录 | `/var/lib/openflare-relay` | 由 `--state-dir` / `OPENFLARE_RELAY_STATE_DIR` 指定，内含 `relay_identity.json` |
 | OpenFlared 状态目录 | `/var/lib/openflared` | 由 `--state-dir` / `OPENFLARE_TUNNEL_STATE_DIR` 指定，内含 `connector-id`、`connector_identity.json`、`bootstrap-token` |
 
 ---
@@ -50,7 +49,7 @@ CONFIG_PATH=/path/to/custom-config.yaml ./bin/openflare-server all
 
 ## Server 环境变量与配置文件对照
 
-Server 核心静态配置定义于 `config.yaml`，并支持通过环境变量覆盖（环境变量优先级高于 YAML）。
+下表为 `config.yaml` 中的 Server 启动配置及对应环境变量，环境变量优先。`.env.example` 还包含 Docker Compose 和其他组件使用的变量。
 
 ### 1. 应用与安全基本配置 (`enable_webshell` / `app:`)
 | 配置文件 YAML 路径 | 对应覆盖环境变量 | 作用说明 | 默认值 |
@@ -63,10 +62,10 @@ Server 核心静态配置定义于 `config.yaml`，并支持通过环境变量�
 | `app.api_prefix` | `APP_API_PREFIX` | 管理端与 API 路由前缀 | `/api` |
 | `app.graceful_shutdown_timeout` | `APP_GRACEFUL_SHUTDOWN_TIMEOUT` | 优雅停机等待超时（秒） | `30` |
 | `app.session_cookie_name` | `APP_SESSION_COOKIE_NAME` | 会话 Cookie 名称 | `openflare_session_id` |
-| `app.session_secret` | `APP_SESSION_SECRET` | 会话签名与敏感字段加密密钥，**生产须设为随机长串（MCP 要求 >= 32 字节）** | 无（随机） |
+| `app.session_secret` | `APP_SESSION_SECRET` | 会话签名与敏感字段加密密钥，**生产须设为随机长串（MCP 要求 >= 32 字节）** | 无 |
 | `app.session_domain` | `APP_SESSION_DOMAIN` | 共享 Session 的 Cookie 作用域域名 | 空 |
 | `app.session_age` | `APP_SESSION_AGE` | 浏览器 Session 存活时间（秒） | `86400` (24h) |
-| `app.session_http_only` | `APP_SESSION_HTTP_ONLY` | 是否启用 Cookie `HttpOnly` | `false` |
+| `app.session_http_only` | `APP_SESSION_HTTP_ONLY` | 是否启用 Cookie `HttpOnly` | `true` |
 | `app.session_secure` | `APP_SESSION_SECURE` | 是否启用 Cookie `Secure`（HTTPS 下启用） | `false` |
 
 ### 2. 关系数据库配置 (`database:`)
@@ -79,19 +78,20 @@ Server 核心静态配置定义于 `config.yaml`，并支持通过环境变量�
 | `database.username` | `DB_USERNAME` | PostgreSQL 用户名 | `openflare` |
 | `database.password` | `DB_PASSWORD` | PostgreSQL 密码 | `replace-with-strong-password` |
 | `database.database` | `DB_NAME` | PostgreSQL 库名 | `openflare` |
-| `database.max_idle_conn` | `DB_MAX_IDLE_CONN` | 连接池最大空闲连接数 | `16` |
+| `database.max_idle_conn` | `DB_MAX_IDLE_CONN` | 连接池最大空闲连接数，设为 `0` 时关闭空闲连接复用 | `16` |
 | `database.max_open_conn` | `DB_MAX_OPEN_CONN` | 连接池最大打开连接数 | `128` |
-| `database.conn_max_lifetime` | - | 连接最大存活时间（秒） | `1800` |
-| `database.conn_max_idle_time` | - | 空闲连接最大空闲时间（秒） | `600` |
+| `database.conn_max_lifetime` | `DB_CONN_MAX_LIFETIME` | 连接最大存活时间（秒） | `1800` |
+| `database.conn_max_idle_time` | `DB_CONN_MAX_IDLE_TIME` | 空闲连接最大空闲时间（秒） | `600` |
 | `database.log_level` | `DB_LOG_LEVEL` | GORM SQL 日志等级（`info` / `warn` / `error` / `silent`） | `info` |
 | `database.ssl_mode` | `DB_SSL_MODE` | PostgreSQL SSL 模式 | `disable` |
 | `database.time_zone` | `DB_TIMEZONE` | 数据库会话时区 | `UTC` |
-| `database.application_name` | - | 数据库连接应用标识 | `openflare-server` |
-| `database.search_path` | - | PostgreSQL Schema 搜索路径 | `public` |
-| `database.prefer_simple_protocol` | - | 是否优先使用简单查询协议 | `false` |
-| `database.statement_cache_capacity`| - | 预编译 SQL 语句缓存容量 | `256` |
-| `database.default_query_exec_mode` | - | 查询默认执行模式 | `cache_statement` |
-| `database.slow_threshold` | - | 慢查询阈值（Duration） | `200ms` |
+| `database.application_name` | `DB_APPLICATION_NAME` | 数据库连接应用标识 | `openflare-server` |
+| `database.search_path` | `DB_SEARCH_PATH` | PostgreSQL Schema 搜索路径 | `public` |
+| `database.prefer_simple_protocol` | `DB_PREFER_SIMPLE_PROTOCOL` | 是否优先使用简单查询协议 | `false` |
+| `database.statement_cache_capacity` | `DB_STATEMENT_CACHE_CAPACITY` | 预编译 SQL 语句缓存容量 | `256` |
+| `database.default_query_exec_mode` | `DB_DEFAULT_QUERY_EXEC_MODE` | 查询默认执行模式 | `cache_statement` |
+| `database.slow_threshold` | `DB_SLOW_THRESHOLD` | 慢查询阈值，带时间单位，如 `200ms` | `200ms` |
+| `database.replicas` | `DB_REPLICAS` | 只读副本列表，环境变量使用 JSON 数组，元素可包含 `host`、`port`、`username`、`password` | 空 |
 
 SQLite 文件库启动时自动开启 WAL 模式（内存库保留 `memory` 模式），请确保目录可写以创建 `-wal`/`-shm`；在线备份请使用管理端导出而非直接拷贝运行中 `.db` 文件。
 
@@ -99,21 +99,21 @@ SQLite 文件库启动时自动开启 WAL 模式（内存库保留 `memory` 模�
 | 配置文件 YAML 路径 | 对应覆盖环境变量 | 作用说明 | 默认值 |
 | --- | --- | --- | --- |
 | `redis.enabled` | `REDIS_ENABLED` | 是否启用 Redis（异步队列与同步必须开启） | `true` |
-| `redis.addrs` | `REDIS_ADDR` | 单机或集群地址数组（环境变量仅设单地址） | `["127.0.0.1:6379"]` |
+| `redis.addrs` | `REDIS_ADDR` | 单机或集群地址列表，环境变量中的多个地址用逗号分隔 | `["127.0.0.1:6379"]` |
 | `redis.username` | `REDIS_USERNAME` | Redis 用户名 | 空 |
 | `redis.password` | `REDIS_PASSWORD` | Redis 访问密码 | 空 |
 | `redis.db` | `REDIS_DB` | Redis 逻辑库编号 | `0` |
-| `redis.cluster_mode` | - | 是否启用 Redis 集群模式 | `false` |
-| `redis.master_name` | - | Sentinel 主节点名（非空启用哨兵） | 空 |
+| `redis.cluster_mode` | `REDIS_CLUSTER_MODE` | 是否启用 Redis 集群模式 | `false` |
+| `redis.master_name` | `REDIS_MASTER_NAME` | Sentinel 主节点名（非空启用哨兵） | 空 |
 | `redis.key_prefix` | `REDIS_KEY_PREFIX` | Redis 键前缀 | `openflare:` |
 | `redis.pool_size` | `REDIS_POOL_SIZE` | 连接池大小 | `100` |
-| `redis.min_idle_conn` | - | 最小空闲连接数 | `10` |
-| `redis.dial_timeout` | - | 建连超时（秒） | `5` |
-| `redis.read_timeout` | - | 读超时（秒） | `3` |
-| `redis.write_timeout` | - | 写超时（秒） | `3` |
-| `redis.max_retries` | - | 失败重试次数 | `3` |
-| `redis.pool_timeout` | - | 获取连接超时（秒） | `4` |
-| `redis.conn_max_idle_time` | - | 空闲连接最大存活时间（秒） | `300` |
+| `redis.min_idle_conn` | `REDIS_MIN_IDLE_CONN` | 最小空闲连接数 | `10` |
+| `redis.dial_timeout` | `REDIS_DIAL_TIMEOUT` | 建连超时（秒） | `5` |
+| `redis.read_timeout` | `REDIS_READ_TIMEOUT` | 读超时（秒） | `3` |
+| `redis.write_timeout` | `REDIS_WRITE_TIMEOUT` | 写超时（秒） | `3` |
+| `redis.max_retries` | `REDIS_MAX_RETRIES` | 失败重试次数 | `3` |
+| `redis.pool_timeout` | `REDIS_POOL_TIMEOUT` | 获取连接超时（秒） | `4` |
+| `redis.conn_max_idle_time` | `REDIS_CONN_MAX_IDLE_TIME` | 空闲连接最大存活时间（秒） | `300` |
 | `redis.maint_notifications` | `REDIS_MAINT_NOTIFICATIONS` | 是否开启 Redis maintenance notifications 自动协商；兼容不明时保持关闭 | `false` |
 
 ### 4. ClickHouse 配置 (`clickhouse:`)
@@ -123,15 +123,15 @@ SQLite 文件库启动时自动开启 WAL 模式（内存库保留 `memory` 模�
 | 配置文件 YAML 路径 | 对应覆盖环境变量 | 作用说明 | 默认值 |
 | --- | --- | --- | --- |
 | `clickhouse.enabled` | `CLICKHOUSE_ENABLED` | 是否启用 ClickHouse 存储指标与访问日志（未设或 `false` 时使用主库；设置 `true` 或 `CLICKHOUSE_HOST` 时启用） | `false` |
-| `clickhouse.hosts` | `CLICKHOUSE_HOST` | 集群地址数组（环境变量仅设单地址） | `["127.0.0.1:9000"]` |
+| `clickhouse.hosts` | `CLICKHOUSE_HOST` | 集群地址列表，环境变量中的多个地址用逗号分隔 | `["127.0.0.1:9000"]` |
 | `clickhouse.username` | `CLICKHOUSE_USERNAME` | 用户名 | `default` |
 | `clickhouse.password` | `CLICKHOUSE_PASSWORD` | 密码 | `replace-with-clickhouse-password` |
 | `clickhouse.database` | `CLICKHOUSE_NAME` | 数据库名称 | `openflare` |
-| `clickhouse.max_idle_conn` | - | 客户端空闲连接数 | `8` |
-| `clickhouse.max_open_conn` | - | 客户端最大打开连接数 | `16` |
-| `clickhouse.conn_max_lifetime` | - | 连接最大存活时间（秒） | `3600` |
-| `clickhouse.dial_timeout` | - | 建连超时（秒） | `5` |
-| `clickhouse.block_buffer_size` | - | 原生协议 block 缓冲行数 | `32` |
+| `clickhouse.max_idle_conn` | `CLICKHOUSE_MAX_IDLE_CONN` | 客户端空闲连接数 | `8` |
+| `clickhouse.max_open_conn` | `CLICKHOUSE_MAX_OPEN_CONN` | 客户端最大打开连接数 | `16` |
+| `clickhouse.conn_max_lifetime` | `CLICKHOUSE_CONN_MAX_LIFETIME` | 连接最大存活时间（秒） | `3600` |
+| `clickhouse.dial_timeout` | `CLICKHOUSE_DIAL_TIMEOUT` | 建连超时（秒） | `5` |
+| `clickhouse.block_buffer_size` | `CLICKHOUSE_BLOCK_BUFFER_SIZE` | 原生协议 block 缓冲块数 | `32` |
 
 ### 5. 系统日志配置 (`log:`)
 | 配置文件 YAML 路径 | 对应覆盖环境变量 | 作用说明 | 默认值 |
@@ -139,11 +139,11 @@ SQLite 文件库启动时自动开启 WAL 模式（内存库保留 `memory` 模�
 | `log.level` | `LOG_LEVEL` | 日志等级（`debug` / `info` / `warn` / `error` / `fatal`） | `info` |
 | `log.format` | `LOG_FORMAT` | 打印格式（`console` / `json`） | `console` |
 | `log.output` | `LOG_OUTPUT` | 输出目标（`stdout` / `file`） | `stdout` |
-| `log.file_path` | - | `file` 模式持久化路径 | `./logs/app.log` |
-| `log.max_size` | - | 单文件切割阈值（MB） | `100` |
-| `log.max_age` | - | 历史日志保留天数 | `30` |
-| `log.max_backups` | - | 历史日志最大保留文件数 | `10` |
-| `log.compress` | - | 是否 gzip 压缩切割日志 | `true` |
+| `log.file_path` | `LOG_FILE_PATH` | `file` 模式持久化路径 | `./logs/app.log` |
+| `log.max_size` | `LOG_MAX_SIZE` | 单文件切割阈值（MB） | `100` |
+| `log.max_age` | `LOG_MAX_AGE` | 历史日志保留天数 | `30` |
+| `log.max_backups` | `LOG_MAX_BACKUPS` | 历史日志最大保留文件数 | `10` |
+| `log.compress` | `LOG_COMPRESS` | 是否 gzip 压缩切割日志 | `true` |
 
 Server、`openflare-edge`、调度器与存储任务运行时日志统一采用英文，不随控制台界面语言变化；界面展示的接口错误与任务明细会按语言动态本地化，详见 [运行时语言与国际化](../design/log-language.md)。
 
@@ -152,7 +152,7 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | --- | --- | --- | --- |
 | `worker.concurrency` | `WORKER_CONCURRENCY` | Asynq Worker 最大并发协程数 | `20` |
 | `worker.strict_priority` | `WORKER_STRICT_PRIORITY` | 是否严格按队列优先级调度 | `false` |
-| `worker.queues` | - | 队列名称与优先级权重 | `webhook: 10`, `whitelist_only: 5`, `default: 3` |
+| `worker.queues` | `WORKER_QUEUES` | 队列名称与优先级权重，环境变量使用包含 `name` 和 `priority` 的 JSON 数组 | `webhook: 10`, `whitelist_only: 5`, `default: 3` |
 
 ### 7. 链路追踪 OpenTelemetry 配置 (`otel:`)
 | 配置文件 YAML 路径 | 对应覆盖环境变量 | 作用说明 | 默认值 |
@@ -195,11 +195,10 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | `disk_cache_lru_enabled` | `bool` | 磁盘缓存超限时是否按 LRU 淘汰 | `true` |
 | `update_upstream_repository` | `string` | 版本检查 GitHub 仓库 | `XiaoLong-Taiwan/longshang-openflare` |
 | `storage_config` | `json` | 对象存储配置（支持本地与 S3 兼容存储） | 本地存储 |
-| `tunnel_update_repo` | `string` | `openflare-relay` / `openflared` 更新查询仓库 | `XiaoLong-Taiwan/longshang-openflare` |
-| `tunnel_heartbeat_interval` | `int` | 隧道与中继心跳汇报间隔（毫秒） | `5000` |
-| `tunnel_lease_ttl_seconds` | `int` | 中继调度租约 TTL（秒） | `30` |
-| `tunnel_default_ha_relays` | `int` | 新建中继池默认高可用中继数 | `2` |
-| `relay_discovery_token` | `string` | `openflare-relay` 自动发现引导令牌 | `""` |
+| `tunnel_update_repo` | `string` | `openflared` 更新查询仓库 | `XiaoLong-Taiwan/longshang-openflare` |
+| `tunnel_heartbeat_interval` | `int` | 隧道连接器心跳间隔（毫秒） | `5000` |
+| `tunnel_lease_ttl_seconds` | `int` | Edge 附着租约有效时间（秒） | `30` |
+| `tunnel_default_ha_relays` | `int` | 每个连接器默认维护的稳定 Edge 连接数 | `2` |
 | `search_engine_indexing_enabled` | `bool` | 是否允许搜索引擎收录 | `false` |
 | `menu_display_config` | `string` | 侧边菜单可见性覆盖（JSON `{url: enabled}`） | `{}` |
 | `pages_max_package_size_mb` | `int` | Pages 部署包大小上限（MiB，1–2048） | `100` |
@@ -223,7 +222,7 @@ Server、`openflare-edge`、调度器与存储任务运行时日志统一采用�
 | `smtp_port` | `int` | SMTP 端口（常见 `465` SSL / `587` STARTTLS） | `465` |
 | `smtp_username` | `string` | SMTP 发信账号 | 空 |
 | `smtp_password` | `string` | SMTP 密码或授权码（保存后不回显） | 空 |
-| `email_login_verification_enabled` | `bool` | 是否启用登录邮箱验证码二次校验 | `false` |
+| `email_login_verification_enabled` | `bool` | 启用登录邮箱二次验证。需要有效 SMTP 配置和账号邮箱 | `false` |
 | `email_register_verification_enabled` | `bool` | 自助注册是否要求邮箱验证码 | `false` |
 
 ### 4. 边缘节点、SmartDNS 与网络情报配置
@@ -299,6 +298,11 @@ OpenFlare 边缘参数与回源策略主要通过控制台「性能策略」统�
 | `log_retention_days_clickhouse` | `int` | ClickHouse 访问日志保留天数 | `30` |
 | `metric_retention_days` | `int` | 节点性能指标（CPU/内存/磁盘/网络）保留天数（三库共用） | `3` |
 
+切换日志库时，已开始写入的批次先完成。切换期间，已接受的积压批次保存在内存中，待目标库生效后继续写入。任务失败或取消后会解除冻结。切换前确认 Worker 的任务超时足以复制现有数据，并避免在切换过程中强制终止 Worker。
+
+ClickHouse 的日志与指标原始表按每日清理任务和对应的保留期设置清理。ClickHouse 在后续分片合并时回收已删除数据占用的磁盘空间。
+
+
 ---
 
 ## 前端构建环境变量
@@ -347,27 +351,6 @@ OpenFlare 边缘参数与回源策略主要通过控制台「性能策略」统�
 | `--workers` | `OPENFLARE_DNS_WORKERS` | 工作线程数（默认 `0` 自动） |
 | `--rrl-qps` / `--rrl-burst` | `OPENFLARE_DNS_RRL_QPS` / `OPENFLARE_DNS_RRL_BURST` | 响应速率限制（默认 `1000` QPS / `2000` burst） |
 | `--snapshot-interval-secs` | `OPENFLARE_DNS_SNAPSHOT_INTERVAL_SECS` | 快照轮询间隔（默认 `10` 秒） |
-
----
-
-## Relay 参数与环境变量
-
-Rust `openflare-relay` 二进制支持的启动参数与环境变量：
-
-| CLI 参数 | 环境变量 | 说明与默认值 |
-| --- | --- | --- |
-| `--server-url` | `OPENFLARE_SERVER_URL` | 控制面地址（必填） |
-| `--token` / `--token-file` | `OPENFLARE_RELAY_TOKEN` / `OPENFLARE_RELAY_TOKEN_FILE` | 中继永久凭证或凭证文件 |
-| `--bootstrap-token` | `OPENFLARE_RELAY_BOOTSTRAP_TOKEN` | 注册引导/发现令牌 |
-| `--state-dir` | `OPENFLARE_RELAY_STATE_DIR` | 状态目录（默认 `/var/lib/openflare-relay`） |
-| `--name` | `OPENFLARE_RELAY_NAME` | 中继节点展示名 |
-| `--public-addr` (`--endpoint-host`) | `OPENFLARE_RELAY_PUBLIC_ADDR` | 供连接器接入的公网 IP 或域名 |
-| `--gateway-addr` | `OPENFLARE_RELAY_GATEWAY_ADDR` | 供 Edge 节点回源连接的网关地址 |
-| `--zone-tag` | `OPENFLARE_RELAY_ZONE_TAG` | 故障域可用区标签 |
-| `--colocated-edge-node-id` | `OPENFLARE_RELAY_COLOCATED_EDGE_NODE_ID` | 同机共置的 Edge 节点 ID |
-| `--transport-port` | `OPENFLARE_RELAY_TRANSPORT_PORT` | Noise/TCP 控制与隧道端口（默认 `7443`） |
-| `--ws-port` | `OPENFLARE_RELAY_WS_PORT` | WebSocket 回退隧道端口（默认 `7444`） |
-| `--gateway-port` | `OPENFLARE_RELAY_GATEWAY_PORT` | L7 HTTP/HTTPS 网关监听端口（默认 `8443`） |
 
 ---
 

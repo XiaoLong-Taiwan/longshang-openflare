@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package db
 
@@ -11,9 +11,10 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	"github.com/glebarez/sqlite"
 	"go.opentelemetry.io/otel/attribute"
 	"gorm.io/driver/postgres"
@@ -42,6 +43,7 @@ func init() {
 func newGORMConfig() *gorm.Config {
 	return &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
+		NowFunc:                                  func() time.Time { return time.Now().UTC() },
 		Logger: &gormZapLogger{
 			logLevel:                  parseLogLevel(config.Config.Database.LogLevel),
 			slowThreshold:             config.Config.Database.SlowThreshold,
@@ -65,10 +67,21 @@ func initSQLite() {
 	sqlitePath := SQLitePath()
 
 	var err error
-	db, err = gorm.Open(sqlite.Open(sqlitePath), newGORMConfig())
+	separator := "?"
+	if strings.Contains(sqlitePath, "?") {
+		separator = "&"
+	}
+	// Apply the busy timeout to every connection opened by the driver.
+	db, err = gorm.Open(sqlite.Open(sqlitePath+separator+"_pragma=busy_timeout%285000%29"), newGORMConfig())
 	if err != nil {
 		log.Fatalf("[SQLite] init connection failed: %v\n", err)
 	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Fatalf("[SQLite] load sql db failed: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 
 	if err = enableSQLiteWAL(db); err != nil {
 		log.Fatalf("[SQLite] enable WAL failed: %v\n", err)
@@ -242,6 +255,9 @@ func WithPrimaryReads(ctx context.Context) context.Context {
 
 // DB 返回带上下文追踪的 GORM 数据库实例
 func DB(ctx context.Context) *gorm.DB {
+	if tx := txFromContext(ctx); tx != nil {
+		return tx.WithContext(ctx)
+	}
 	if db == nil {
 		return nil
 	}

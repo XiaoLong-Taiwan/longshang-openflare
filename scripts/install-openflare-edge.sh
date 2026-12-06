@@ -10,6 +10,7 @@ STATE_DIR="/var/lib/openflare-edge"
 INSTALL_DIR="/opt/openflare-edge"
 HTTP_LISTEN="0.0.0.0:80"
 TLS_LISTEN="0.0.0.0:443"
+OFC_PEER_PORT="19943"
 REPO="XiaoLong-Taiwan/longshang-openflare"
 CREATE_SERVICE=true
 
@@ -37,10 +38,64 @@ Options:
   --state-dir DIR                Default: /var/lib/openflare-edge
   --http-listen ADDR             Default: 0.0.0.0:80
   --tls-listen ADDR              Default: 0.0.0.0:443; use "none" to disable TLS
+  --ofc-peer-port PORT          OFC QUIC UDP listener (default: 19943)
   --no-service                   Do not create or restart systemd service
   -h, --help                     Show this help
 EOF
 }
+
+render_service() {
+  local state_dir="$1" exec_start="$2"
+  cat <<SERVICE_EOF
+[Unit]
+Description=OpenFlare Edge
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=openflare
+Group=openflare
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+SystemCallFilter=@system-service
+LimitCORE=0
+UMask=0077
+ReadWritePaths=$state_dir
+ExecStart=$exec_start
+WorkingDirectory=$state_dir
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStartSec=90
+TimeoutStartFailureMode=kill
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target
+SERVICE_EOF
+}
+
+# Used by the root updater with the settings from the installed unit.
+if [[ "${1:-}" == --render-systemd-unit ]]; then
+  [[ $# == 3 && "$2" == /* && "$2" != / && -n "$3" ]] || die "invalid systemd unit arguments"
+  render_service "$2" "$3"
+  exit
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -54,12 +109,14 @@ while [[ $# -gt 0 ]]; do
     --state-dir) STATE_DIR="$2"; shift 2 ;;
     --http-listen) HTTP_LISTEN="$2"; shift 2 ;;
     --tls-listen) TLS_LISTEN="$2"; shift 2 ;;
+    --ofc-peer-port) OFC_PEER_PORT="$2"; shift 2 ;;
     --no-service) CREATE_SERVICE=false; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 
+[[ "$OFC_PEER_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$OFC_PEER_PORT >= 1 && 10#$OFC_PEER_PORT <= 65535 )) || die "invalid OFC UDP port"
 [[ -n "$SERVER_URL" ]] || die "--server-url is required"
 [[ -n "$TOKEN" || -n "$TOKEN_FILE" ]] || die "--token or --token-file is required"
 [[ "$TOKEN_TYPE" == "discovery" || "$TOKEN_TYPE" == "node" ]] || die "--token-type must be discovery or node"
@@ -176,11 +233,11 @@ if [[ -x "$PACKAGE_DIR/scripts/fetch-agent-geoip-mmdb.sh" ]]; then
   GEOIP_OUT_DIR="$STATE_DIR" "$PACKAGE_DIR/scripts/fetch-agent-geoip-mmdb.sh" 9>&- || die "failed to download GeoIP databases"
 fi
 ensure_runtime_user() {
-  if id openflare-edge >/dev/null 2>&1; then return; fi
+  if id openflare >/dev/null 2>&1; then return; fi
   if command -v useradd >/dev/null 2>&1; then
-    useradd --system --home-dir "$STATE_DIR" --shell /usr/sbin/nologin openflare-edge
+    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin openflare 9>&-
   else
-    die "useradd is required to create the openflare-edge service account"
+    die "useradd is required to create the openflare service account"
   fi
 }
 if [[ "$CREATE_SERVICE" == true ]]; then ensure_runtime_user; fi
@@ -196,7 +253,6 @@ else
   printf '%s' "$TOKEN" > "$INSTALL_TOKEN_FILE"
   chmod 600 "$INSTALL_TOKEN_FILE"
 fi
-chown -R openflare-edge:openflare-edge "$STATE_DIR" 2>/dev/null || true
 chmod 0750 "$STATE_DIR" 2>/dev/null || true
 
 BIN="$INSTALL_DIR/current"
@@ -218,10 +274,16 @@ done
 RUN_ARGS=(run --server-url "$SERVER_URL" --token-type "$TOKEN_TYPE" --token-file "$INSTALL_TOKEN_FILE" --state-dir "$STATE_DIR" --http-listen "$HTTP_LISTEN")
 if [[ "$TLS_LISTEN" != "none" ]]; then RUN_ARGS+=(--tls-listen "$TLS_LISTEN"); fi
 
+# Older Edge releases receive this port from the controller's performance resource.
+if [[ "$("$PACKAGE_DIR/openflare-edge" run --help 2>/dev/null)" == *--ofc-peer-port* ]]; then
+  RUN_ARGS+=(--ofc-peer-port "$OFC_PEER_PORT")
+fi
+
 install -m 0755 "$PACKAGE_DIR/openflare-edge" "$STAGED_BIN"
 if [[ "$CREATE_SERVICE" == true && -f /etc/systemd/system/openflare-edge.service ]]; then
   systemctl stop openflare-edge 9>&- || die "could not stop openflare-edge"
 fi
+if [[ "$CREATE_SERVICE" == true ]]; then chown -hR openflare:openflare "$STATE_DIR"; fi
 mv -Tf -- "$STAGED_BIN" "$BIN"
 rm -f -- "$STATE_DIR/edge-update-next" "$STATE_DIR/edge-update-trial" "$STATE_DIR/edge-update-active"
 
@@ -239,48 +301,7 @@ if [[ "$CREATE_SERVICE" == true ]]; then
   SERVICE_PATH="/etc/systemd/system/openflare-edge.service"
   log "writing openflare-edge.service"
   exec_args="${RUN_ARGS[*]}"
-  cat > "${SERVICE_PATH}.tmp" <<SERVICE_EOF
-[Unit]
-Description=OpenFlare Edge
-After=network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-Type=notify
-NotifyAccess=main
-User=openflare-edge
-Group=openflare-edge
-AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictNamespaces=true
-SystemCallFilter=@system-service
-LimitCORE=0
-UMask=0077
-ReadWritePaths=$STATE_DIR
-ExecStart=$BIN $exec_args
-WorkingDirectory=$STATE_DIR
-Restart=always
-RestartSec=5
-KillSignal=SIGTERM
-TimeoutStartSec=90
-TimeoutStartFailureMode=kill
-TimeoutStopSec=300
-
-[Install]
-WantedBy=multi-user.target
-SERVICE_EOF
+  render_service "$STATE_DIR" "$BIN $exec_args" > "${SERVICE_PATH}.tmp"
   chmod 0644 "${SERVICE_PATH}.tmp"
   mv -Tf -- "${SERVICE_PATH}.tmp" "$SERVICE_PATH"
   systemctl daemon-reload 9>&-

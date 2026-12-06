@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -11,8 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 )
 
 func TestWildcardMemberDNSRecords(t *testing.T) {
@@ -20,30 +22,38 @@ func TestWildcardMemberDNSRecords(t *testing.T) {
 		name, mode, recordType, content string
 		proxied                         bool
 	}{
-		{name: "custom_A", mode: model.CFPointingTargetModeCustom, recordType: "A", content: "203.0.113.20"},
-		{name: "custom_AAAA", mode: model.CFPointingTargetModeCustom, recordType: "AAAA", content: "2001:db8::20", proxied: true},
-		{name: "custom_CNAME", mode: model.CFPointingTargetModeCustom, recordType: "CNAME", content: "edge.example.net", proxied: true},
+		{name: "custom_A", mode: pointing.CFPointingTargetModeCustom, recordType: "A", content: "203.0.113.20"},
+		{name: "custom_AAAA", mode: pointing.CFPointingTargetModeCustom, recordType: "AAAA", content: "2001:db8::20", proxied: true},
+		{name: "custom_CNAME", mode: pointing.CFPointingTargetModeCustom, recordType: "CNAME", content: "edge.example.net", proxied: true},
 		{name: "node_A", recordType: "A", content: "203.0.113.10", proxied: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, originalID := setupCloudflareLogicDB(t)
-			state, err := repository.GetCFPointingMemberContext(ctx, originalID)
+			state, err := pointing.GetCFPointingMemberContext(ctx, originalID)
 			if err != nil {
 				t.Fatal(err)
 			}
 			state.Group.TargetMode, state.Group.RecordType, state.Group.RecordContent = tt.mode, tt.recordType, tt.content
 			state.Group.DefaultProxied = tt.proxied
-			if err := repository.SaveCFPointingGroup(ctx, &state.Group); err != nil {
+			if err := pointing.SaveCFPointingGroup(ctx, &state.Group); err != nil {
 				t.Fatal(err)
 			}
-			if tt.mode != model.CFPointingTargetModeCustom {
-				if err := repository.UpdateOpenFlareNodeColumns(ctx, &state.Node, map[string]any{"ip": tt.content}); err != nil {
+			if tt.mode != pointing.CFPointingTargetModeCustom {
+				target, err := cpnode.GetNodeByID(ctx, state.Group.ActiveNodeID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cpnode.UpdateNodeColumns(ctx, target, map[string]any{"ip": tt.content}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			domain := &model.ZoneDomain{ZoneID: state.Zone.ID, Domain: "*.s3.example.com"}
-			if err := repository.CreateZoneDomain(ctx, domain); err != nil {
+			sourceDomain, err := cpsite.GetZoneDomainByID(ctx, state.Member.ZoneDomainID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			domain := &cpsite.ZoneDomain{ZoneID: sourceDomain.ZoneID, Domain: "*.s3.example.com"}
+			if err := cpsite.CreateZoneDomain(ctx, domain); err != nil {
 				t.Fatal(err)
 			}
 			available, err := ListAvailableDomains(ctx)
@@ -120,8 +130,8 @@ func TestWildcardMemberDNSRecords(t *testing.T) {
 					t.Fatalf("ReconcileMember(wildcard %s) error = %v", tt.recordType, err)
 				}
 			}
-			stored, err := repository.GetCFPointingMemberByID(ctx, member.ID)
-			if err != nil || stored.SyncStatus != model.CFMemberSyncOK || stored.CFRecordID != "wildcard-record" {
+			stored, err := pointing.GetCFPointingMemberByID(ctx, member.ID)
+			if err != nil || stored.SyncStatus != pointing.CFMemberSyncOK || stored.CFRecordID != "wildcard-record" {
 				t.Fatalf("synced wildcard member = %+v, error=%v", stored, err)
 			}
 			if err := DeleteManagedRecord(ctx, member.ID); err != nil {

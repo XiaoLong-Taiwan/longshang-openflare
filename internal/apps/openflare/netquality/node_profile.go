@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netquality
 
@@ -7,17 +7,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
 )
 
 // NodeNetworkProfile captures an edge node's routing and line-product metadata for cold-start prediction.
 type NodeNetworkProfile struct {
 	NodeID            string
+	OwnerUserID       uint64
 	ASN               uint32
 	Country           string
 	Region            string
-	NetworkGroup      string
 	GeoLatitude       *float64
 	GeoLongitude      *float64
 	GeoSource         string
@@ -26,14 +26,14 @@ type NodeNetworkProfile struct {
 }
 
 // BuildNodeNetworkProfile constructs an in-memory NodeNetworkProfile from a node row and observed AS edges.
-func BuildNodeNetworkProfile(node model.OpenFlareNode, observedAdj map[uint32][]uint32) NodeNetworkProfile {
+func BuildNodeNetworkProfile(node cpnode.OpenFlareNode, observedAdj map[uint32][]uint32) NodeNetworkProfile {
 	if node.ASN == 0 && strings.TrimSpace(node.IP) != "" {
 		netintel.EnrichNodeASN(&node)
 	}
 	profile := NodeNetworkProfile{
 		NodeID:       strings.TrimSpace(node.NodeID),
+		OwnerUserID:  node.OwnerUserID,
 		ASN:          node.ASN,
-		NetworkGroup: strings.ToLower(strings.TrimSpace(node.NetworkGroup)),
 		GeoLatitude:  node.GeoLatitude,
 		GeoLongitude: node.GeoLongitude,
 		GeoSource:    strings.TrimSpace(node.GeoSource),

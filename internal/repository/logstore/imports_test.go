@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -17,13 +17,13 @@ var forbiddenImportPrefixes = []string{
 
 // allowedInfraPersistence 允许 apps 引入的 infra/persistence 子包。
 var allowedInfraPersistence = []string{
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/batchwriter", // batchwriter 统计类型
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/idgen",       // 雪花 ID 生成（无日志依赖）
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/batchwriter", // batchwriter 统计类型
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen",       // 雪花 ID 生成（无日志依赖）
 }
 
 func TestAppsMustNotImportLogBackendDirectly(t *testing.T) {
-	t.Chdir("../../..") // module root，保证 ./internal/apps/... 可解析
-	out, err := exec.Command("go", "list", "-test", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "./internal/apps/...").Output()
+	t.Chdir("../../..") // module root，保证 ./internal/apps/... 与 ./internal/controlplane/... 可解析
+	out, err := exec.Command("go", "list", "-test", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "./internal/apps/...", "./internal/controlplane/...").Output()
 	if err != nil {
 		t.Fatalf("go list: %v", err)
 	}
@@ -33,7 +33,8 @@ func TestAppsMustNotImportLogBackendDirectly(t *testing.T) {
 			continue
 		}
 		pkg := fields[0]
-		if !strings.HasPrefix(pkg, "github.com/Rain-kl/Wavelet/internal/apps") {
+		if !strings.HasPrefix(pkg, "github.com/Rain-kl/OpenFlare/internal/apps") &&
+			!strings.HasPrefix(pkg, "github.com/Rain-kl/OpenFlare/internal/controlplane") {
 			continue
 		}
 		for _, imp := range fields[1:] {
@@ -42,7 +43,7 @@ func TestAppsMustNotImportLogBackendDirectly(t *testing.T) {
 					t.Errorf("%s must not import forbidden log backend %s", pkg, imp)
 				}
 			}
-			if strings.HasPrefix(imp, "github.com/Rain-kl/Wavelet/internal/infra/persistence/") {
+			if strings.HasPrefix(imp, "github.com/Rain-kl/OpenFlare/internal/infra/persistence/") {
 				allowed := false
 				for _, a := range allowedInfraPersistence {
 					if imp == a || strings.HasPrefix(imp, a+"/") {

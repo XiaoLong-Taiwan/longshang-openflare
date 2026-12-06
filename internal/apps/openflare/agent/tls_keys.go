@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -12,15 +12,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/credential"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/credential"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -86,12 +88,12 @@ func FetchTLSKeysHandler(c *gin.Context) {
 }
 
 // FetchNodeTLSKeys authorizes, audits, and returns private keys for an active edge node.
-func FetchNodeTLSKeys(ctx context.Context, node *model.OpenFlareNode, req protocol.FetchTLSKeysRequest) (*protocol.FetchTLSKeysResponse, error) {
+func FetchNodeTLSKeys(ctx context.Context, node *cpnode.OpenFlareNode, req protocol.FetchTLSKeysRequest) (*protocol.FetchTLSKeysResponse, error) {
 	if node == nil || node.NodeID == "" {
 		return nil, errTLSKeyNodeQuarantined
 	}
 	ctx = db.WithPrimaryReads(ctx)
-	freshNode, err := repository.GetOpenFlareNodeByID(ctx, node.ID)
+	freshNode, err := cpnode.GetNodeByID(ctx, node.ID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errTLSKeyNodeQuarantined
@@ -113,7 +115,7 @@ func FetchNodeTLSKeys(ctx context.Context, node *model.OpenFlareNode, req protoc
 	}
 
 	keys := make(map[string]string, len(requested))
-	deliveries := make([]model.OpenFlareNodeCertDelivery, 0, len(requested))
+	deliveries := make([]cpcert.Delivery, 0, len(requested))
 	now := time.Now().UTC()
 	for _, item := range requested {
 		keyPEM, keyErr := loadAndAuthorizeTLSKey(ctx, item, allowed)
@@ -121,7 +123,7 @@ func FetchNodeTLSKeys(ctx context.Context, node *model.OpenFlareNode, req protoc
 			return nil, keyErr
 		}
 		keys[strconv.FormatUint(uint64(item.CertificateID), 10)] = keyPEM
-		deliveries = append(deliveries, model.OpenFlareNodeCertDelivery{
+		deliveries = append(deliveries, cpcert.Delivery{
 			NodeID:           freshNode.NodeID,
 			CertificateID:    item.CertificateID,
 			CertSHA256:       item.CertSHA256,
@@ -133,7 +135,7 @@ func FetchNodeTLSKeys(ctx context.Context, node *model.OpenFlareNode, req protoc
 	}
 
 	// Fail closed: do not return private keys if the delivery audit ledger cannot be persisted.
-	if err := repository.UpsertNodeCertDeliveries(ctx, deliveries); err != nil {
+	if err := cpcert.UpsertNodeCertDeliveries(ctx, deliveries); err != nil {
 		return nil, err
 	}
 
@@ -143,8 +145,8 @@ func FetchNodeTLSKeys(ctx context.Context, node *model.OpenFlareNode, req protoc
 	}, nil
 }
 
-func loadActiveAllowedCertDigests(ctx context.Context) (*model.ConfigVersion, map[uint]string, error) {
-	version, err := repository.GetActivePingoraConfigVersion(ctx)
+func loadActiveAllowedCertDigests(ctx context.Context) (*publication.SiteRelease, map[uint]string, error) {
+	version, err := publication.ActiveSiteRelease(ctx, "pingora")
 	if isActiveConfigNotFound(err) {
 		return nil, nil, errTLSKeyNoActiveConfig
 	}
@@ -154,7 +156,7 @@ func loadActiveAllowedCertDigests(ctx context.Context) (*model.ConfigVersion, ma
 	if version.PayloadChecksum == "" {
 		return nil, nil, errTLSKeyNoActiveConfig
 	}
-	source, err := repository.GetConfigVersionSource(ctx, version)
+	source, err := publication.SiteReleaseSource(ctx, version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,7 +175,7 @@ func loadAndAuthorizeTLSKey(ctx context.Context, item protocol.TLSKeyRequestItem
 	if expectedDigest != item.CertSHA256 {
 		return "", errTLSKeyChanged
 	}
-	cert, certErr := repository.GetTLSCertificateByID(ctx, item.CertificateID)
+	cert, certErr := cpcert.GetCertificateByID(ctx, item.CertificateID)
 	if certErr != nil {
 		if errors.Is(certErr, gorm.ErrRecordNotFound) {
 			return "", errTLSKeyChanged

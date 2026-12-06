@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/credential"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/credential"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -28,7 +31,7 @@ func SetClientFactoryForTest(factory func(string) Client) func() {
 
 // GetConnection returns the global connection state without its token.
 func GetConnection(ctx context.Context) (*ConnectionView, error) {
-	item, err := repository.GetCFConnection(ctx)
+	item, err := pointing.GetCFConnection(ctx)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &ConnectionView{}, nil
 	}
@@ -41,10 +44,10 @@ func GetConnection(ctx context.Context) (*ConnectionView, error) {
 // SaveConnection stores a DNS-account or standalone Cloudflare credential source.
 func SaveConnection(ctx context.Context, input ConnectionInput) (*ConnectionView, error) {
 	source := strings.TrimSpace(input.Source)
-	item := &model.CFConnection{Source: source}
+	item := &pointing.CFConnection{Source: source}
 	switch source {
-	case model.CFConnectionSourceDNSAccount:
-		account, err := repository.GetDNSAccountByID(ctx, input.DNSAccountID)
+	case pointing.CFConnectionSourceDNSAccount:
+		account, err := dnsaccount.Get(ctx, input.DNSAccountID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, newValidationError(errDNSAccountInvalid)
@@ -55,7 +58,7 @@ func SaveConnection(ctx context.Context, input ConnectionInput) (*ConnectionView
 			return nil, newValidationError(errDNSAccountInvalid)
 		}
 		item.DNSAccountID = &account.ID
-	case model.CFConnectionSourceStandalone:
+	case pointing.CFConnectionSourceStandalone:
 		token := strings.TrimSpace(input.APIToken)
 		if token == "" {
 			return nil, newValidationError(errStandaloneInputRequired)
@@ -72,7 +75,7 @@ func SaveConnection(ctx context.Context, input ConnectionInput) (*ConnectionView
 	default:
 		return nil, newValidationError(errConnectionSourceInvalid)
 	}
-	if err := repository.UpsertCFConnection(ctx, item); err != nil {
+	if err := pointing.UpsertCFConnection(ctx, item); err != nil {
 		return nil, err
 	}
 	return connectionView(item), nil
@@ -80,12 +83,12 @@ func SaveConnection(ctx context.Context, input ConnectionInput) (*ConnectionView
 
 // ClearConnection removes the configured Cloudflare credential.
 func ClearConnection(ctx context.Context) error {
-	return repository.DeleteCFConnection(ctx)
+	return pointing.DeleteCFConnection(ctx)
 }
 
 // VerifyConnection verifies and marks the configured token ready.
 func VerifyConnection(ctx context.Context) (*ConnectionView, error) {
-	item, err := repository.GetCFConnection(ctx)
+	item, err := pointing.GetCFConnection(ctx)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, newValidationError(errConnectionNotConfigured)
@@ -97,32 +100,32 @@ func VerifyConnection(ctx context.Context) (*ConnectionView, error) {
 		return nil, err
 	}
 	if err = clientFactory(token).VerifyToken(ctx); err != nil {
-		item.Status = model.CFConnectionStatusError
+		item.Status = pointing.CFConnectionStatusError
 		item.VerifiedAt = nil
-		if persistErr := repository.UpsertCFConnection(ctx, item); persistErr != nil {
+		if persistErr := pointing.UpsertCFConnection(ctx, item); persistErr != nil {
 			logger.ErrorF(ctx, "[Cloudflare] persist failed verification status failed: error=%v", persistErr)
 		}
 		return nil, newValidationError(errStandaloneInputInvalid)
 	}
 	now := time.Now()
-	item.Status = model.CFConnectionStatusReady
+	item.Status = pointing.CFConnectionStatusReady
 	item.VerifiedAt = &now
-	if err = repository.UpsertCFConnection(ctx, item); err != nil {
+	if err = pointing.UpsertCFConnection(ctx, item); err != nil {
 		return nil, err
 	}
 	return connectionView(item), nil
 }
 
-func connectionView(item *model.CFConnection) *ConnectionView {
+func connectionView(item *pointing.CFConnection) *ConnectionView {
 	return &ConnectionView{
 		Configured: true,
-		Ready:      item.Status == model.CFConnectionStatusReady,
+		Ready:      item.Status == pointing.CFConnectionStatusReady,
 		Source:     item.Source, DNSAccountID: item.DNSAccountID,
 		Status: item.Status, VerifiedAt: item.VerifiedAt,
 	}
 }
 
-func resolveToken(ctx context.Context, item *model.CFConnection) (string, error) {
+func resolveToken(ctx context.Context, item *pointing.CFConnection) (string, error) {
 	if item == nil {
 		return "", newValidationError(errConnectionNotConfigured)
 	}
@@ -141,25 +144,25 @@ func resolveToken(ctx context.Context, item *model.CFConnection) (string, error)
 	return strings.TrimSpace(authorization["api_token"]), nil
 }
 
-func resolveStoredAuthorization(ctx context.Context, item *model.CFConnection) (string, error) {
+func resolveStoredAuthorization(ctx context.Context, item *pointing.CFConnection) (string, error) {
 	switch item.Source {
-	case model.CFConnectionSourceStandalone:
+	case pointing.CFConnectionSourceStandalone:
 		return item.Authorization, nil
-	case model.CFConnectionSourceDNSAccount:
+	case pointing.CFConnectionSourceDNSAccount:
 		if item.DNSAccountID == nil {
 			return "", newValidationError(errDNSAccountInvalid)
 		}
-		account, err := repository.GetDNSAccountByID(ctx, *item.DNSAccountID)
+		provider, cipher, err := dnsaccount.EncryptedCredential(ctx, *item.DNSAccountID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return "", newValidationError(errDNSAccountInvalid)
 			}
 			return "", err
 		}
-		if !strings.EqualFold(strings.TrimSpace(account.Type), "cloudflare") {
+		if !strings.EqualFold(strings.TrimSpace(provider), "cloudflare") {
 			return "", newValidationError(errDNSAccountInvalid)
 		}
-		return account.Authorization, nil
+		return cipher, nil
 	default:
 		return "", newValidationError(errConnectionSourceInvalid)
 	}

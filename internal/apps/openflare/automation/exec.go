@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -7,8 +7,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"unicode/utf8"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/exec"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
 )
 
 // ExecRunBody specifies a remote shell command execution request.
@@ -52,8 +53,11 @@ func runRemoteExec(ctx context.Context, actor identity, input map[string]string)
 	if errors.Is(err, exec.ErrWebShellDisabled) {
 		return nil, &operationError{http.StatusForbidden, "WEBSHELL_DISABLED", err.Error()}
 	}
-	if err != nil {
+	if exec.IsValidationError(err) {
 		return nil, invalidArguments(err)
+	}
+	if err != nil {
+		return nil, operationFailed(ctx, "persist remote execution task", err)
 	}
 	return res, nil
 }
@@ -94,4 +98,36 @@ func getRemoteExecTask(ctx context.Context, _ identity, input map[string]string)
 		return nil, resourceFailure(ctx, "get remote execution task", err)
 	}
 	return task, nil
+}
+
+const maxMCPExecOutputBytes = 64 << 10
+
+func limitMCPExecOutput(result any) bool {
+	truncated := false
+	remaining := maxMCPExecOutputBytes
+	limit := func(task *exec.TaskView) {
+		for i := range task.Results {
+			row := &task.Results[i]
+			if len(row.Result) > remaining {
+				end := remaining
+				for end > 0 && !utf8.RuneStart(row.Result[end]) {
+					end--
+				}
+				row.Result = row.Result[:end]
+				remaining = 0
+				truncated = true
+			} else {
+				remaining -= len(row.Result)
+			}
+		}
+	}
+	switch result := result.(type) {
+	case *exec.TaskView:
+		limit(result)
+	case ExecTaskList:
+		for _, task := range result.Results {
+			limit(task)
+		}
+	}
+	return truncated
 }

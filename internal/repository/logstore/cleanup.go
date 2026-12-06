@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 // CleanupSummary 汇总本次清理结果。
@@ -83,25 +83,41 @@ func metricRetentionDays(ctx context.Context) int {
 // CleanupExpired 由 system_cleanup 每日调用。节点访问日志按 log_retention_days_* 清理，
 // PG/SQLite 将保留期内超过 7 天的普通请求归档。性能指标按 metric_retention_days 清理。
 func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
-	s, err := Active(ctx)
-	if err != nil {
+	var summary *CleanupSummary
+	now := time.Now()
+	if err := WriteActive(ctx, func(ctx context.Context, s *Store) error {
+		var err error
+		summary, err = cleanupActiveStore(ctx, s, now)
+		return err
+	}); err != nil {
 		return nil, err
 	}
+	if summary.ActiveDatabase != dbNameClickHouse {
+		cutoff := now.AddDate(0, 0, -summary.RetentionDays)
+		var err error
+		summary.Compacted, err = compactActiveNodeAccessLogs(ctx, now, cutoff)
+		if err != nil {
+			return summary, fmt.Errorf("compact node access logs after %d requests: %w", summary.Compacted, err)
+		}
+	}
+	return summary, nil
+}
+
+func cleanupActiveStore(ctx context.Context, s *Store, now time.Time) (*CleanupSummary, error) {
 	dbName, err := s.Status.ActiveDatabase(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve active database: %w", err)
 	}
 	days := retentionDaysForDatabase(ctx, dbName)
 	metricDays := metricRetentionDays(ctx)
-	now := time.Now()
 	cutoff := now.AddDate(0, 0, -days)
 	metricCutoff := now.AddDate(0, 0, -metricDays)
 	summary := &CleanupSummary{ActiveDatabase: dbName, RetentionDays: days, MetricRetentionDays: metricDays, Tables: []string{}}
 
 	// PG 分区表仅在迁移时预建「当前+2 月」分区，此处确保分区持续存在，
 	// 否则跨月后新写入会报 "no partition of relation found"（SQLite/CH 为 no-op）。
-	now = now.UTC()
-	if err := s.AccessLogs.EnsurePartitions(ctx, now, now.AddDate(0, partitionLeadMonths, 0)); err != nil {
+	utcNow := now.UTC()
+	if err := s.AccessLogs.EnsurePartitions(ctx, utcNow, utcNow.AddDate(0, partitionLeadMonths, 0)); err != nil {
 		return nil, fmt.Errorf("ensure partitions: %w", err)
 	}
 
@@ -117,9 +133,15 @@ func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
 		return nil, err
 	}
 
-	// 摘要可能清空仍在留存期内的分区。保留这些分区以接收迟到的日志（包括 WAF 审计）。
+	if err := cleanupTable("user_access_logs", func() (int64, error) {
+		return s.UserAccessLogs.DeleteBefore(ctx, cutoff)
+	}, summary); err != nil {
+		return nil, err
+	}
+
+	// Retained partitions can become empty after compaction. Keep them for late logs and audits.
 	if err := s.AccessLogs.DropEmptyPartitions(ctx, cutoff.UTC()); err != nil {
-		logger.WarnF(ctx, "drop empty log partitions failed: %v", err)
+		return nil, fmt.Errorf("drop empty log partitions: %w", err)
 	}
 
 	if err := cleanupTable("metric_snapshots", func() (int64, error) {
@@ -142,24 +164,26 @@ func CleanupExpired(ctx context.Context) (*CleanupSummary, error) {
 	}, summary); err != nil {
 		return nil, err
 	}
-	if relational, ok := s.AccessLogs.(*gormLogStore); ok {
-		summary.Tables = append(summary.Tables, "node_access_log_daily_summaries")
-		summary.Compacted, err = relational.compactNodeAccessLogs(ctx, now, cutoff)
-		if err != nil {
-			return nil, fmt.Errorf("compact node access logs after %d requests: %w", summary.Compacted, err)
-		}
-		if summary.Compacted > 0 {
-			logger.InfoF(ctx, "Compacted %d node access log rows into UTC daily summaries", summary.Compacted)
-		}
-	} else if gdb := db.DB(ctx); gdb != nil {
-		// Only the local archive stays behind during a switch to ClickHouse.
-		// Continue expiring it using the relational backend's retention settings.
-		local := newGormStore(gdb)
+	if err := cleanupTable("compute_metric_snapshots", func() (int64, error) {
+		return s.Observability.DeleteComputeMetricSnapshotsBefore(ctx, metricCutoff)
+	}, summary); err != nil {
+		return nil, err
+	}
+	const archive = "node_access_log_daily_summaries"
+	if dbName == dbNameClickHouse {
+		// Only the local archive stays behind when switching to ClickHouse.
+		local := newGormStore(db.DB(ctx))
+		local.skipFreeze = true                 // WriteActive already holds the write fence.
 		localDB, _ := local.ActiveDatabase(ctx) // Determined by the relational dialect.
 		localCutoff := now.AddDate(0, 0, -retentionDaysForDatabase(ctx, localDB))
-		if _, err := local.deleteNodeAccessArchiveBefore(ctx, nil, localCutoff); err != nil && !errors.Is(err, ErrMigrating) {
-			logger.WarnF(ctx, "Failed to expire inactive node access log summaries: %v", err)
+		if err := cleanupTable(archive, func() (int64, error) {
+			return local.deleteNodeAccessArchiveBefore(ctx, nil, localCutoff)
+		}, summary); err != nil {
+			return nil, err
 		}
+	} else {
+		// DeleteBefore already expired the archive alongside the relational raw logs.
+		summary.Tables = append(summary.Tables, archive)
 	}
 	return summary, nil
 }

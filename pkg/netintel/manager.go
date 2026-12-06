@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -37,6 +37,10 @@ func NewManager() *Manager {
 		caida: &caidaGraph{},
 	})
 	return m
+}
+
+func isDatasetFilename(name string) bool {
+	return strings.TrimSpace(name) != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && filepath.IsLocal(name)
 }
 
 // LoadFromDir loads all available datasets from dir (with fallbackCountryBytes if no GeoIP Country/City MMDB exists on disk)
@@ -92,6 +96,23 @@ func (m *Manager) Statuses() []DatasetFileStatus {
 	out := make([]DatasetFileStatus, len(s.statuses))
 	copy(out, s.statuses)
 	return out
+}
+
+// Unload drops any loaded NetIntel datasets and replaces the active snapshot with an empty one.
+// Returns true when previously loaded datasets or statuses were released.
+func (m *Manager) Unload() bool {
+	s := m.snap.Load()
+	wasLoaded := s != nil && (s.dataDir != "" ||
+		s.manifest != nil ||
+		(s.mmdb != nil && (s.mmdb.country != nil || s.mmdb.city != nil || s.mmdb.asn != nil)) ||
+		(s.bgp != nil && (len(s.bgp.asns) > 0 || len(s.bgp.asnOrder) > 0 || len(s.bgp.tags) > 0)) ||
+		(s.caida != nil && (len(s.caida.peers) > 0 || len(s.caida.relations) > 0)) ||
+		len(s.statuses) > 0)
+	m.snap.Store(&Snapshot{
+		bgp:   &bgpToolsIndex{},
+		caida: &caidaGraph{},
+	})
+	return wasLoaded
 }
 
 // LookupIP resolves geolocation, ASN, tags, and BGP routing prefix metadata for rawIP.

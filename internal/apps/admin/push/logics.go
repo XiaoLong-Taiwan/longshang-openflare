@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package push
 
@@ -10,18 +10,24 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgpush "github.com/Rain-kl/Wavelet/pkg/push"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push/internal/store"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgpush "github.com/Rain-kl/OpenFlare/pkg/push"
 	"gorm.io/gorm"
 )
 
 const (
 	defaultPage     = 1
 	defaultPageSize = 20
+	maxPageSize     = 100
 	defaultSMTPPort = "587"
 )
 
@@ -113,7 +119,7 @@ func SyncEvents(ctx context.Context) error {
 }
 
 func readOptionalSystemConfig(ctx context.Context, key string) string {
-	sc, err := repository.GetSystemConfigByKey(ctx, key)
+	sc, err := settings.GetSystemConfigByKey(ctx, key)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.WarnF(ctx, "[Push] failed to read system config %s: %v", key, err)
@@ -168,7 +174,7 @@ func applySMTPFallbackToPushConfig(ctx context.Context, cfg *pkgpush.Config) {
 
 func syncBuiltInEvents(ctx context.Context) error {
 	for _, meta := range snapshotBuiltInEvents() {
-		_, err := repository.GetPushEventByKey(ctx, meta.Key)
+		_, err := store.GetPushEventByKey(ctx, meta.Key)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			var defaultTemplateStr string
 			if defaultTemplateBytes, err := json.Marshal(meta.DefaultTemplate); err == nil {
@@ -182,7 +188,7 @@ func syncBuiltInEvents(ctx context.Context) error {
 				Template: defaultTemplateStr,
 				Enabled:  false,
 			}
-			if err := repository.CreatePushEvent(ctx, &event); err != nil {
+			if err := store.CreatePushEvent(ctx, &event); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -193,7 +199,7 @@ func syncBuiltInEvents(ctx context.Context) error {
 }
 
 func listLocalizedPushEvents(ctx context.Context, locale string) ([]model.PushEvent, error) {
-	events, err := repository.ListPushEvents(ctx)
+	events, err := store.ListPushEvents(ctx)
 	if err != nil {
 		return nil, newInternalError(errListEventsFailed, err)
 	}
@@ -217,7 +223,7 @@ func createPushEvent(ctx context.Context, req CreateEventRequest) (model.PushEve
 		return model.PushEvent{}, err
 	}
 
-	count, err := repository.CountPushEventsByKey(ctx, eventKey)
+	count, err := store.CountPushEventsByKey(ctx, eventKey)
 	if err != nil {
 		return model.PushEvent{}, newInternalError(errCreateEventFailed, err)
 	}
@@ -256,25 +262,25 @@ func createPushEvent(ctx context.Context, req CreateEventRequest) (model.PushEve
 	if err := event.Validate(); err != nil {
 		return model.PushEvent{}, newBadRequestError(err.Error())
 	}
-	if err := repository.CreatePushEvent(ctx, &event); err != nil {
+	if err := store.CreatePushEvent(ctx, &event); err != nil {
 		return model.PushEvent{}, newInternalError(errCreateEventFailed, err)
 	}
 	return event, nil
 }
 
 func deletePushEvent(ctx context.Context, id uint64) error {
-	event, err := repository.GetPushEventByID(ctx, id)
+	event, err := store.GetPushEventByID(ctx, id)
 	if err != nil {
 		return mapNotFoundOrInternal(err, errEventNotFound, errDeleteEventFailed)
 	}
-	if err := repository.DeletePushEvent(ctx, &event); err != nil {
+	if err := store.DeletePushEvent(ctx, &event); err != nil {
 		return newInternalError(errDeleteEventFailed, err)
 	}
 	return nil
 }
 
 func updatePushEvent(ctx context.Context, id uint64, req UpdateEventRequest) error {
-	event, err := repository.GetPushEventByID(ctx, id)
+	event, err := store.GetPushEventByID(ctx, id)
 	if err != nil {
 		return mapNotFoundOrInternal(err, errEventNotFound, errLoadPushEventFailed)
 	}
@@ -286,14 +292,14 @@ func updatePushEvent(ctx context.Context, id uint64, req UpdateEventRequest) err
 	if err := event.Validate(); err != nil {
 		return newBadRequestError(err.Error())
 	}
-	if err := repository.SavePushEvent(ctx, &event); err != nil {
+	if err := store.SavePushEvent(ctx, &event); err != nil {
 		return newInternalError(errUpdateEventFailed, err)
 	}
 	return nil
 }
 
 func togglePushEvent(ctx context.Context, id uint64) (bool, error) {
-	event, err := repository.GetPushEventByID(ctx, id)
+	event, err := store.GetPushEventByID(ctx, id)
 	if err != nil {
 		return false, mapNotFoundOrInternal(err, errEventNotFound, errLoadPushEventFailed)
 	}
@@ -302,7 +308,7 @@ func togglePushEvent(ctx context.Context, id uint64) (bool, error) {
 	if enabled && len(event.Channels) == 0 {
 		return false, newBadRequestError(errEnableWithoutChannels)
 	}
-	if err := repository.UpdatePushEventEnabled(ctx, &event, enabled); err != nil {
+	if err := store.UpdatePushEventEnabled(ctx, &event, enabled); err != nil {
 		return false, newInternalError(errToggleEventFailed, err)
 	}
 	return enabled, nil
@@ -317,8 +323,11 @@ func listPushHistories(ctx context.Context, eventKey, status, pageRaw, pageSizeR
 	if pageSize < 1 {
 		pageSize = defaultPageSize
 	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
+	}
 
-	total, results, err := repository.ListPushHistories(ctx, repository.PushHistoryListFilter{
+	total, results, err := store.ListPushHistories(ctx, store.PushHistoryListFilter{
 		EventKey: eventKey,
 		Status:   status,
 		Page:     page,
@@ -356,7 +365,7 @@ func testPush(ctx context.Context, req TestPushRequest) error {
 }
 
 func listPushChannels(ctx context.Context) ([]model.PushChannel, error) {
-	channels, err := repository.ListPushChannels(ctx)
+	channels, err := store.ListPushChannels(ctx)
 	if err != nil {
 		return nil, newInternalError(errListChannelsFailed, err)
 	}
@@ -364,7 +373,7 @@ func listPushChannels(ctx context.Context) ([]model.PushChannel, error) {
 }
 
 func createPushChannel(ctx context.Context, req CreateChannelRequest) (model.PushChannel, error) {
-	count, err := repository.CountPushChannelsByName(ctx, req.Name)
+	count, err := store.CountPushChannelsByName(ctx, req.Name)
 	if err != nil {
 		return model.PushChannel{}, newInternalError(errCreateChannelFailed, err)
 	}
@@ -384,14 +393,14 @@ func createPushChannel(ctx context.Context, req CreateChannelRequest) (model.Pus
 	if err := channel.Validate(); err != nil {
 		return model.PushChannel{}, newBadRequestError(err.Error())
 	}
-	if err := repository.CreatePushChannel(ctx, &channel); err != nil {
+	if err := store.CreatePushChannel(ctx, &channel); err != nil {
 		return model.PushChannel{}, newInternalError(errCreateChannelFailed, err)
 	}
 	return channel, nil
 }
 
 func updatePushChannel(ctx context.Context, id uint64, req UpdateChannelRequest) (model.PushChannel, error) {
-	channel, err := repository.GetPushChannelByID(ctx, id)
+	channel, err := store.GetPushChannelByID(ctx, id)
 	if err != nil {
 		return model.PushChannel{}, mapNotFoundOrInternal(err, errChannelNotFound, errUpdateChannelFailed)
 	}
@@ -405,18 +414,18 @@ func updatePushChannel(ctx context.Context, id uint64, req UpdateChannelRequest)
 	if err := channel.Validate(); err != nil {
 		return model.PushChannel{}, newBadRequestError(err.Error())
 	}
-	if err := repository.SavePushChannel(ctx, &channel); err != nil {
+	if err := store.SavePushChannel(ctx, &channel); err != nil {
 		return model.PushChannel{}, newInternalError(errUpdateChannelFailed, err)
 	}
 	return channel, nil
 }
 
 func deletePushChannel(ctx context.Context, id uint64) error {
-	channel, err := repository.GetPushChannelByID(ctx, id)
+	channel, err := store.GetPushChannelByID(ctx, id)
 	if err != nil {
 		return mapNotFoundOrInternal(err, errChannelNotFound, errDeleteChannelFailed)
 	}
-	if err := repository.DeletePushChannel(ctx, &channel); err != nil {
+	if err := store.DeletePushChannel(ctx, &channel); err != nil {
 		return newInternalError(errDeleteChannelFailed, err)
 	}
 	return nil
@@ -425,7 +434,7 @@ func deletePushChannel(ctx context.Context, id uint64) error {
 func loadChannelForTest(ctx context.Context, req TestChannelRequest) (model.PushChannel, error) {
 	var channel model.PushChannel
 	if req.Name != "" {
-		loaded, err := repository.GetPushChannelByName(ctx, req.Name)
+		loaded, err := store.GetPushChannelByName(ctx, req.Name)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return model.PushChannel{}, newBadRequestError(errChannelNotFound)
@@ -525,7 +534,7 @@ func renderCustomPayload(template string, req CustomPushRequest) string {
 }
 
 func listActivePushEventsByTaskType(ctx context.Context, taskType string) ([]model.PushEvent, error) {
-	return repository.ListActivePushEventsByTaskType(ctx, taskType)
+	return store.ListActivePushEventsByTaskType(ctx, taskType)
 }
 
 func loadUserFromPayload(ctx context.Context, data map[string]any) any {
@@ -534,13 +543,13 @@ func loadUserFromPayload(ctx context.Context, data map[string]any) any {
 	}
 
 	if userID, ok := extractUserID(data); ok && userID > 0 {
-		if user, err := repository.GetUserByID(ctx, userID); err == nil {
+		if user, err := identity.GetUserByID(ctx, userID); err == nil {
 			return &user
 		}
 	}
 
 	if username := extractUsername(data); username != "" {
-		if user, err := repository.GetUserByUsername(ctx, username); err == nil {
+		if user, err := identity.GetUserByUsername(ctx, username); err == nil {
 			return &user
 		}
 	}
@@ -582,21 +591,21 @@ func recordPushHistory(ctx context.Context, req SendPayload, status, errMsg stri
 		Status:   status,
 		ErrorMsg: errMsg,
 	}
-	return repository.CreatePushHistory(ctx, &history)
+	return store.CreatePushHistory(ctx, &history)
 }
 
-func resolveTargetUser(ctx context.Context, resolved, _ string) (model.User, bool) {
+func resolveTargetUser(ctx context.Context, resolved, _ string) (identity.User, bool) {
 	found := false
-	var user model.User
+	var user identity.User
 
 	if id, err := strconv.ParseUint(resolved, 10, 64); err == nil {
-		if u, err := repository.GetUserByID(ctx, id); err == nil {
+		if u, err := identity.GetUserByID(ctx, id); err == nil {
 			user = u
 			found = true
 		}
 	}
 	if !found {
-		if u, err := repository.GetUserByUsername(ctx, resolved); err == nil {
+		if u, err := identity.GetUserByUsername(ctx, resolved); err == nil {
 			user = u
 			found = true
 		}
@@ -608,7 +617,7 @@ func resolveSystemTarget(ctx context.Context, resolved, channel string) (string,
 	if resolved != legacySystemTarget && resolved != "system" && resolved != "0" {
 		return "", false
 	}
-	adminUser, err := repository.GetFirstAdminUser(ctx)
+	adminUser, err := identity.GetFirstAdminUser(ctx)
 	if err != nil {
 		return resolved, true
 	}
@@ -621,8 +630,8 @@ func resolveSystemTarget(ctx context.Context, resolved, channel string) (string,
 	return resolved, true
 }
 
-func getSystemUser(ctx context.Context) *model.User {
-	user := repository.GetSystemUser(ctx)
+func getSystemUser(ctx context.Context) *identity.User {
+	user := identity.GetSystemUser(ctx)
 	return &user
 }
 
@@ -660,4 +669,14 @@ func getEventInfo(req CreateEventRequest) (string, string, []byte, error) {
 		return "", "", nil, newInternalError(errCreateEventFailed, err)
 	}
 	return req.EventKey, meta.Name, defaultTemplateBytes, nil
+}
+
+// CountPushHistoriesCreatedBefore reports the size of a pending notification history cleanup.
+func CountPushHistoriesCreatedBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return store.CountPushHistoriesCreatedBefore(ctx, cutoff)
+}
+
+// DeletePushHistoriesCreatedBefore removes notification history prior to the retention cutoff.
+func DeletePushHistoriesCreatedBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return store.DeletePushHistoriesCreatedBefore(ctx, cutoff)
 }

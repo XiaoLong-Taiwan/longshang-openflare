@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import { NextIntlClientProvider } from 'next-intl';
@@ -13,14 +14,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EdgeNodeDetail } from '@/app/(main)/nodes/components/edge-node-detail';
 import {
   NodeService,
+  TunnelService,
   type NodeItem,
   type NodeObservability as NodeObservabilityData,
+  type TunnelAttachmentView,
+  type TunnelConnectorView,
+  type TunnelView,
 } from '@/lib/services/openflare';
 import en from '@/messages/en.json';
 
 let mockSearchParams = new URLSearchParams();
 const mockReplace = vi.fn();
 const mockPush = vi.fn();
+const mockChart = vi.fn();
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParams,
@@ -40,6 +46,15 @@ vi.mock('@/lib/services/openflare', async (importOriginal) => ({
     unquarantine: vi.fn(),
     deleteNode: vi.fn(),
     cleanupHealthEvents: vi.fn(),
+    setTunnelIngressPort: vi.fn(),
+  },
+  TunnelService: { getTopology: vi.fn() },
+}));
+
+vi.mock('echarts-for-react', () => ({
+  default: ({ option }: { option: unknown }) => {
+    mockChart(option);
+    return null;
   },
 }));
 
@@ -141,7 +156,10 @@ function makeObservability(): NodeObservabilityData {
   } as unknown as NodeObservabilityData;
 }
 
-function renderDetail(tab: 'overview' | 'manage' | 'logs' = 'overview') {
+function renderDetail(
+  tab: 'overview' | 'manage' | 'settings' | 'logs' | 'tunnel' = 'overview',
+  overrides: Partial<NodeItem> = {},
+) {
   mockSearchParams = new URLSearchParams(
     tab === 'overview' ? 'id=1' : `id=1&tab=${tab}`,
   );
@@ -151,7 +169,7 @@ function renderDetail(tab: 'overview' | 'manage' | 'logs' = 'overview') {
   return render(
     <NextIntlClientProvider locale='en' messages={en} timeZone='UTC'>
       <QueryClientProvider client={client}>
-        <EdgeNodeDetail node={makeNode()} />
+        <EdgeNodeDetail node={{ ...makeNode(), ...overrides }} />
       </QueryClientProvider>
     </NextIntlClientProvider>,
   );
@@ -168,59 +186,172 @@ afterEach(() => {
   cleanup();
 });
 
-describe('EdgeNodeDetail card layout swap', () => {
-  it('shows the 4 diagnostic cards in the top hero and omits them from the overview tab body', async () => {
-    const { container } = renderDetail('overview');
+describe('Edge node detail tabs', () => {
+  it('shows verified links and RTT for this Edge and saves a deliberate opt-out', async () => {
+    const validLink: TunnelAttachmentView = {
+      id: 1,
+      tunnel_id: 3,
+      connector_id: 'dmit-connector',
+      edge_node_id: 1,
+      edge_name: 'US-DMIT',
+      edge_public_id: 'dmit-edge',
+      primary_link: true,
+      service_name: 'ingress',
+      transport: 'noise',
+      state: 'active',
+      rtt_ms: 32,
+      active_streams: 0,
+      relay_verified_at: new Date().toISOString(),
+      lease_expires_at: new Date(Date.now() + 30_000).toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    vi.mocked(TunnelService.getTopology).mockResolvedValue({
+      tunnels: [
+        { id: 3, name: 'DmitPro' },
+        { id: 4, name: 'Backup tunnel' },
+      ] as TunnelView[],
+      connectors: [
+        { connector_id: 'dmit-connector', hostname: 'DMIT' },
+      ] as TunnelConnectorView[],
+      attachments: [
+        validLink,
+        { ...validLink, id: 2, edge_node_id: 2, rtt_ms: 128 },
+        {
+          ...validLink,
+          id: 3,
+          lease_expires_at: '2000-01-01T00:00:00Z',
+          rtt_ms: 74,
+        },
+        { ...validLink, id: 4, relay_verified_at: null, rtt_ms: 19 },
+        { ...validLink, id: 5, tunnel_id: 4, primary_link: false, rtt_ms: 0 },
+      ],
+    });
+    vi.mocked(NodeService.setTunnelIngressPort).mockResolvedValue(undefined);
+    renderDetail('tunnel', {
+      tunnel_ingress_port: 19944,
+      tunnel_ingress_live_port: 19944,
+    });
 
-    const hero = container.querySelector('section');
-    expect(hero).not.toBeNull();
-    const heroScope = within(hero as HTMLElement);
+    const t = en.nodes.edge.tunnel;
+    expect(screen.getByText(t.listening)).toBeInTheDocument();
+    expect(
+      await screen.findByRole('link', { name: 'DmitPro' }),
+    ).toHaveAttribute('href', '/tunnels/detail?id=3');
+    expect(screen.getByText('32 ms')).toBeInTheDocument();
+    const links = within(screen.getByRole('table', { name: t.linkDetails }));
+    const unmeasured = within(
+      links.getByRole('row', { name: /Backup tunnel/ }),
+    );
+    expect(unmeasured.getByRole('cell', { name: '—' })).toBeInTheDocument();
+    expect(mockChart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        series: [expect.objectContaining({ data: [0, 1, 0, 0] })],
+      }),
+    );
 
-    await heroScope.findByText('435');
-    expect(heroScope.getByText('Runtime diagnosis')).toBeInTheDocument();
-    expect(heroScope.getByText('Stable')).toBeInTheDocument();
-    expect(heroScope.getByText('No active health events')).toBeInTheDocument();
-    expect(heroScope.getByText('Window requests')).toBeInTheDocument();
-    expect(heroScope.getByText('Capacity pressure')).toBeInTheDocument();
-    expect(heroScope.getByText('Normal')).toBeInTheDocument();
-    expect(heroScope.getByText('Source signal')).toBeInTheDocument();
-    expect(heroScope.getByText('Romania')).toBeInTheDocument();
+    const settings = screen.getByRole('button', { name: t.settingsTitle });
+    expect(
+      screen.queryByRole('checkbox', { name: t.enableIngress }),
+    ).toBeNull();
+    fireEvent.click(settings);
+    const dialog = await screen.findByRole('dialog', { name: t.settingsTitle });
+    const checkbox = within(dialog).getByRole('checkbox', {
+      name: t.enableIngress,
+    });
+    expect(checkbox).toBeChecked();
+    fireEvent.change(within(dialog).getByRole('textbox', { name: t.port }), {
+      target: { value: '65536' },
+    });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(t.portRange);
+    expect(
+      within(dialog).getByRole('button', { name: en.common.save }),
+    ).toBeDisabled();
+    fireEvent.click(checkbox);
+    expect(within(dialog).getByText(t.settingsHint)).toBeInTheDocument();
+    expect(NodeService.setTunnelIngressPort).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: en.common.cancel }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(settings).toHaveFocus();
 
-    expect(heroScope.queryByText('Node ID')).not.toBeInTheDocument();
-    expect(heroScope.queryByText('Agent version')).not.toBeInTheDocument();
-    expect(heroScope.queryByText('Current config')).not.toBeInTheDocument();
-    expect(heroScope.queryByText('Last heartbeat')).not.toBeInTheDocument();
-
-    expect(screen.getAllByText('Runtime diagnosis')).toHaveLength(1);
-    expect(screen.getAllByText('Window requests')).toHaveLength(1);
-    expect(screen.getAllByText('Capacity pressure')).toHaveLength(1);
-    expect(screen.getAllByText('Source signal')).toHaveLength(1);
+    fireEvent.click(settings);
+    const reopened = within(
+      await screen.findByRole('dialog', { name: t.settingsTitle }),
+    );
+    expect(
+      reopened.getByRole('checkbox', { name: t.enableIngress }),
+    ).toBeChecked();
+    expect(reopened.getByRole('textbox', { name: t.port })).toHaveValue(
+      '19944',
+    );
+    fireEvent.click(reopened.getByRole('checkbox', { name: t.enableIngress }));
+    fireEvent.click(reopened.getByRole('button', { name: en.common.save }));
+    await waitFor(() =>
+      expect(NodeService.setTunnelIngressPort).toHaveBeenCalledWith(1, 0),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('places the 4 identity and deployment KPI cards inside the Status & Deployment tab', async () => {
-    const { container } = renderDetail('manage');
+  it('shows host resources and ping in the overview', async () => {
+    renderDetail();
 
-    const hero = container.querySelector('section');
-    expect(hero).not.toBeNull();
-    await within(hero as HTMLElement).findByText('435');
+    const panel = within(screen.getByRole('tabpanel'));
+    expect(await panel.findByTestId('mock-hardware')).toBeInTheDocument();
+    expect(panel.getByTestId('mock-load-dashboard')).toBeInTheDocument();
+    expect(panel.getByTestId('mock-disk-trend')).toBeInTheDocument();
+    expect(panel.getByTestId('mock-ping-panel')).toBeInTheDocument();
+    expect(panel.queryByTestId('mock-network-trend')).not.toBeInTheDocument();
+    expect(panel.queryByTestId('mock-install-command')).not.toBeInTheDocument();
+  });
 
-    const managePanel = screen.getByRole('tabpanel');
-    const kpiGrid = managePanel.querySelector(
-      'div.grid.gap-3.sm\\:grid-cols-2.xl\\:grid-cols-4',
-    );
-    expect(kpiGrid).not.toBeNull();
-    const kpiScope = within(kpiGrid as HTMLElement);
+  it('opens proxy diagnostics when following an existing manage link', async () => {
+    renderDetail('manage');
 
-    expect(kpiScope.getByText('Node ID')).toBeInTheDocument();
     expect(
-      kpiScope.getByText('node-4a04009084c915cb51211f3908704867'),
-    ).toBeInTheDocument();
-    expect(kpiScope.getByText('Agent version')).toBeInTheDocument();
-    expect(kpiScope.getByText('1.0.3-canary.88')).toBeInTheDocument();
-    expect(kpiScope.getByText('Current config')).toBeInTheDocument();
-    expect(kpiScope.getByText('edge-live-r34')).toBeInTheDocument();
-    expect(kpiScope.getByText('Last heartbeat')).toBeInTheDocument();
-    expect(kpiScope.getByText('N/A')).toBeInTheDocument();
+      screen.getByRole('tab', { name: en.nodes.tabProxy }),
+    ).toHaveAttribute('aria-selected', 'true');
+    const panel = within(screen.getByRole('tabpanel'));
+    expect(await panel.findByTestId('mock-traffic-trend')).toBeInTheDocument();
+    expect(panel.getByTestId('mock-network-trend')).toBeInTheDocument();
+    expect(panel.getByText(en.nodes.obs.structureTitle)).toBeInTheDocument();
+    expect(panel.getByText(en.nodes.obs.eventsTitle)).toBeInTheDocument();
+    expect(panel.queryByTestId('mock-hardware')).not.toBeInTheDocument();
+  });
+
+  it('groups installation, audit and node actions under deployment and settings', () => {
+    renderDetail('settings');
+
+    const panel = within(screen.getByRole('tabpanel'));
+    expect(panel.getByTestId('mock-install-command')).toBeInTheDocument();
+    expect(panel.getByTestId('mock-security-section')).toBeInTheDocument();
+    expect(panel.getByText(en.nodes.edge.runtimeMessages)).toBeInTheDocument();
+    const actions = within(
+      panel.getByRole('region', { name: en.nodes.edge.actionsTitle }),
+    );
+    for (const name of [
+      en.nodes.forceSync,
+      en.nodes.security.quarantineAction,
+      en.nodes.delete,
+    ]) {
+      expect(actions.getByRole('button', { name })).toBeInTheDocument();
+    }
+    const header = within(screen.getByRole('banner'));
+    for (const name of [
+      en.nodes.edit,
+      en.nodes.edge.upgrade,
+      en.nodes.edge.restartEdge,
+    ]) {
+      expect(header.getByRole('button', { name })).toBeInTheDocument();
+      expect(panel.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+  });
+
+  it('displays the unowned badge in the node detail header when owner_user_id is 0', () => {
+    renderDetail('overview', { owner_user_id: '0' });
+
+    const header = within(screen.getByRole('banner'));
+    expect(header.getByText(en.nodes.unownedBadge)).toBeInTheDocument();
   });
 });
 

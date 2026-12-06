@@ -1,9 +1,13 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
-import "time"
+import (
+	"time"
+
+	"github.com/Rain-kl/OpenFlare/internal/model"
+)
 
 const (
 	maxUploadSize           = 32 * 1024 * 1024 // 32MB
@@ -24,4 +28,10 @@ const (
 
 	// ReservedPagesDeploymentType is managed exclusively by the Pages domain.
 	ReservedPagesDeploymentType = "openflare_pages_deployment"
+	// ReservedComputeDeploymentType is managed by the compute deployment service.
+	ReservedComputeDeploymentType = model.ComputeDeploymentUploadType
 )
+
+func isReservedUploadType(uploadType string) bool {
+	return uploadType == ReservedPagesDeploymentType || uploadType == ReservedComputeDeploymentType
+}

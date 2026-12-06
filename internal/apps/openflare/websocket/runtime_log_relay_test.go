@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package websocket
 
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/extra/rediscmd/v9"
 	"github.com/redis/go-redis/v9"
@@ -60,7 +60,7 @@ func TestRuntimeLogRelayUsesEphemeralRedactedPublications(t *testing.T) {
 	require.NoError(t, WaitRuntimeLogReady(ctx, view))
 
 	const privateLine = "example private runtime log"
-	payload := runtimeLogPayload(privateLine)
+	payload := protocol.RuntimeLogPayload(privateLine)
 	require.NotContains(t, rediscmd.CmdString(redis.NewIntCmd(ctx, "publish", topic, payload)), privateLine)
 	agent.dispatchRuntimeLogFrame(protocol.RuntimeLogFrame{StreamID: subscription.StreamID, Lines: []string{privateLine}})
 	frame := receiveRuntimeLogTestEvent(t, ctx, view.Frames)

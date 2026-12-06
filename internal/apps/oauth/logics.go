@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
@@ -10,19 +10,26 @@ import (
 	"strings"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+
+	"github.com/Rain-kl/OpenFlare/internal/shared"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
 
+// ExternalAccountView exposes identity.ExternalAccountView for Swagger schema generation.
+type ExternalAccountView = identity.ExternalAccountView // @name model.ExternalAccountView
+
 type oauthCallbackOutcome struct {
 	Result       OAuthCallbackResult
-	LoggedInUser *model.User
+	LoggedInUser *identity.User
 	SourceName   string
 	ExternalSub  string
 }
@@ -34,7 +41,7 @@ func normalizeOAuthPurpose(raw string) string {
 	return OAuthPurposeLogin
 }
 
-func prepareOAuthAuthorize(ctx context.Context, sourceName, purpose string, userID uint64) (*model.AuthSource, string, error) {
+func prepareOAuthAuthorize(ctx context.Context, sourceName, purpose string, userID uint64) (*identity.AuthSource, string, error) {
 	if !isOIDCLoginEnabled(ctx) {
 		return nil, "", badRequestError(errAuthSourceDisabled)
 	}
@@ -54,7 +61,7 @@ func prepareOAuthAuthorize(ctx context.Context, sourceName, purpose string, user
 	return source, normalizedPurpose, nil
 }
 
-func createOAuthAuthorizeURL(ctx context.Context, source *model.AuthSource, purpose, sessionToken string, userID uint64) (string, error) {
+func createOAuthAuthorizeURL(ctx context.Context, source *identity.AuthSource, purpose, sessionToken string, userID uint64) (string, error) {
 	if db.Redis == nil {
 		logger.ErrorF(ctx, "[OAuth] Redis client is nil while creating OAuth state")
 		return "", internalError(errOAuthStateSaveFailed)
@@ -66,11 +73,13 @@ func createOAuthAuthorizeURL(ctx context.Context, source *model.AuthSource, purp
 	}
 
 	state := uuid.NewString()
+	codeVerifier := oauth2.GenerateVerifier()
 	payloadValue, err := encodeOAuthStatePayload(oauthStatePayload{
-		SourceName:  source.Name,
-		Purpose:     purpose,
-		UserID:      userID,
-		SessionHash: sessionHash,
+		SourceName:   source.Name,
+		Purpose:      purpose,
+		UserID:       userID,
+		SessionHash:  sessionHash,
+		CodeVerifier: codeVerifier,
 	})
 	if err != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to encode OAuth state payload: %v", err)
@@ -83,7 +92,7 @@ func createOAuthAuthorizeURL(ctx context.Context, source *model.AuthSource, purp
 		return "", internalError(errOAuthStateSaveFailed)
 	}
 
-	authorizeURL, err := buildAuthorizeURL(ctx, source, state)
+	authorizeURL, err := buildAuthorizeURL(ctx, source, state, codeVerifier)
 	if err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) {
@@ -123,20 +132,19 @@ func consumeOAuthState(ctx context.Context, state string) (oauthStatePayload, er
 	}
 
 	stateKey := db.PrefixedKey(fmt.Sprintf(OAuthStateCacheKeyFormat, state))
-	payloadRaw, err := db.Redis.Get(ctx, stateKey).Result()
+	payloadRaw, err := db.Redis.GetDel(ctx, stateKey).Result()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
 			logger.WarnF(ctx, "[OAuth] Failed to read OAuth state from Redis: %v", err)
 		}
 		return oauthStatePayload{}, badRequestError(errInvalidState)
 	}
-	if delErr := db.Redis.Del(ctx, stateKey).Err(); delErr != nil {
-		logger.WarnF(ctx, "[OAuth] Failed to delete consumed OAuth state key: %v", delErr)
-	}
-
 	payload, err := decodeOAuthStatePayload(payloadRaw)
 	if err != nil {
 		logger.WarnF(ctx, "[OAuth] Invalid OAuth state payload format: %v", err)
+		return oauthStatePayload{}, badRequestError(errInvalidState)
+	}
+	if payload.CodeVerifier == "" {
 		return oauthStatePayload{}, badRequestError(errInvalidState)
 	}
 	return payload, nil
@@ -177,7 +185,7 @@ func processOAuthCallback(ctx context.Context, req CallbackRequest, currentUserI
 		return nil, err
 	}
 
-	userInfo, err := buildOAuthUserInfo(ctx, source, req.Code, req.State, redirectURL)
+	userInfo, err := buildOAuthUserInfo(ctx, source, req.Code, req.State, redirectURL, payload.CodeVerifier)
 	if err != nil {
 		logger.ErrorF(ctx, "[OAuth] OAuth code exchange or ID token verification failed (source=%s): %v", source.Name, err)
 		return nil, internalError(errOAuthExchangeFailed)
@@ -195,21 +203,24 @@ func processOAuthCallback(ctx context.Context, req CallbackRequest, currentUserI
 	return completeCallbackLogin(ctx, source, userInfo)
 }
 
-func completeCallbackBind(ctx context.Context, source *model.AuthSource, userInfo *model.OAuthUserInfo, userID uint64) (*oauthCallbackOutcome, error) {
+func completeCallbackBind(ctx context.Context, source *identity.AuthSource, userInfo *identity.OAuthUserInfo, userID uint64) (*oauthCallbackOutcome, error) {
 	if userID == 0 {
 		return nil, unauthorizedError(shared.UnAuthorized)
 	}
-	user, err := repository.GetUserByID(ctx, userID)
+	user, err := identity.GetUserByID(db.WithPrimaryReads(ctx), userID)
 	if err != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to load user %d for external account bind: %v", userID, err)
 		return nil, internalError(errOAuthUserLoadFailed)
+	}
+	if !user.IsActive || user.Username == systemUsername {
+		return nil, unauthorizedError(shared.UnAuthorized)
 	}
 	if err := bindExternalAccountSafe(ctx, source.ID, user.ID, userInfo); err != nil {
 		return nil, err
 	}
 
 	user.LastLoginAt = time.Now()
-	if err := repository.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
+	if err := identity.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
 		logger.WarnF(ctx, "[OAuth] Failed to update last_login_at on bind for user %d: %v", user.ID, err)
 	}
 
@@ -218,16 +229,16 @@ func completeCallbackBind(ctx context.Context, source *model.AuthSource, userInf
 	}, nil
 }
 
-func completeCallbackLogin(ctx context.Context, source *model.AuthSource, userInfo *model.OAuthUserInfo) (*oauthCallbackOutcome, error) {
+func completeCallbackLogin(ctx context.Context, source *identity.AuthSource, userInfo *identity.OAuthUserInfo) (*oauthCallbackOutcome, error) {
 	var (
-		user         model.User
+		user         identity.User
 		isRegistered bool
 	)
 
-	account, err := repository.FindExternalAccount(ctx, source.ID, userInfo.Sub)
+	account, err := identity.FindExternalAccount(ctx, source.ID, userInfo.Sub)
 	switch {
 	case err == nil:
-		loaded, loadErr := repository.GetUserByID(ctx, account.UserID)
+		loaded, loadErr := identity.GetUserByID(db.WithPrimaryReads(ctx), account.UserID)
 		if loadErr != nil {
 			logger.ErrorF(ctx, "[OAuth] Failed to load user %d for external account %s: %v", account.UserID, userInfo.Sub, loadErr)
 			return nil, internalError(errOAuthUserLoadFailed)
@@ -250,8 +261,12 @@ func completeCallbackLogin(ctx context.Context, source *model.AuthSource, userIn
 		return nil, internalError(errOAuthExchangeFailed)
 	}
 
+	if !user.IsActive || user.Username == systemUsername {
+		return nil, unauthorizedError(shared.UnAuthorized)
+	}
+
 	user.LastLoginAt = time.Now()
-	if err := repository.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
+	if err := identity.UpdateUserLastLoginAt(ctx, user.ID, user.LastLoginAt); err != nil {
 		logger.WarnF(ctx, "[OAuth] Failed to update last_login_at on login for user %d: %v", user.ID, err)
 	}
 
@@ -265,8 +280,8 @@ func completeCallbackLogin(ctx context.Context, source *model.AuthSource, userIn
 	}, nil
 }
 
-func registerOAuthUser(ctx context.Context, source *model.AuthSource, userInfo *model.OAuthUserInfo) (model.User, bool, error) {
-	registrationEnabled, regErr := repository.GetBoolByKey(ctx, model.ConfigKeyRegistrationEnabled)
+func registerOAuthUser(ctx context.Context, source *identity.AuthSource, userInfo *identity.OAuthUserInfo) (identity.User, bool, error) {
+	registrationEnabled, regErr := settings.GetBoolByKey(ctx, model.ConfigKeyRegistrationEnabled)
 	if regErr != nil {
 		if !errors.Is(regErr, gorm.ErrRecordNotFound) {
 			logger.WarnF(ctx, "[OAuth] Failed to read %s, defaulting to disabled: %v", model.ConfigKeyRegistrationEnabled, regErr)
@@ -275,30 +290,30 @@ func registerOAuthUser(ctx context.Context, source *model.AuthSource, userInfo *
 	}
 
 	if !registrationEnabled {
-		return model.User{}, false, nil
+		return identity.User{}, false, nil
 	}
 
 	username, uniqueErr := uniqueUsername(ctx, userInfo.Username)
 	if uniqueErr != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to generate unique username for %q: %v", userInfo.Username, uniqueErr)
-		return model.User{}, false, internalError(errUsernameGenerateFailed)
+		return identity.User{}, false, internalError(errUsernameGenerateFailed)
 	}
 	userInfo.Username = username
 
-	var user model.User
-	if err := repository.CreateUserFromOAuth(ctx, &user, userInfo); err != nil {
+	var user identity.User
+	if err := identity.CreateUserFromOAuth(ctx, &user, userInfo); err != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to create OAuth user %q: %v", userInfo.Username, err)
-		return model.User{}, false, internalError(errOAuthUserCreateFailed)
+		return identity.User{}, false, internalError(errOAuthUserCreateFailed)
 	}
 	if err := bindExternalAccountSafe(ctx, source.ID, user.ID, userInfo); err != nil {
-		return model.User{}, false, err
+		return identity.User{}, false, err
 	}
 
 	return user, true, nil
 }
 
-func bindExternalAccountSafe(ctx context.Context, sourceID, userID uint64, userInfo *model.OAuthUserInfo) error {
-	err := repository.BindExternalAccount(ctx, &model.ExternalAccount{
+func bindExternalAccountSafe(ctx context.Context, sourceID, userID uint64, userInfo *identity.OAuthUserInfo) error {
+	err := identity.BindExternalAccount(ctx, &identity.ExternalAccount{
 		AuthSourceID:     sourceID,
 		UserID:           userID,
 		ExternalID:       userInfo.Sub,
@@ -315,11 +330,11 @@ func bindExternalAccountSafe(ctx context.Context, sourceID, userID uint64, userI
 	return badRequestError(errOAuthExternalAccountBindFailed)
 }
 
-func listUserExternalAccounts(ctx context.Context, userID uint64) ([]model.ExternalAccountView, error) {
+func listUserExternalAccounts(ctx context.Context, userID uint64) ([]identity.ExternalAccountView, error) {
 	if userID == 0 {
 		return nil, unauthorizedError(shared.UnAuthorized)
 	}
-	accounts, err := repository.ListExternalAccountsByUserID(ctx, userID)
+	accounts, err := identity.ListExternalAccountsByUserID(ctx, userID)
 	if err != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to list external accounts for user %d: %v", userID, err)
 		return nil, internalError(errOAuthExternalAccountsLoadFailed)
@@ -331,7 +346,7 @@ func deleteUserExternalAccount(ctx context.Context, bindingID, userID uint64) er
 	if userID == 0 {
 		return unauthorizedError(shared.UnAuthorized)
 	}
-	if err := repository.DeleteExternalAccountForUser(ctx, bindingID, userID); err != nil {
+	if err := identity.DeleteExternalAccountForUser(ctx, bindingID, userID); err != nil {
 		logger.ErrorF(ctx, "[OAuth] Failed to delete external account binding %d for user %d: %v", bindingID, userID, err)
 		return badRequestError(errOAuthExternalAccountDeleteFailed)
 	}

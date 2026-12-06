@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -12,11 +12,11 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/diskcache"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/diskcache"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/singleflight"
 )
@@ -75,6 +75,10 @@ func serveUpload(c *gin.Context, upload *model.Upload) {
 }
 
 func setCacheHeaders(c *gin.Context, upload *model.Upload) {
+	if upload.Type == model.DatabaseBackupUploadType {
+		c.Header("Cache-Control", "private, no-store")
+		return
+	}
 	if isFilePublic(c.Request.Context(), upload.Type) {
 		c.Header("Cache-Control", publicCacheMaxAgeHeader)
 	} else {

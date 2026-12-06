@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package diskcache
 
@@ -7,10 +7,10 @@ import (
 	"context"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 )
 
 func TestDiskCacheReloadConfig(t *testing.T) {
@@ -27,7 +27,7 @@ func TestDiskCacheReloadConfig(t *testing.T) {
 
 	// Invalidate Redis config cache to force DB reload
 	if db.Redis != nil {
-		db.Redis.Del(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey))
+		db.Redis.Del(context.Background(), db.PrefixedKey(settings.SystemConfigRedisHashKey))
 	}
 
 	// Reload config

@@ -6,8 +6,6 @@ import { TunnelStatusBadge } from '@/app/(main)/tunnels/components/tunnel-status
 import {
   buildConnectorDockerCommand,
   buildConnectorInstallScriptCommand,
-  buildRelayDockerCommand,
-  buildRelayInstallScriptCommand,
   getTunnelStatusTone,
   splitCommaOrLineList,
 } from '@/app/(main)/tunnels/components/tunnel-utils';
@@ -43,33 +41,23 @@ describe('F16 nodes and tunnels status badges & utilities', () => {
     ).toEqual(['a.example.com', 'b.example.com', 'c.example.com']);
 
     expect(
-      buildRelayInstallScriptCommand(
+      buildConnectorInstallScriptCommand(
         'https://panel.example.com/',
         'oftok1_abc',
       ),
     ).toContain("--token 'oftok1_abc'");
   });
 
-  it.each([
-    ['openflare-relay', buildRelayInstallScriptCommand, buildRelayDockerCommand],
-    [
-      'openflared',
-      buildConnectorInstallScriptCommand,
-      buildConnectorDockerCommand,
-    ],
-  ] as const)(
-    'uses the fork installer and image for %s',
-    (component, buildInstall, buildDocker) => {
-      const server = 'https://panel.example.com';
-      const token = 'oftok1_abc';
-      const image = `ghcr.io/xiaolong-taiwan/longshang-${component}:latest`;
+  it('uses the fork installer and image for OpenFlared', () => {
+    const server = 'https://panel.example.com';
+    const token = 'oftok1_abc';
+    const image = 'ghcr.io/xiaolong-taiwan/longshang-openflared:latest';
 
-      expect(buildInstall(server, token)).toContain(
-        `https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-${component}.sh`,
-      );
-      const lines = buildDocker(server, token).split('\n');
-      expect(lines[0]).toBe(`docker pull ${image}`);
-      expect(lines.at(-1)).toBe(`  ${image}`);
-    },
-  );
+    expect(buildConnectorInstallScriptCommand(server, token)).toContain(
+      'https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflared.sh',
+    );
+    const lines = buildConnectorDockerCommand(server, token).split('\n');
+    expect(lines[0]).toBe(`docker pull ${image}`);
+    expect(lines.at(-1)).toBe(`  ${image}`);
+  });
 });

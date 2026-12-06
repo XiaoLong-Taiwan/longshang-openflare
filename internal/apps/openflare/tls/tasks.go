@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tls
 
@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/tls/acme"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls/acme"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 )
 
 const (
@@ -89,7 +89,7 @@ func (h *SSLSingleRenewHandler) Execute(ctx context.Context, payload []byte) (*t
 
 	task.AppendLog(ctx, "Starting certificate renewal, ID: %d", req.ID)
 
-	cert, err := repository.GetTLSCertificateByID(ctx, req.ID)
+	cert, err := cpcert.GetCertificateByID(ctx, req.ID)
 	if err != nil {
 		task.AppendLog(ctx, "Failed to get certificate record ID=%d: %v", req.ID, err)
 		return nil, fmt.Errorf("failed to get certificate record: %w", err)

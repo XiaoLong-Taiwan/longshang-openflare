@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package zone
 
@@ -11,8 +11,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,7 +91,7 @@ func TestZoneHandlersErrorMappingAndDBSanitization(t *testing.T) {
 
 	routeID := uint(7)
 	dom.ProxyRouteID = &routeID
-	require.NoError(t, db.DB(ctx).Save(dom).Error)
+	require.NoError(t, cpsite.SaveZoneDomain(ctx, dom))
 	rec, msg = doZoneJSON(t, router, http.MethodPost, fmt.Sprintf("/d/zones/%d/domains/%d/delete", z1.ID, dom.ID), nil)
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, errDomainBoundToRoute, msg)

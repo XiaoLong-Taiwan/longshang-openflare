@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -17,15 +17,17 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/infra/diskcache"
-	"github.com/Rain-kl/Wavelet/internal/infra/objectstore"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	appshared "github.com/Rain-kl/Wavelet/internal/shared"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/diskcache"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	appshared "github.com/Rain-kl/OpenFlare/internal/shared"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
@@ -40,10 +42,10 @@ func TestServeFileByIDAccessControl(t *testing.T) {
 	tempDir := t.TempDir()
 	configureLocalStorageRoot(t, dbConn, tempDir)
 
-	owner := model.User{ID: 12345, Username: "file_test_user", IsActive: true}
-	otherUser := model.User{ID: 12346, Username: "other_user", IsActive: true}
-	adminUser := model.User{ID: 12347, Username: "admin_user", IsAdmin: true, IsActive: true}
-	for _, u := range []*model.User{&owner, &otherUser, &adminUser} {
+	owner := fixtures.User{ID: 12345, Username: "file_test_user", IsActive: true}
+	otherUser := fixtures.User{ID: 12346, Username: "other_user", IsActive: true}
+	adminUser := fixtures.User{ID: 12347, Username: "admin_user", IsAdmin: true, IsActive: true}
+	for _, u := range []*fixtures.User{&owner, &otherUser, &adminUser} {
 		if err := dbConn.Create(u).Error; err != nil {
 			t.Fatalf("failed to create user %d: %v", u.ID, err)
 		}
@@ -60,10 +62,10 @@ func TestServeFileByIDAccessControl(t *testing.T) {
 		{otherUser.ID, otherToken},
 		{adminUser.ID, adminToken},
 	} {
-		if err := dbConn.Create(&model.AccessToken{
+		if err := dbConn.Create(&fixtures.AccessToken{
 			UserID:    tok.userID,
 			Name:      "tok",
-			TokenHash: model.HashToken(tok.raw),
+			TokenHash: identity.HashToken(tok.raw),
 		}).Error; err != nil {
 			t.Fatalf("failed to create token: %v", err)
 		}
@@ -248,7 +250,7 @@ func TestImageCompression(t *testing.T) {
 		getImageDiskCache = origCacheGetter
 	})
 
-	user := model.User{ID: 555, Username: "compress_tester", IsActive: true}
+	user := fixtures.User{ID: 555, Username: "compress_tester", IsActive: true}
 	dbConn.Create(&user)
 
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
@@ -403,7 +405,7 @@ func configureLocalStorageRoot(t *testing.T, dbConn *gorm.DB, tempDir string) {
 	if err := dbConn.Save(&sc).Error; err != nil {
 		t.Fatalf("failed to save storage config: %v", err)
 	}
-	_ = db.HSetJSON(context.Background(), repository.SystemConfigRedisHashKey, sc.Key, &sc)
-	repository.ResetSystemConfigRAMCacheForTest()
+	_ = db.HSetJSON(context.Background(), settings.SystemConfigRedisHashKey, sc.Key, &sc)
+	settings.ResetSystemConfigRAMCacheForTest()
 	objectstore.ResetCache()
 }

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netquality
 
@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 func (p *Predictor) predictInferredUpstream(q PredictQuery, targetGeoBase float64, geoKnown bool) (PredictionResult, bool) {
@@ -56,7 +56,7 @@ func (p *Predictor) predictInferredUpstream(q PredictQuery, targetGeoBase float6
 		RTTP95Ms:              round2(finalRTT + inferredP95SpreadWeight*iqrExtra),
 		CandidateDispersionMs: round2(iqrExtra),
 		Confidence:            round4(conf),
-		MeasurementSource:     model.MeasurementSourceNone,
+		MeasurementSource:     networkquality.MeasurementSourceNone,
 		PredictionMethod:      PredictionMethodInferredUpstream,
 		GeoBaseRTTMs:          round2(targetGeoBase),
 		GeoBaseKnown:          true,
@@ -69,12 +69,12 @@ func (p *Predictor) predictInferredUpstream(q PredictQuery, targetGeoBase float6
 func (p *Predictor) scoreCandidateRow(
 	q PredictQuery,
 	targetProf pkgnetintel.ASUpstreamProfile,
-	row *model.OpenFlareNetworkQualityMatrix,
+	row *networkquality.OpenFlareNetworkQualityMatrix,
 ) (weightedCandidate, time.Time, bool) {
 	if row == nil || row.EffectiveRTTMs <= 0 || !hasKnownRowGeoBase(row) {
 		return weightedCandidate{}, time.Time{}, false
 	}
-	if row.AggregationLevel == model.QualityAggregationLevelRegion && q.ClientCountry != row.ClientCountry {
+	if row.AggregationLevel == networkquality.QualityAggregationLevelRegion && q.ClientCountry != row.ClientCountry {
 		return weightedCandidate{}, time.Time{}, false
 	}
 	obs := row.LastObservedAt
@@ -110,7 +110,7 @@ func (p *Predictor) scoreCandidateRow(
 	}, obsTime, true
 }
 
-func computeCandidateGeoWeight(q PredictQuery, row *model.OpenFlareNetworkQualityMatrix, negativeResidual bool) float64 {
+func computeCandidateGeoWeight(q PredictQuery, row *networkquality.OpenFlareNetworkQualityMatrix, negativeResidual bool) float64 {
 	var w float64
 	switch {
 	case q.ClientRegion != "" && strings.EqualFold(q.ClientRegion, row.ClientRegion):
@@ -128,7 +128,7 @@ func computeCandidateGeoWeight(q PredictQuery, row *model.OpenFlareNetworkQualit
 	return w
 }
 
-func (p *Predictor) computeCandidateNetWeight(targetASN uint32, targetProf pkgnetintel.ASUpstreamProfile, row *model.OpenFlareNetworkQualityMatrix) float64 {
+func (p *Predictor) computeCandidateNetWeight(targetASN uint32, targetProf pkgnetintel.ASUpstreamProfile, row *networkquality.OpenFlareNetworkQualityMatrix) float64 {
 	if targetASN == 0 || row.ClientASN == 0 {
 		return unknownNetSimWeight
 	}
@@ -145,7 +145,7 @@ func (p *Predictor) computeCandidateNetWeight(targetASN uint32, targetProf pkgne
 
 func (p *Predictor) predictFromSimilarNode(q PredictQuery, targetGeoBase float64, geoKnown bool) (PredictionResult, bool) {
 	curProf, ok := p.nodeProfiles[q.NodeID]
-	if !ok || curProf.GeoLatitude == nil || curProf.GeoLongitude == nil {
+	if !ok || curProf.OwnerUserID == 0 || curProf.GeoLatitude == nil || curProf.GeoLongitude == nil {
 		return PredictionResult{}, false
 	}
 
@@ -155,19 +155,11 @@ func (p *Predictor) predictFromSimilarNode(q PredictQuery, targetGeoBase float64
 	}
 	var siblings []siblingCand
 	for id, prof := range p.nodeProfiles {
-		if id == q.NodeID || len(p.rowsByNode[id]) == 0 || prof.GeoLatitude == nil || prof.GeoLongitude == nil {
+		if id == q.NodeID || len(p.rowsByNode[id]) == 0 {
 			continue
 		}
-		dist := pkgnetintel.DistanceKm(*curProf.GeoLatitude, *curProf.GeoLongitude, *prof.GeoLatitude, *prof.GeoLongitude)
-		if dist > siblingMaxDistanceKm || curProf.NetworkGroup != prof.NetworkGroup {
-			continue
-		}
-		if curProf.NetworkGroup != "" {
-			siblings = append(siblings, siblingCand{nodeID: id, weight: siblingSameGroupW})
-			continue
-		}
-		if curProf.ASN > 0 && curProf.ASN == prof.ASN {
-			siblings = append(siblings, siblingCand{nodeID: id, weight: siblingSameASNW})
+		if weight, match := similarNodeWeight(curProf, prof); match {
+			siblings = append(siblings, siblingCand{nodeID: id, weight: weight})
 		}
 	}
 	if len(siblings) == 0 {
@@ -187,7 +179,7 @@ func (p *Predictor) predictFromSimilarNode(q PredictQuery, targetGeoBase float64
 		return PredictionResult{}, false
 	}
 	res.PredictionMethod = PredictionMethodSimilarNode
-	res.MeasurementSource = model.MeasurementSourceNone
+	res.MeasurementSource = networkquality.MeasurementSourceNone
 	res.Confidence = round4(math.Max(minSampleConfidence, res.Confidence*siblingConfMultiplier*siblings[0].weight))
 	if geoKnown {
 		res.GeoBaseRTTMs = round2(targetGeoBase)
@@ -196,13 +188,29 @@ func (p *Predictor) predictFromSimilarNode(q PredictQuery, targetGeoBase float64
 	return res, true
 }
 
+func similarNodeWeight(curProf, prof NodeNetworkProfile) (float64, bool) {
+	if prof.OwnerUserID != curProf.OwnerUserID || prof.GeoLatitude == nil || prof.GeoLongitude == nil {
+		return 0, false
+	}
+	if pkgnetintel.DistanceKm(*curProf.GeoLatitude, *curProf.GeoLongitude, *prof.GeoLatitude, *prof.GeoLongitude) > siblingMaxDistanceKm {
+		return 0, false
+	}
+	if curProf.ASN > 0 && curProf.ASN == prof.ASN {
+		return siblingSameASNW, true
+	}
+	if curProf.ASN == 0 && prof.ASN == 0 && curProf.Country != "" && curProf.Country == prof.Country {
+		return siblingSameASNW, true
+	}
+	return 0, false
+}
+
 func buildGeoPriorPrediction(targetGeoBase, geoConf float64, geoKnown, anycastIsolated bool) PredictionResult {
 	if !geoKnown || targetGeoBase < 0 {
 		return PredictionResult{
 			RTTMs:             unknownGeoPriorMs,
 			RTTP95Ms:          unknownGeoPriorMs,
 			Confidence:        geoPriorUnknownConf,
-			MeasurementSource: model.MeasurementSourceNone,
+			MeasurementSource: networkquality.MeasurementSourceNone,
 			PredictionMethod:  PredictionMethodGeoPrior,
 			GeoBaseRTTMs:      0,
 			GeoBaseKnown:      false,
@@ -215,7 +223,7 @@ func buildGeoPriorPrediction(targetGeoBase, geoConf float64, geoKnown, anycastIs
 		RTTMs:             round2(rtt),
 		RTTP95Ms:          round2(rtt * geoPriorP95Multiplier),
 		Confidence:        round4(conf),
-		MeasurementSource: model.MeasurementSourceNone,
+		MeasurementSource: networkquality.MeasurementSourceNone,
 		PredictionMethod:  PredictionMethodGeoPrior,
 		GeoBaseRTTMs:      round2(targetGeoBase),
 		GeoBaseKnown:      true,
@@ -321,10 +329,10 @@ func normalizePredictorIPFamily(raw string) string {
 }
 
 func normalizePredictorAggLevel(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), model.QualityAggregationLevelRegion) {
-		return model.QualityAggregationLevelRegion
+	if strings.EqualFold(strings.TrimSpace(raw), networkquality.QualityAggregationLevelRegion) {
+		return networkquality.QualityAggregationLevelRegion
 	}
-	return model.QualityAggregationLevelCountry
+	return networkquality.QualityAggregationLevelCountry
 }
 
 // ComputeQualityScore computes a [1, 100] node ranking score from a PredictionResult (keeping RTTMs unpenalized).

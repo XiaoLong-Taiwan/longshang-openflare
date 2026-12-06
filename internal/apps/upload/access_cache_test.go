@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/objectstore"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 )
 
 func TestLoadMigrationAccessStateTracksActiveMigrationAndInvalidation(t *testing.T) {
@@ -92,10 +92,10 @@ func TestResetAccessCachesRefreshesWhitelist(t *testing.T) {
 	if err := dbConn.Save(&sc).Error; err != nil {
 		t.Fatalf("save whitelist config: %v", err)
 	}
-	if err := db.HSetJSON(ctx, repository.SystemConfigRedisHashKey, model.ConfigKeyFileAccessWhitelist, &sc); err != nil {
+	if err := db.HSetJSON(ctx, settings.SystemConfigRedisHashKey, model.ConfigKeyFileAccessWhitelist, &sc); err != nil {
 		t.Fatalf("refresh whitelist redis cache: %v", err)
 	}
-	repository.ResetSystemConfigRAMCacheForTest()
+	settings.ResetSystemConfigRAMCacheForTest()
 
 	ResetAccessCaches()
 	if !isFilePublic(ctx, "attachment") {
@@ -154,10 +154,10 @@ func TestAccessCacheLazyRedisAttachmentAndPubSubInvalidation(t *testing.T) {
 	if err := dbConn.Save(&sc).Error; err != nil {
 		t.Fatalf("save whitelist config: %v", err)
 	}
-	if err := db.HSetJSON(ctx, repository.SystemConfigRedisHashKey, model.ConfigKeyFileAccessWhitelist, &sc); err != nil {
+	if err := db.HSetJSON(ctx, settings.SystemConfigRedisHashKey, model.ConfigKeyFileAccessWhitelist, &sc); err != nil {
 		t.Fatalf("refresh whitelist redis cache: %v", err)
 	}
-	repository.ResetSystemConfigRAMCacheForTest()
+	settings.ResetSystemConfigRAMCacheForTest()
 
 	// Publish invalidation via Redis and poll for local cache eviction.
 	PublishAccessCacheInvalidation(ctx)

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileText, Plus, Server, Tags } from 'lucide-react';
+import { Cpu, FileText, Plus, Server } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
 
@@ -23,6 +23,7 @@ import type {
   NodeListQuery,
   NodeMutationPayload,
   NodeStatus,
+  NodeType,
 } from '@/lib/services/openflare';
 import { NodeService } from '@/lib/services/openflare';
 
@@ -38,16 +39,20 @@ import { getErrorMessage } from './components/node-utils';
 const nodesQueryKey = ['openflare', 'nodes'];
 const pageSize = 50;
 
-export function NodesPageClient() {
-  return <NodesPage />;
-}
-
-function NodesPage() {
+export function NodesPageClient({
+  nodeType = 'edge_node',
+}: {
+  nodeType?: NodeType;
+} = {}) {
   const t = useTranslations('nodes');
+  const compute = useTranslations('compute');
   const tc = useTranslations('common');
+  const isCompute = nodeType === 'compute_node';
+  const Icon = isCompute ? Cpu : Server;
+  const createLabel = isCompute ? compute('createInstance') : t('create');
   const queryClient = useQueryClient();
+  const [editingNode, setEditingNode] = useState<NodeItem | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [tagsOpen, setTagsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<NodeItem | null>(null);
   const [page, setPage] = useState(1);
   const [view, setView] = useState<NodeListView>('list');
@@ -56,10 +61,21 @@ function NodesPage() {
   const [status, setStatus] = useState<NodeStatus | ''>('');
   const searchTooLong = new TextEncoder().encode(search.trim()).length > 256;
 
-  const resetNodeActions = useCallback(() => {
+  const closeEditor = useCallback(() => {
+    setEditingNode(null);
     setEditorOpen(false);
-    setDeleteTarget(null);
   }, []);
+
+  const resetNodeActions = useCallback(() => {
+    closeEditor();
+    setDeleteTarget(null);
+  }, [closeEditor]);
+
+  const openEditor = (node: NodeItem | null = null) => {
+    if (node && nodesQuery.isPlaceholderData) return;
+    setEditingNode(node);
+    setEditorOpen(true);
+  };
 
   useEffect(() => {
     if (searchTooLong || search.trim() === debouncedSearch) return;
@@ -76,7 +92,7 @@ function NodesPage() {
     page_size: pageSize,
     search: debouncedSearch,
     status,
-    node_type: '' as const,
+    node_type: nodeType,
     include_monitoring: true,
   };
   const nodesQuery = useQuery({
@@ -113,12 +129,20 @@ function NodesPage() {
     resetNodeActions();
   }
 
-  const createMutation = useMutation({
-    mutationFn: (payload: NodeMutationPayload) =>
-      NodeService.createNode(payload),
-    onSuccess: async () => {
-      toast.success(t('created'));
-      setEditorOpen(false);
+  const saveMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id?: number;
+      payload: NodeMutationPayload;
+    }) =>
+      id !== undefined
+        ? NodeService.updateNode(id, payload)
+        : NodeService.createNode(payload),
+    onSuccess: async (_data, variables) => {
+      toast.success(variables.id !== undefined ? t('updated') : t('created'));
+      closeEditor();
       await queryClient.invalidateQueries({ queryKey: nodesQueryKey });
     },
     onError: (error) => {
@@ -145,35 +169,31 @@ function NodesPage() {
   return (
     <PageContainer>
       <PageHeader
-        icon={Server}
-        title={t('title')}
+        icon={Icon}
+        title={isCompute ? compute('instanceManagement') : t('title')}
         actions={
           <>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              onClick={() => setTagsOpen(true)}
-            >
-              <Tags data-icon='inline-start' />
-              {t('manageTags')}
-            </Button>
-            <Button variant='outline' size='icon-sm' asChild>
-              <Link
-                href='/apply-logs'
-                aria-label={t('applyLogs')}
-                title={t('applyLogs')}
-              >
-                <FileText />
-              </Link>
-            </Button>
+            {!isCompute && (
+              <>
+                <NodeTagsDialog />
+                <Button variant='outline' size='icon-sm' asChild>
+                  <Link
+                    href='/apply-logs'
+                    aria-label={t('applyLogs')}
+                    title={t('applyLogs')}
+                  >
+                    <FileText />
+                  </Link>
+                </Button>
+              </>
+            )}
             <Button
               type='button'
               variant='secondary'
               size='icon-sm'
-              aria-label={t('create')}
-              title={t('create')}
-              onClick={() => setEditorOpen(true)}
+              aria-label={createLabel}
+              title={createLabel}
+              onClick={() => openEditor()}
             >
               <Plus />
             </Button>
@@ -184,7 +204,7 @@ function NodesPage() {
       <Card className='gap-2'>
         <CardHeader className='flex flex-wrap items-start justify-between gap-3 px-4'>
           <CardTitle className='flex min-h-8 items-center text-base font-semibold'>
-            {t('listTitle')}
+            {isCompute ? compute('instanceList') : t('listTitle')}
           </CardTitle>
           <NodeListControls
             view={view}
@@ -203,6 +223,11 @@ function NodesPage() {
           />
         </CardHeader>
         <CardContent className='flex flex-col gap-3 px-4'>
+          {nodes.some((item) => item.owner_user_id === '0') && (
+            <Alert className='border-dashed'>
+              <AlertDescription>{t('unownedNotice')}</AlertDescription>
+            </Alert>
+          )}
           {nodesQuery.data?.monitoring_unavailable && (
             <Alert>
               <AlertDescription>{t('monitoring.unavailable')}</AlertDescription>
@@ -210,7 +235,7 @@ function NodesPage() {
           )}
           {nodesQuery.isLoading ? (
             <LoadingStateWithBorder
-              icon={Server}
+              icon={Icon}
               description={t('loadingList')}
             />
           ) : nodesQuery.isError ? (
@@ -223,9 +248,13 @@ function NodesPage() {
             </div>
           ) : nodes.length === 0 ? (
             <EmptyStateWithBorder
-              icon={Server}
+              icon={Icon}
               description={
-                debouncedSearch || status ? t('emptyFilter') : t('emptyAll')
+                debouncedSearch || status
+                  ? t('emptyFilter')
+                  : isCompute
+                    ? compute('emptyInstances')
+                    : t('emptyAll')
               }
             />
           ) : (
@@ -235,6 +264,7 @@ function NodesPage() {
               deletingId={
                 deleteMutation.isPending ? (deleteTarget?.id ?? null) : null
               }
+              onEdit={openEditor}
               onDelete={(node) => {
                 if (!nodesQuery.isPlaceholderData) setDeleteTarget(node);
               }}
@@ -258,15 +288,25 @@ function NodesPage() {
 
       <NodeEditorDialog
         open={editorOpen}
-        node={null}
-        submitting={createMutation.isPending}
-        onClose={() => setEditorOpen(false)}
+        node={editingNode}
+        nodeType={nodeType}
+        submitting={
+          saveMutation.isPending ||
+          (Boolean(editingNode) && nodesQuery.isPlaceholderData)
+        }
+        onClose={closeEditor}
         onSubmit={async (payload) => {
-          await createMutation.mutateAsync(payload);
+          if (editingNode && nodesQuery.isPlaceholderData) return;
+          try {
+            await saveMutation.mutateAsync({
+              id: editingNode?.id,
+              payload,
+            });
+          } catch {
+            // saveMutation.onError surfaces the error toast and keeps the dialog open.
+          }
         }}
       />
-
-      <NodeTagsDialog open={tagsOpen} onOpenChange={setTagsOpen} />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

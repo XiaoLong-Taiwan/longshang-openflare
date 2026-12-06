@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package node defines node validation and management error messages.
 package node
@@ -15,6 +15,8 @@ const (
 	errNodeNameRequired          = "node name must not be empty"
 	errNodeIPTooLong             = "Node IP must not exceed 64 characters"
 	errNodeIPInvalid             = "Invalid node IP address format"
+	errOFCPeerListenPort         = "invalidOFCPeerListenPort"
+	errTunnelIngressPortConflict = "tunnelServicePortInUse"
 	errNodeIPManualRequired      = "A node IP is required when IP locking is enabled"
 	errNodeGeoNameTooLong        = "Node location name must not exceed 128 characters"
 	errNodeGeoCoordinateMismatch = "Both latitude and longitude are required"

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package origin
 
@@ -10,10 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"gorm.io/gorm"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 )
 
 // Input 源站创建/更新请求。
@@ -51,7 +50,7 @@ type DetailView struct {
 
 // ListOrigins 列出全部源站。
 func ListOrigins(ctx context.Context) ([]View, error) {
-	origins, err := repository.ListOrigins(ctx)
+	origins, err := cpsite.ListOrigins(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -60,21 +59,21 @@ func ListOrigins(ctx context.Context) ([]View, error) {
 
 // GetOriginDetail 获取源站详情。
 func GetOriginDetail(ctx context.Context, id uint) (*DetailView, error) {
-	origin, err := repository.GetOriginByID(ctx, id)
+	origin, err := cpsite.GetOriginByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	views, err := buildOriginViews(ctx, []model.Origin{*origin})
+	views, err := buildOriginViews(ctx, []cpsite.Origin{*origin})
 	if err != nil {
 		return nil, err
 	}
-	routes, err := repository.ListProxyRoutesByOriginID(ctx, id)
+	routes, err := cpsite.ListProxyRoutesByOriginID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]RouteSummary, 0, len(routes))
 	for _, route := range routes {
-		domains, err := repository.ListZoneDomainsByRouteID(ctx, route.ID)
+		domains, err := cpsite.ListZoneDomainsByRouteID(ctx, route.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -100,13 +99,13 @@ func GetOriginDetail(ctx context.Context, id uint) (*DetailView, error) {
 }
 
 // CreateOrigin 创建源站。
-func CreateOrigin(ctx context.Context, input Input) (*model.Origin, error) {
+func CreateOrigin(ctx context.Context, input Input) (*cpsite.Origin, error) {
 	origin, err := buildOrigin(nil, input)
 	if err != nil {
 		return nil, err
 	}
-	if err = repository.CreateOriginRecord(ctx, origin); err != nil {
-		if repository.IsUniqueConstraintError(err) {
+	if err = cpsite.CreateOriginRecord(ctx, origin); err != nil {
+		if db.IsUniqueConstraintError(err) {
 			return nil, conflictError(errOriginAddressExists)
 		}
 		return nil, err
@@ -115,8 +114,8 @@ func CreateOrigin(ctx context.Context, input Input) (*model.Origin, error) {
 }
 
 // UpdateOrigin 更新源站。
-func UpdateOrigin(ctx context.Context, id uint, input Input) (*model.Origin, error) {
-	origin, err := repository.GetOriginByID(ctx, id)
+func UpdateOrigin(ctx context.Context, id uint, input Input) (*cpsite.Origin, error) {
+	origin, err := cpsite.GetOriginByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +124,9 @@ func UpdateOrigin(ctx context.Context, id uint, input Input) (*model.Origin, err
 	if err != nil {
 		return nil, err
 	}
-	err = repository.WithOriginTx(ctx, func(tx *gorm.DB) error {
-		if err := repository.SaveOriginTx(tx, nextOrigin); err != nil {
-			if repository.IsUniqueConstraintError(err) {
+	err = db.WithinTx(ctx, func(txCtx context.Context) error {
+		if err := cpsite.SaveOrigin(txCtx, nextOrigin); err != nil {
+			if db.IsUniqueConstraintError(err) {
 				return conflictError(errOriginAddressExists)
 			}
 			return err
@@ -135,7 +134,7 @@ func UpdateOrigin(ctx context.Context, id uint, input Input) (*model.Origin, err
 		if previousAddress == nextOrigin.Address {
 			return nil
 		}
-		return updateRoutesForOriginAddress(tx, nextOrigin.ID, nextOrigin.Address)
+		return updateRoutesForOriginAddress(txCtx, nextOrigin.ID, nextOrigin.Address)
 	})
 	if err != nil {
 		return nil, err
@@ -145,26 +144,26 @@ func UpdateOrigin(ctx context.Context, id uint, input Input) (*model.Origin, err
 
 // DeleteOrigin 删除源站。
 func DeleteOrigin(ctx context.Context, id uint) error {
-	count, err := repository.CountProxyRoutesByOriginID(ctx, id)
+	count, err := cpsite.CountProxyRoutesByOriginID(ctx, id)
 	if err != nil {
 		return err
 	}
 	if count > 0 {
 		return conflictError(errOriginDeleteReferenced)
 	}
-	if _, err = repository.GetOriginByID(ctx, id); err != nil {
+	if _, err = cpsite.GetOriginByID(ctx, id); err != nil {
 		return err
 	}
-	return repository.DeleteOriginRecord(ctx, id)
+	return cpsite.DeleteOriginRecord(ctx, id)
 }
 
-func buildOrigin(existing *model.Origin, input Input) (*model.Origin, error) {
+func buildOrigin(existing *cpsite.Origin, input Input) (*cpsite.Origin, error) {
 	address := routeidentity.NormalizeOriginAddress(input.Address)
 	if err := validateOriginAddress(address); err != nil {
 		return nil, err
 	}
 	if existing == nil {
-		existing = &model.Origin{}
+		existing = &cpsite.Origin{}
 	}
 	existing.Address = address
 	existing.Name = normalizeOriginName(input.Name, address)
@@ -172,8 +171,8 @@ func buildOrigin(existing *model.Origin, input Input) (*model.Origin, error) {
 	return existing, nil
 }
 
-func buildOriginViews(ctx context.Context, origins []model.Origin) ([]View, error) {
-	countRows, err := repository.ListOriginRouteCounts(ctx)
+func buildOriginViews(ctx context.Context, origins []cpsite.Origin) ([]View, error) {
+	countRows, err := cpsite.ListOriginRouteCounts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +195,8 @@ func buildOriginViews(ctx context.Context, origins []model.Origin) ([]View, erro
 	return views, nil
 }
 
-func updateRoutesForOriginAddress(tx *gorm.DB, originID uint, address string) error {
-	routes, err := repository.ListProxyRoutesByOriginIDAscTx(tx, originID)
+func updateRoutesForOriginAddress(ctx context.Context, originID uint, address string) error {
+	routes, err := cpsite.ListProxyRoutesByOriginIDAsc(ctx, originID)
 	if err != nil {
 		return fmt.Errorf("query routes for origin update failed: %w", err)
 	}
@@ -221,7 +220,7 @@ func updateRoutesForOriginAddress(tx *gorm.DB, originID uint, address string) er
 		if err != nil {
 			return fmt.Errorf("encode route %d upstreams failed: %w", route.ID, err)
 		}
-		if err := repository.UpdateProxyRouteOriginAddressTx(tx, route.ID, rewrittenOriginURL, string(upstreamsJSON)); err != nil {
+		if err := cpsite.UpdateProxyRouteOriginAddress(ctx, route.ID, rewrittenOriginURL, string(upstreamsJSON)); err != nil {
 			return fmt.Errorf("update route %d origin address failed: %w", route.ID, err)
 		}
 	}

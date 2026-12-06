@@ -1,11 +1,11 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package geoip exposes the control-plane requester IP endpoint.
 package geoip
 
 import (
-	"github.com/Rain-kl/Wavelet/pkg/geoip/iputil"
+	"github.com/Rain-kl/OpenFlare/pkg/geoip/iputil"
 )
 
 const unspecifiedClientIP = "0.0.0.0"

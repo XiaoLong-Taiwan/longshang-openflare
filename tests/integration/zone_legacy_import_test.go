@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package integration
 
@@ -8,10 +8,11 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/zone"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/migrator"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/zone"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -20,9 +21,9 @@ import (
 func TestZoneCreateRespectsImportedIDNIdentity(t *testing.T) {
 	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
 	require.NoError(t, err)
-	require.NoError(t, gormDB.AutoMigrate(&model.Zone{}, &model.ZoneDomain{}, &model.TLSCertificate{}, &model.CFPointingGroup{}, &model.CFPointingMember{}))
+	require.NoError(t, gormDB.AutoMigrate(&fixtures.Zone{}, &fixtures.ZoneDomain{}, &fixtures.TLSCertificate{}, &fixtures.CFPointingGroup{}, &fixtures.CFPointingMember{}))
 
-	require.NoError(t, gormDB.Create(&model.TLSCertificate{
+	require.NoError(t, gormDB.Create(&fixtures.TLSCertificate{
 		ID:            7,
 		Name:          "cert",
 		PrimaryDomain: "api.xn--bcher-kva.de",

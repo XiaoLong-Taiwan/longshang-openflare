@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package objectstore provides dynamically configured file storage backends.
 package objectstore
@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"gorm.io/gorm"
 )
 
@@ -98,7 +98,7 @@ func parseConfigJSON(raw string) (Config, error) {
 
 // LoadConfig loads the active storage configuration.
 func LoadConfig(ctx context.Context) (Config, error) {
-	pubSubOnce.Do(startPubSubListener)
+	ensurePubSubListener(ctx)
 
 	if configJSON, ok := cachedConfigJSON(); ok {
 		cfg, err := parseConfigJSON(configJSON)
@@ -108,7 +108,7 @@ func LoadConfig(ctx context.Context) (Config, error) {
 		return cfg, nil
 	}
 
-	sc, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyStorageConfig)
+	sc, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyStorageConfig)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return DefaultConfig(), nil
@@ -178,7 +178,7 @@ func SaveActiveConfig(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", model.ConfigKeyStorageConfig, err)
 	}
-	if err := repository.SaveOrUpdateSystemConfigWithDescription(
+	if err := settings.SaveOrUpdateSystemConfigWithDescription(
 		ctx,
 		model.ConfigKeyStorageConfig,
 		string(data),

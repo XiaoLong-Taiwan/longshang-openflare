@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -7,11 +7,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -28,9 +27,9 @@ func handleWAFError(c *gin.Context, err error, notFoundMessage string) bool {
 	switch {
 	case errors.As(err, &validation):
 		response.AbortBadRequest(c, validation.Error())
-	case errors.Is(err, model.ErrWAFRuleRevisionConflict):
+	case errors.Is(err, cpsecurity.ErrWAFRuleRevisionConflict):
 		response.AbortConflict(c, "Rule was updated by another operation; reload it")
-	case errors.Is(err, repository.ErrAttackGroupReferenced), errors.Is(err, errIPGroupReferenced):
+	case errors.Is(err, cpsecurity.ErrAttackGroupReferenced), errors.Is(err, errIPGroupReferenced):
 		response.AbortConflict(c, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		response.AbortNotFound(c, notFoundMessage)

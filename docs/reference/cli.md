@@ -1,6 +1,6 @@
 # 命令与脚本
 
-`openflare-server`、`openflare` CLI、`openflare-edge`、`openflare-dns`、`openflare-relay`、`openflared`、控制台前端、Swagger 与文档站的命令行参数、构建与质量检查指令。
+`openflare-server`、`openflare` CLI、`openflare-edge`、`openflare-dns`、`openflared`、控制台前端、Swagger 与文档站的命令行参数、构建与质量检查指令。
 
 > 除非另有说明，所有构建与校验命令均在**代码仓库根目录**执行。
 
@@ -71,6 +71,8 @@ openflare connection info
 openflare operations list
 ```
 
+写命令接受 `--idempotency-key`。需要跨进程重试时，请复用首次写入的键和参数。CLI 默认生成随机键，遇到结果不明的写入错误时会输出该键。自动重试范围和审计入口见 [写入重试与安全审计](../guide/automation.md#写入重试与安全审计)。
+
 ---
 
 ## 边缘网关 (`openflare-edge`)
@@ -120,21 +122,21 @@ openflare-edge probe-worker --idle-timeout-secs 300
 ### 2. 构建、检查与测试指令
 
 ```bash
-# 编译 OpenFlare Edge Release 二进制（产物：edge/target/release/openflare-edge）
+# 编译 OpenFlare Edge Release 二进制（产物：components/edge/target/release/openflare-edge）
 make build-edge
 
 # 格式校验、Clippy 严格检查、单元测试与运行时冒烟验证
-cargo fmt --manifest-path edge/Cargo.toml --check
-cargo clippy --manifest-path edge/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path edge/Cargo.toml --locked
-python3 edge/tests/runtime_smoke.py
+cargo fmt --manifest-path components/edge/Cargo.toml --check
+cargo clippy --manifest-path components/edge/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path components/edge/Cargo.toml --locked
+python3 components/edge/tests/runtime_smoke.py
 ```
 
 ---
 
 ## 智能 DNS 节点 (`openflare-dns`)
 
-`openflare-dns` 基于 Rust 实现于 `dns/` 目录，可独立运行或由 Server 托管拉起。
+`openflare-dns` 基于 Rust 实现于 `components/dns/` 目录，可独立运行或由 Server 托管拉起。
 
 ### 1. 子命令与参数
 
@@ -165,40 +167,9 @@ make test-dns
 
 ---
 
-## 流量中继端 (`openflare-relay`)
-
-`openflare-relay` 基于 Rust 实现于 `tunnel/relay`，负责公网隧道中继与 L4/L7 流量转发。
-
-### 1. 运行与参数
-
-```bash
-openflare-relay \
-  --server-url "https://panel.example.com" \
-  --bootstrap-token "<RELAY_TOKEN>" \
-  --state-dir "/var/lib/openflare-relay" \
-  --public-addr "203.0.113.10" \
-  --transport-port 7443 \
-  --ws-port 7444 \
-  --gateway-port 8443
-```
-
-完整启动参数与 `OPENFLARE_RELAY_*` 环境变量参见 [配置项清单](./configuration.md#relay-参数与环境变量)。
-
-### 2. 编译与测试指令
-
-```bash
-# 产物：bin/openflare-relay
-make build-relay
-
-# 运行隧道工作区单元测试（与 openflared 共用）
-make test-tunnel
-```
-
----
-
 ## 穿透客户端 (`openflared`)
 
-`openflared` 基于 Rust 实现于 `tunnel/flared`，部署在受保护的内网主机主动连接公共中继。
+`openflared` 基于 Rust 实现于 `components/tunnel/flared`，运行在内网主机，通过隧道所属区域的 Edge 接入。
 
 ### 1. 运行与参数
 
@@ -225,7 +196,7 @@ make build-flared
 ### 1. 全组件一键编译
 
 ```bash
-# 编译全套二进制（Server, Edge, Relay, OpenFlared, SmartDNS）
+# 编译全套二进制（Server, Edge, Compute, OpenFlared, SmartDNS）
 make build-all
 ```
 

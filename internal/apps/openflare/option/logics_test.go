@@ -1,15 +1,17 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package option
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,14 +73,14 @@ func TestUpdateOptionPersistsToSystemConfig(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	err := updateOption(ctx, model.OpenFlareOption{
+	err := updateOption(ctx, OpenFlareOption{
 		Key:   model.ConfigKeyGeoIPProvider,
 		Value: "mmdb",
 	})
 	require.NoError(t, err)
 
 	// 验证配置已写入 SystemConfig
-	config, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyGeoIPProvider)
+	config, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyGeoIPProvider)
 	require.NoError(t, err)
 	assert.Equal(t, "mmdb", config.Value)
 }
@@ -95,13 +97,13 @@ func TestUpdateRejectsRetiredOpenRestyTuning(t *testing.T) {
 		Visibility: 0,
 	}).Error)
 
-	err := updateOption(ctx, model.OpenFlareOption{
+	err := updateOption(ctx, OpenFlareOption{
 		Key:   "openresty_events_use",
 		Value: "kqueue",
 	})
 	require.ErrorContains(t, err, "OpenResty tuning is retired")
 
-	config, err := repository.GetSystemConfigByKey(ctx, "openresty_events_use")
+	config, err := settings.GetSystemConfigByKey(ctx, "openresty_events_use")
 	require.NoError(t, err)
 	assert.Equal(t, "epoll", config.Value)
 }
@@ -123,13 +125,13 @@ func TestUpdatePoWPagePersistsAsBusinessOptionWhenMissing(t *testing.T) {
 	ctx := context.Background()
 
 	payload := `{"template":"classic","widget":"turnstile","html":"<main>{{host}}{{widget}}</main>"}`
-	err := updateOption(ctx, model.OpenFlareOption{
+	err := updateOption(ctx, OpenFlareOption{
 		Key:   model.ConfigKeyPoWPage,
 		Value: payload,
 	})
 	require.NoError(t, err)
 
-	stored, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyPoWPage)
+	stored, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyPoWPage)
 	require.NoError(t, err)
 	assert.Equal(t, "business", stored.Type)
 	assert.Equal(t, payload, stored.Value)
@@ -141,4 +143,68 @@ func TestUpdatePoWPagePersistsAsBusinessOptionWhenMissing(t *testing.T) {
 		keys[opt.Key] = opt.Value
 	}
 	assert.Equal(t, payload, keys[model.ConfigKeyPoWPage])
+}
+
+func TestUpdateNetworkQualityEnabledValidationVisibilityAndEvent(t *testing.T) {
+	cleanup := setupOptionTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyNetworkQualityEnabled)
+	})
+
+	var active atomic.Bool
+	active.Store(true)
+	defer active.Store(false)
+
+	var eventCount atomic.Int32
+	var lastEnabled atomic.Bool
+	listener.OnNetworkQualityToggled(func(_ context.Context, ev listener.NetworkQualityToggled) {
+		if !active.Load() {
+			return
+		}
+		lastEnabled.Store(ev.Enabled)
+		eventCount.Add(1)
+	})
+
+	err := updateOption(ctx, OpenFlareOption{
+		Key:   model.ConfigKeyNetworkQualityEnabled,
+		Value: "invalid",
+	})
+	require.Error(t, err)
+	assert.Zero(t, eventCount.Load())
+
+	err = updateOption(ctx, OpenFlareOption{
+		Key:   model.ConfigKeyNetworkQualityEnabled,
+		Value: "true",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), eventCount.Load())
+	assert.True(t, lastEnabled.Load())
+	assert.True(t, settings.IsNetworkQualityEnabled(ctx))
+
+	stored, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyNetworkQualityEnabled)
+	require.NoError(t, err)
+	assert.Equal(t, "business", stored.Type)
+	assert.Equal(t, model.ConfigVisibilityVisible, stored.Visibility)
+
+	visible, err := settings.ListVisibleSystemConfigs(ctx)
+	require.NoError(t, err)
+	foundVisible := false
+	for _, cfg := range visible {
+		if cfg.Key == model.ConfigKeyNetworkQualityEnabled && cfg.Value == "true" {
+			foundVisible = true
+			break
+		}
+	}
+	assert.True(t, foundVisible, "network_quality_enabled should appear in visible system configs")
+
+	err = updateOption(ctx, OpenFlareOption{
+		Key:   model.ConfigKeyNetworkQualityEnabled,
+		Value: "false",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), eventCount.Load())
+	assert.False(t, lastEnabled.Load())
+	assert.False(t, settings.IsNetworkQualityEnabled(ctx))
 }

@@ -1,13 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
 import (
-	"time"
-
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	cpcompute "github.com/Rain-kl/OpenFlare/internal/controlplane/compute"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 )
 
 const (
@@ -26,20 +25,12 @@ type RegistrationResponseDocs struct {
 	Name        string `json:"name"`
 }
 
-// PingoraConfigResponse is the dedicated configuration contract for Pingora nodes.
-type PingoraConfigResponse struct {
-	Version         string    `json:"version"`
-	Checksum        string    `json:"checksum"`
-	Engine          string    `json:"engine"`
-	ReleaseSequence int64     `json:"release_sequence"`
-	PayloadJSON     string    `json:"payload_json"`
-	PayloadChecksum string    `json:"payload_checksum"`
-	CreatedAt       time.Time `json:"created_at"`
-}
-
 // HeartbeatResponse is the heartbeat handler result.
 type HeartbeatResponse struct {
-	Config        *protocol.ConfigManifest `json:"config"`
-	Node          *model.OpenFlareNode     `json:"node"`
-	AgentSettings *protocol.AgentSettings  `json:"agent_settings"`
+	Config          *protocol.ConfigManifest             `json:"config"`
+	Node            *cpnode.OpenFlareNode                `json:"node"`
+	AgentSettings   *protocol.AgentSettings              `json:"agent_settings"`
+	ComputeReleases *[]cpcompute.Release                 `json:"compute_releases,omitempty"`
+	ComputeRoutes   *[]protocol.ComputeRemoteRoute       `json:"compute_routes,omitempty"`
+	ComputeProbes   *[]protocol.ComputeConnectivityProbe `json:"compute_probes,omitempty"`
 }

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -14,10 +14,11 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ func TestRequestWhitelistHandlersCRUDAndNotFoundDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 
 	var createEnv struct {
-		Data model.OpenFlareWAFWhitelistEntry `json:"data"`
+		Data cpsecurity.WAFWhitelistEntry `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &createEnv))
 	entryID := createEnv.Data.ID
@@ -107,7 +108,7 @@ func TestRequestWhitelistHandlersCRUDAndNotFoundDelete(t *testing.T) {
 	missingDelete := performWAFJSONRequest(router, http.MethodPost, fmt.Sprintf("/request-whitelist/%d/delete", entryID), nil)
 	require.Equal(t, http.StatusNotFound, missingDelete.Code, missingDelete.Body.String())
 
-	err := repository.DeleteOpenFlareWAFWhitelistEntry(ctx, entryID)
+	err := cpsecurity.DeleteWAFWhitelistEntry(ctx, entryID)
 	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
@@ -145,7 +146,7 @@ func TestAttackGroupHandlersAndConflictMapping(t *testing.T) {
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 
 	var createEnv struct {
-		Data model.OpenFlareAttackGroup `json:"data"`
+		Data cpsecurity.AttackGroup `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &createEnv))
 	groupID := createEnv.Data.ID
@@ -174,7 +175,7 @@ func TestAttackGroupHandlersAndConflictMapping(t *testing.T) {
 	require.NoError(t, err)
 
 	deleteErr := DeleteAttackGroup(ctx, groupID)
-	require.ErrorIs(t, deleteErr, repository.ErrAttackGroupReferenced)
+	require.ErrorIs(t, deleteErr, cpsecurity.ErrAttackGroupReferenced)
 
 	// Ensure handler error mapper classifies ErrAttackGroupReferenced as 409 Conflict.
 	conflictRouter := gin.New()
@@ -217,7 +218,7 @@ func TestIPGroupErrorBoundariesConflictAndDBSanitization(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, delConflict.Code, delConflict.Body.String())
 
 	// Corrupt ExtIPs must surface an explicit error instead of silently returning empty synced IPs.
-	require.NoError(t, db.DB(ctx).Model(&model.OpenFlareWAFIPGroup{}).
+	require.NoError(t, db.DB(ctx).Model(&fixtures.OpenFlareWAFIPGroup{}).
 		Where("id = ?", group.ID).
 		Update("ext_ips", "{corrupt-json").Error)
 	_, err = GetIPGroup(ctx, group.ID)
@@ -255,22 +256,25 @@ func TestSyncDueWAFIPGroupsContinuesPastFailureAndReportsError(t *testing.T) {
 		_, _ = fmt.Fprintln(w, "198.51.100.7")
 	}))
 	defer healthySrv.Close()
+	priorClient := ipGroupSubscriptionClient
+	ipGroupSubscriptionClient = healthySrv.Client()
+	t.Cleanup(func() { ipGroupSubscriptionClient = priorClient })
 
 	past := time.Now().UTC().Add(-time.Minute)
-	failGroup := &model.OpenFlareWAFIPGroup{
+	failGroup := &cpsecurity.WAFIPGroup{
 		Name: "failing-due-sub", Type: wafIPGroupTypeSubscription, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]",
 		SubscriptionURL: failingSrv.URL, SubscriptionFormat: wafIPGroupSubscriptionFormatText,
 		SyncIntervalMinutes: 60, NextSyncAt: &past,
 	}
-	okGroup := &model.OpenFlareWAFIPGroup{
+	okGroup := &cpsecurity.WAFIPGroup{
 		Name: "healthy-due-sub", Type: wafIPGroupTypeSubscription, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]",
 		SubscriptionURL: healthySrv.URL, SubscriptionFormat: wafIPGroupSubscriptionFormatText,
 		SyncIntervalMinutes: 60, NextSyncAt: &past,
 	}
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, failGroup))
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, okGroup))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, failGroup))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, okGroup))
 
 	err := SyncDueWAFIPGroups(ctx)
 	require.Error(t, err)

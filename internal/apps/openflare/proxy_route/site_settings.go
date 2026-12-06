@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"gorm.io/gorm"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 )
 
 // SettingsPatch changes only fields explicitly supplied by the caller.
@@ -64,23 +64,23 @@ func invalidSiteSettings(err error) error { return fmt.Errorf("%w: %s", ErrInval
 
 // PatchSettings validates a partial settings update against the locked site.
 func PatchSettings(ctx context.Context, id uint, patch SettingsPatch) error {
-	return repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		route, err := repository.LockProxyRouteTx(tx, id)
+	return db.WithinTx(ctx, func(txCtx context.Context) error {
+		route, err := cpsite.LockRoute(txCtx, id)
 		if err != nil {
 			return err
 		}
-		fields, err := applySettingsPatch(tx, route, patch)
+		fields, err := applySettingsPatch(txCtx, route, patch)
 		if err != nil {
 			return err
 		}
 		if len(fields) == 0 {
 			return invalidSiteSettings(errors.New("supply at least one setting to update"))
 		}
-		return repository.UpdateProxyRouteFieldsTx(tx, route, fields)
+		return cpsite.UpdateProxyRouteFields(txCtx, route, fields)
 	})
 }
 
-func applySettingsPatch(tx *gorm.DB, route *model.ProxyRoute, patch SettingsPatch) ([]string, error) {
+func applySettingsPatch(ctx context.Context, route *cpsite.ProxyRoute, patch SettingsPatch) ([]string, error) {
 	var fields []string
 	setBool := func(name string, dst *bool, input *bool) {
 		if input != nil {
@@ -92,7 +92,7 @@ func applySettingsPatch(tx *gorm.DB, route *model.ProxyRoute, patch SettingsPatc
 	setBool("EnableHTTPS", &route.EnableHTTPS, patch.EnableHTTPS)
 	setBool("EnableHTTP2", &route.EnableHTTP2, patch.EnableHTTP2)
 	setBool("RedirectHTTP", &route.RedirectHTTP, patch.RedirectHTTP)
-	if err := validateSettingsTLS(tx, route, patch.EnableHTTPS); err != nil {
+	if err := validateSettingsTLS(ctx, route, patch.EnableHTTPS); err != nil {
 		return nil, err
 	}
 	if patch.CacheEnabled != nil || patch.CachePolicy != nil || patch.CacheRules != nil {
@@ -123,7 +123,7 @@ func applySettingsPatch(tx *gorm.DB, route *model.ProxyRoute, patch SettingsPatc
 	return fields, nil
 }
 
-func validateSettingsTLS(tx *gorm.DB, route *model.ProxyRoute, https *bool) error {
+func validateSettingsTLS(ctx context.Context, route *cpsite.ProxyRoute, https *bool) error {
 	if !route.EnableHTTPS && route.SiteAuthTTLHours > 0 {
 		return invalidSiteSettings(errors.New(errProxyRouteSiteAuthHTTPS))
 	}
@@ -133,15 +133,15 @@ func validateSettingsTLS(tx *gorm.DB, route *model.ProxyRoute, https *bool) erro
 	if https == nil || !*https {
 		return nil
 	}
-	domains, err := repository.ListZoneDomainsByRouteIDTx(tx, route.ID)
+	domains, err := cpsite.ListZoneDomainsByRouteID(ctx, route.ID)
 	if err != nil {
 		return err
 	}
 	if len(domains) == 0 {
 		return invalidSiteSettings(errors.New(errProxyRouteZoneDomainsRequired))
 	}
-	if err := validateBoundCertificates(domains, func(id uint) (*model.TLSCertificate, error) {
-		return repository.GetTLSCertificateByIDTx(tx, id)
+	if err := validateBoundCertificates(domains, func(id uint) (*cpcert.TLSCertificate, error) {
+		return cpcert.GetCertificateByID(ctx, id)
 	}); err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) {
@@ -152,7 +152,7 @@ func validateSettingsTLS(tx *gorm.DB, route *model.ProxyRoute, https *bool) erro
 	return nil
 }
 
-func applyCachePatch(route *model.ProxyRoute, patch SettingsPatch) error {
+func applyCachePatch(route *cpsite.ProxyRoute, patch SettingsPatch) error {
 	if patch.CacheEnabled != nil {
 		route.CacheEnabled = *patch.CacheEnabled
 	}
@@ -179,7 +179,7 @@ func applyCachePatch(route *model.ProxyRoute, patch SettingsPatch) error {
 	return nil
 }
 
-func applySiteLimits(route *model.ProxyRoute, limits SiteLimitsPatch) ([]string, error) {
+func applySiteLimits(route *cpsite.ProxyRoute, limits SiteLimitsPatch) ([]string, error) {
 	var fields []string
 	for _, limit := range []struct {
 		field, label string
@@ -221,8 +221,8 @@ func applySiteLimits(route *model.ProxyRoute, limits SiteLimitsPatch) ([]string,
 
 // SetSiteAuth updates only the authentication fields of an existing site.
 func SetSiteAuth(ctx context.Context, id uint, auth SiteAuthInput) error {
-	return repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		route, err := repository.LockProxyRouteTx(tx, id)
+	return db.WithinTx(ctx, func(txCtx context.Context) error {
+		route, err := cpsite.LockRoute(txCtx, id)
 		if err != nil {
 			return err
 		}
@@ -230,11 +230,11 @@ func SetSiteAuth(ctx context.Context, id uint, auth SiteAuthInput) error {
 			return invalidSiteSettings(err)
 		}
 		fields := []string{"BasicAuthEnabled", "BasicAuthUsername", "BasicAuthPassword", "SiteAuthTTLHours", "SiteAuthKey"}
-		return repository.UpdateProxyRouteFieldsTx(tx, route, fields)
+		return cpsite.UpdateProxyRouteFields(txCtx, route, fields)
 	})
 }
 
-func applySiteAuth(route *model.ProxyRoute, auth SiteAuthInput) error {
+func applySiteAuth(route *cpsite.ProxyRoute, auth SiteAuthInput) error {
 	ttl := 0
 	input := Input{EnableHTTPS: route.EnableHTTPS, SiteAuthTTLHours: &ttl}
 	switch auth.Mode {
@@ -271,7 +271,7 @@ func applySiteAuth(route *model.ProxyRoute, auth SiteAuthInput) error {
 	return nil
 }
 
-func setSiteAuthCredentials(route *model.ProxyRoute, auth SiteAuthInput, input *Input) error {
+func setSiteAuthCredentials(route *cpsite.ProxyRoute, auth SiteAuthInput, input *Input) error {
 	if route.BasicAuthEnabled || route.SiteAuthTTLHours > 0 {
 		input.BasicAuthUsername, input.BasicAuthPassword = route.BasicAuthUsername, route.BasicAuthPassword
 	}

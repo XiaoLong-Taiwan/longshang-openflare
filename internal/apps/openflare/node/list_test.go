@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -10,14 +10,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/glebarez/sqlite"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -25,9 +28,76 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+var (
+	nodePageTemplateOnce  sync.Once
+	nodePageTemplateBytes []byte
+	nodePageTemplateErr   error
+)
+
+func getNodePageTemplateDB() ([]byte, error) {
+	nodePageTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "node-page-template-*")
+		if err != nil {
+			nodePageTemplateErr = err
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+
+		tplPath := filepath.Join(dir, "template.sqlite")
+		conn, err := gorm.Open(sqlite.Open(tplPath), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			nodePageTemplateErr = err
+			return
+		}
+		sqlDB, err := conn.DB()
+		if err != nil {
+			nodePageTemplateErr = err
+			return
+		}
+		sqlDB.SetMaxOpenConns(1)
+		if err := conn.Exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;").Error; err != nil {
+			_ = sqlDB.Close()
+			nodePageTemplateErr = err
+			return
+		}
+		_, filename, _, ok := runtime.Caller(0)
+		if !ok {
+			_ = sqlDB.Close()
+			nodePageTemplateErr = fmt.Errorf("locate node migration directory")
+			return
+		}
+		directory := filepath.Join(filepath.Dir(filename), "..", "..", "..", "infra", "persistence", "migrator", "goose", "sqlite")
+		provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, os.DirFS(directory))
+		if err != nil {
+			_ = sqlDB.Close()
+			nodePageTemplateErr = err
+			return
+		}
+		if _, err := provider.Up(context.Background()); err != nil {
+			_ = sqlDB.Close()
+			nodePageTemplateErr = err
+			return
+		}
+		if err := sqlDB.Close(); err != nil {
+			nodePageTemplateErr = err
+			return
+		}
+		nodePageTemplateBytes, nodePageTemplateErr = os.ReadFile(tplPath)
+	})
+	return nodePageTemplateBytes, nodePageTemplateErr
+}
+
 func setupNodePageDB(t testing.TB, count int) *gorm.DB {
 	t.Helper()
-	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "nodes.sqlite")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	tpl, err := getNodePageTemplateDB()
+	if err != nil {
+		t.Fatalf("prepare node template DB: %v", err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "nodes.sqlite")
+	if err := os.WriteFile(dbPath, tpl, 0o600); err != nil {
+		t.Fatalf("write node test DB: %v", err)
+	}
+	conn, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatalf("open node test DB: %v", err)
 	}
@@ -36,32 +106,40 @@ func setupNodePageDB(t testing.TB, count int) *gorm.DB {
 		t.Fatalf("get node SQL DB: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
+	if err := conn.Exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;").Error; err != nil {
+		t.Fatalf("configure node test DB pragmas: %v", err)
+	}
 	t.Cleanup(func() {
 		db.SetDB(nil)
 		if err := sqlDB.Close(); err != nil {
 			t.Errorf("close node DB: %v", err)
 		}
 	})
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate node migration directory")
-	}
-	directory := filepath.Join(filepath.Dir(filename), "..", "..", "..", "infra", "persistence", "migrator", "goose", "sqlite")
-	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, os.DirFS(directory))
-	if err != nil {
-		t.Fatalf("create node migration provider: %v", err)
-	}
-	if _, err := provider.Up(context.Background()); err != nil {
-		t.Fatalf("migrate node test DB: %v", err)
-	}
 	db.SetDB(conn)
-	nodes := make([]model.OpenFlareNode, count)
-	for i := range nodes {
-		nodes[i] = model.OpenFlareNode{NodeID: fmt.Sprintf("node-%05d", i+1), Name: fmt.Sprintf("Edge %05d", i+1), NodeType: "edge_node"}
-	}
-	if len(nodes) > 0 {
-		if err := conn.CreateInBatches(nodes, 100).Error; err != nil {
-			t.Fatalf("seed %d nodes: %v", count, err)
+	if count > 0 {
+		tx, err := sqlDB.Begin()
+		if err != nil {
+			t.Fatalf("begin node seed tx: %v", err)
+		}
+		stmt, err := tx.Prepare("INSERT INTO of_nodes (node_id, name, node_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("prepare node seed stmt: %v", err)
+		}
+		now := time.Now().UTC()
+		for i := range count {
+			if _, err := stmt.Exec(fmt.Sprintf("node-%05d", i+1), fmt.Sprintf("Edge %05d", i+1), "edge_node", now, now); err != nil {
+				_ = stmt.Close()
+				_ = tx.Rollback()
+				t.Fatalf("seed node %d: %v", i+1, err)
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("close node seed stmt: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit %d nodes: %v", count, err)
 		}
 	}
 	return conn
@@ -103,20 +181,20 @@ func TestNodePageMonitoringUsesLatestScopedSamples(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	nodeID := "node-00003"
-	require.NoError(t, conn.Model(&model.OpenFlareNode{}).Where("node_id IN ?", []string{nodeID, "node-00002"}).
+	require.NoError(t, conn.Model(&fixtures.OpenFlareNode{}).Where("node_id IN ?", []string{nodeID, "node-00002"}).
 		Updates(map[string]any{"last_seen_at": now, "geo_name": "East Asia"}).Error)
-	require.NoError(t, conn.Create(&model.OpenFlareNodeSystemProfile{NodeID: nodeID, OSName: "Debian 12"}).Error)
+	require.NoError(t, conn.Create(&fixtures.SystemProfile{NodeID: nodeID, OSName: "Debian 12"}).Error)
 	require.NoError(t, conn.Create(&[]analyticsmodel.NodeMetricSnapshot{
 		{ID: 1, NodeID: nodeID, CapturedAt: now.Add(-time.Minute), CPUUsagePercent: 9},
 		{ID: 2, NodeID: nodeID, CapturedAt: now, CPUUsagePercent: 23, NetOut: 128},
 		{ID: 3, NodeID: "node-00002", CapturedAt: now.Add(-10 * time.Minute), CPUUsagePercent: 99},
 		{ID: 4, NodeID: "node-00001", CapturedAt: now, CPUUsagePercent: 99},
 	}).Error)
-	tasks := []model.OpenFlarePingTask{
-		{Name: "Fourth", Weight: 4, Clients: model.StringSliceJSON{nodeID}},
-		{Name: "Second", Weight: 2, Clients: model.StringSliceJSON{nodeID, "node-00002"}},
-		{Name: "First", Weight: 1, Clients: model.StringSliceJSON{nodeID}},
-		{Name: "Third", Weight: 3, Clients: model.StringSliceJSON{nodeID}},
+	tasks := []fixtures.OpenFlarePingTask{
+		{Name: "Fourth", Weight: 4, Clients: nodeops.StringSliceJSON{nodeID}},
+		{Name: "Second", Weight: 2, Clients: nodeops.StringSliceJSON{nodeID, "node-00002"}},
+		{Name: "First", Weight: 1, Clients: nodeops.StringSliceJSON{nodeID}},
+		{Name: "Third", Weight: 3, Clients: nodeops.StringSliceJSON{nodeID}},
 	}
 	require.NoError(t, conn.Create(&tasks).Error)
 	for i := range nodePagePingSamples + 1 {
@@ -161,7 +239,7 @@ func TestNodePageMonitoringUsesLatestScopedSamples(t *testing.T) {
 func TestNodePageTwentyThousandNodes(t *testing.T) {
 	conn := setupNodePageDB(t, 20000)
 	ctx := context.Background()
-	if err := conn.Create(&model.OpenFlareApplyLog{NodeID: "node-20000", Result: "success", Message: "latest", Checksum: "new"}).Error; err != nil {
+	if err := conn.Create(&fixtures.OpenFlareApplyLog{NodeID: "node-20000", Result: "success", Message: "latest", Checksum: "new"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	recorder := &nodePageSQLRecorder{Interface: conn.Logger}
@@ -210,7 +288,7 @@ func TestNodePageFiltersUseComputedStatus(t *testing.T) {
 	old := cutoff.Add(-time.Second)
 	zero := time.Time{}
 	quarantinedAt := now.Add(-time.Minute)
-	nodes := []model.OpenFlareNode{
+	nodes := []fixtures.OpenFlareNode{
 		{NodeID: "literal", Name: "EDGE 100%_!", NodeType: "edge_node", Status: "offline", LastSeenAt: &cutoff},
 		{NodeID: "old", Name: "old", NodeType: "edge_node", Status: "online", LastSeenAt: &old},
 		{NodeID: "pending", Name: "pending", NodeType: "edge_node"},
@@ -224,23 +302,23 @@ func TestNodePageFiltersUseComputedStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct {
-		query model.OpenFlareNodeListQuery
+		query cpnode.OpenFlareNodeListQuery
 		want  int64
 	}{
-		{query: model.OpenFlareNodeListQuery{Status: "online"}, want: 1},
-		{query: model.OpenFlareNodeListQuery{Status: "offline"}, want: 1},
-		{query: model.OpenFlareNodeListQuery{Status: "pending"}, want: 2},
-		{query: model.OpenFlareNodeListQuery{Status: "quarantined"}, want: 1},
-		{query: model.OpenFlareNodeListQuery{NodeType: "edge_node"}, want: 5},
-		{query: model.OpenFlareNodeListQuery{Search: "100%_!"}, want: 1},
-		{query: model.OpenFlareNodeListQuery{Search: "edge"}, want: 1},
-		{query: model.OpenFlareNodeListQuery{Status: "pending", NodeType: "edge_node"}, want: 2},
+		{query: cpnode.OpenFlareNodeListQuery{Status: "online"}, want: 1},
+		{query: cpnode.OpenFlareNodeListQuery{Status: "offline"}, want: 1},
+		{query: cpnode.OpenFlareNodeListQuery{Status: "pending"}, want: 2},
+		{query: cpnode.OpenFlareNodeListQuery{Status: "quarantined"}, want: 1},
+		{query: cpnode.OpenFlareNodeListQuery{NodeType: "edge_node"}, want: 5},
+		{query: cpnode.OpenFlareNodeListQuery{Search: "100%_!"}, want: 1},
+		{query: cpnode.OpenFlareNodeListQuery{Search: "edge"}, want: 1},
+		{query: cpnode.OpenFlareNodeListQuery{Status: "pending", NodeType: "edge_node"}, want: 2},
 	}
 	for _, test := range cases {
 		test.query.Page = 1
 		test.query.PageSize = 20
 		test.query.Now = now
-		rows, total, err := repository.ListOpenFlareNodePage(context.Background(), test.query)
+		rows, total, err := cpnode.ListNodePage(context.Background(), test.query)
 		if err != nil || total != test.want || int64(len(rows)) != test.want {
 			t.Errorf("ListOpenFlareNodePage(%+v) len=%d,total=%d,error=%v,want%d", test.query, len(rows), total, err, test.want)
 		}
@@ -254,7 +332,7 @@ func TestNodePageFiltersUseComputedStatus(t *testing.T) {
 
 func TestNodePageUnicodeLiteralSearch(t *testing.T) {
 	conn := setupNodePageDB(t, 0)
-	nodes := []model.OpenFlareNode{
+	nodes := []fixtures.OpenFlareNode{
 		{NodeID: "unicode-latin", Name: "Étage 100%_!", NodeType: "edge_node"},
 		{NodeID: "unicode-cyrillic", Name: "Москва 100%_!", NodeType: "edge_node"},
 		{NodeID: "unicode-decoy", Name: "Étage 100xx!", NodeType: "edge_node"},

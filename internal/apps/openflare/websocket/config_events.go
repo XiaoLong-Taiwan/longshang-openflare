@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package websocket
 
@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"sync"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/platform/lifecycle"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/google/uuid"
 )
 
@@ -24,7 +24,6 @@ const (
 	netProbeTaskDispatchChan   = "edge:net_probe_task"
 	remoteExecDispatchChannel  = "edge:remote_exec"
 	pingScheduleReloadChannel  = "edge:ping_schedule_reload"
-	tunnelRelayWakeChannel     = "tunnel:relay_wake"
 	tunnelConnectorWakeChannel = "tunnel:connector_wake"
 	tunnelDisconnectChannel    = "tunnel:disconnect"
 	dnsSnapshotChangedChannel  = "dns:snapshot_changed"
@@ -57,7 +56,6 @@ type nodeQuarantinedEvent struct {
 
 type tunnelWakeEvent struct {
 	PublisherID string `json:"publisher_id"`
-	RelayID     string `json:"relay_id,omitempty"`
 	TunnelID    uint   `json:"tunnel_id,omitempty"`
 	All         bool   `json:"all,omitempty"`
 }
@@ -88,20 +86,6 @@ func NotifyAgentConfigChanged(ctx context.Context) {
 	}
 }
 
-// NotifyTunnelRelayChanged wakes one relay (or all relays when relayID is empty) to refresh runtime config.
-func NotifyTunnelRelayChanged(ctx context.Context, relayID string) {
-	if relayID == "" {
-		wakeAllRelays()
-	} else {
-		wakeRelay(relayID)
-	}
-	publishTunnelEvent(ctx, tunnelRelayWakeChannel, tunnelWakeEvent{
-		PublisherID: configPublisherID,
-		RelayID:     relayID,
-		All:         relayID == "",
-	}, "relay wake")
-}
-
 // NotifyTunnelChanged wakes connectors for a specific logical tunnel (or all connectors when tunnelID == 0).
 func NotifyTunnelChanged(ctx context.Context, tunnelID uint) {
 	if tunnelID == 0 {
@@ -114,23 +98,6 @@ func NotifyTunnelChanged(ctx context.Context, tunnelID uint) {
 		TunnelID:    tunnelID,
 		All:         tunnelID == 0,
 	}, "connector wake")
-}
-
-// NotifyTunnelPoolsChanged wakes all relays and connectors after relay pool or candidate availability changes.
-func NotifyTunnelPoolsChanged(ctx context.Context) {
-	NotifyTunnelRelayChanged(ctx, "")
-	NotifyTunnelChanged(ctx, 0)
-}
-
-// DisconnectTunnelRelay notifies and drops an isolated relay WebSocket across controller replicas.
-func DisconnectTunnelRelay(ctx context.Context, relayID, reason string) {
-	disconnectLocalRelay(relayID, reason)
-	publishTunnelEvent(ctx, tunnelDisconnectChannel, tunnelDisconnectEvent{
-		PublisherID: configPublisherID,
-		Kind:        "relay",
-		TargetID:    relayID,
-		Reason:      reason,
-	}, "relay disconnect")
 }
 
 // DisconnectTunnelConnector notifies and drops a quarantined or revoked connector WebSocket across replicas.
@@ -313,12 +280,11 @@ func StartConfigChangeListener(ctx context.Context) {
 		netProbeTaskKey := db.PrefixedKey(netProbeTaskDispatchChan)
 		remoteExecKey := db.PrefixedKey(remoteExecDispatchChannel)
 		pingReloadKey := db.PrefixedKey(pingScheduleReloadChannel)
-		relayWakeKey := db.PrefixedKey(tunnelRelayWakeChannel)
 		connectorWakeKey := db.PrefixedKey(tunnelConnectorWakeChannel)
 		tunnelDisconnectKey := db.PrefixedKey(tunnelDisconnectChannel)
 		dnsSnapshotKey := db.PrefixedKey(dnsSnapshotChangedChannel)
 		dnsDisconnectKey := db.PrefixedKey(dnsDisconnectChannel)
-		subscription := client.Subscribe(subscriberCtx, configKey, quarantineKey, pingTaskKey, netProbeTaskKey, remoteExecKey, pingReloadKey, relayWakeKey, connectorWakeKey, tunnelDisconnectKey, dnsSnapshotKey, dnsDisconnectKey)
+		subscription := client.Subscribe(subscriberCtx, configKey, quarantineKey, pingTaskKey, netProbeTaskKey, remoteExecKey, pingReloadKey, connectorWakeKey, tunnelDisconnectKey, dnsSnapshotKey, dnsDisconnectKey)
 		lifecycle.OnShutdown("edge configuration notifications", func(context.Context) error {
 			cancel()
 			return subscription.Close()
@@ -327,7 +293,7 @@ func StartConfigChangeListener(ctx context.Context) {
 			handlers := buildConfigChangeHandlers(
 				subscriberCtx,
 				configKey, quarantineKey, pingTaskKey, netProbeTaskKey, remoteExecKey,
-				pingReloadKey, relayWakeKey, connectorWakeKey, tunnelDisconnectKey,
+				pingReloadKey, connectorWakeKey, tunnelDisconnectKey,
 				dnsSnapshotKey, dnsDisconnectKey,
 			)
 			for message := range subscription.Channel() {
@@ -342,7 +308,7 @@ func StartConfigChangeListener(ctx context.Context) {
 func buildConfigChangeHandlers(
 	subscriberCtx context.Context,
 	configKey, quarantineKey, pingTaskKey, netProbeTaskKey, remoteExecKey string,
-	pingReloadKey, relayWakeKey, connectorWakeKey, tunnelDisconnectKey string,
+	pingReloadKey, connectorWakeKey, tunnelDisconnectKey string,
 	dnsSnapshotKey, dnsDisconnectKey string,
 ) map[string]func(string) {
 	return map[string]func(string){
@@ -356,7 +322,6 @@ func buildConfigChangeHandlers(
 		remoteExecKey:    handleRemoteExecPayload,
 		pingReloadKey:    func(payload string) { handlePingReloadPayload(subscriberCtx, payload) },
 		quarantineKey:    func(payload string) { handleQuarantinePayload(subscriberCtx, payload) },
-		relayWakeKey:     handleRelayWakePayload,
 		connectorWakeKey: handleConnectorWakePayload,
 		tunnelDisconnectKey: func(payload string) {
 			handleTunnelDisconnectPayload(payload)
@@ -411,18 +376,6 @@ func handleQuarantinePayload(subscriberCtx context.Context, payload string) {
 	}
 }
 
-func handleRelayWakePayload(payload string) {
-	var event tunnelWakeEvent
-	if err := json.Unmarshal([]byte(payload), &event); err != nil || event.PublisherID == configPublisherID {
-		return
-	}
-	if event.All || event.RelayID == "" {
-		wakeAllRelays()
-		return
-	}
-	wakeRelay(event.RelayID)
-}
-
 func handleConnectorWakePayload(payload string) {
 	var event tunnelWakeEvent
 	if err := json.Unmarshal([]byte(payload), &event); err != nil || event.PublisherID == configPublisherID {
@@ -448,10 +401,6 @@ func handleTunnelDisconnectPayload(payload string) {
 		return
 	}
 	switch event.Kind {
-	case "relay":
-		if event.TargetID != "" {
-			disconnectLocalRelay(event.TargetID, event.Reason)
-		}
 	case "connector":
 		if event.TargetID != "" {
 			disconnectLocalConnector(event.TargetID, event.Reason, event.Revoked)

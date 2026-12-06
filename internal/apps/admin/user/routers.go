@@ -1,16 +1,16 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package user
 
 import (
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -129,7 +129,7 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 
-	currUser, _ := oauth.GetFromContext[*model.User](c, oauth.UserObjKey)
+	currUser, _ := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey)
 	if err := deleteUser(c.Request.Context(), currUser.ID, id); err != nil {
 		abortAdminUserError(c, err)
 		return
@@ -194,7 +194,7 @@ func UpdateUser(c *gin.Context) {
 		return
 	}
 
-	currUser, _ := oauth.GetFromContext[*model.User](c, oauth.UserObjKey)
+	currUser, _ := oauth.GetFromContext[*identity.User](c, oauth.UserObjKey)
 	if err := updateUser(c.Request.Context(), currUser.ID, updateUserParam{
 		ID:       id,
 		Nickname: req.Nickname,

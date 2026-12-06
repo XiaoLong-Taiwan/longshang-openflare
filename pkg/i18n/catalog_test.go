@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package i18n
 
@@ -40,6 +40,8 @@ func TestTranslatePreservesArgumentsAndUnknownText(t *testing.T) {
 	for _, tc := range []struct{ locale, source, want string }{
 		{"zh-CN", "Scanning certificates due for renewal", "开始扫描待续期证书"},
 		{"ru", "Administrator login", "Вход администратора"},
+		{"zh-CN", "Node connection status changed", "节点连接状态变化"},
+		{"ru", "Node health status changed", "Изменение состояния среды выполнения узла"},
 		{"ru", "invalid target log database: custom-value", "Недопустимая целевая база журналов: custom-value"},
 		{"en", "Вход администратора", "Administrator login"},
 		{"ru", "Unknown custom message", "Unknown custom message"},
@@ -49,8 +51,6 @@ func TestTranslatePreservesArgumentsAndUnknownText(t *testing.T) {
 		{"en", "自定义名称，不是系统消息", "自定义名称，不是系统消息"},
 		{"zh-CN", "An unknown third-party error", "An unknown third-party error"},
 		{"unknown", "开始扫描待续期证书", "Scanning certificates due for renewal"},
-		{"en", "smtp_invalid:该账号未绑定邮箱，使用临时码登录", "smtp_invalid:This account has no email address; use a temporary code to sign in"},
-		{"zh-CN", "smtp_invalid:This account has no email address; use a temporary code to sign in", "smtp_invalid:该账号未绑定邮箱，使用临时码登录"},
 		{"zh-CN", "need_email_code:60", "need_email_code:60"},
 	} {
 		t.Run(tc.locale+"/"+tc.source, func(t *testing.T) {

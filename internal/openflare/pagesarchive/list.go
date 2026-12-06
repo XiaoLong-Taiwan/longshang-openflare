@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package pagesarchive
 
@@ -111,29 +111,52 @@ func listSevenZipEntriesAt(ra io.ReaderAt, size int64) ([]Entry, error) {
 	return entriesFromArchiveFiles(files), nil
 }
 
-func openTarFamilyReader(r io.Reader, format Format) (*tar.Reader, func() error, error) {
+var errDecodedTarBudget = errors.New("pages decoded TAR size exceeds limit")
+
+// decodedTarReader keeps budget exhaustion distinct from a valid TAR EOF.
+// Exposing only Read also prevents TAR from seeking past uncounted bytes.
+type decodedTarReader struct {
+	io.LimitedReader
+}
+
+func (r *decodedTarReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.N == 0 {
+		return 0, errDecodedTarBudget
+	}
+	return r.LimitedReader.Read(p)
+}
+
+func openTarFamilyReader(r io.Reader, format Format, maxDecodedBytes int64) (*tar.Reader, func() error, error) {
+	decoded := r
+	closeReader := func() error { return nil }
 	switch format {
 	case FormatTar:
-		return tar.NewReader(r), func() error { return nil }, nil
 	case FormatTarGz:
 		gzReader, err := gzip.NewReader(r)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open gzip pages package: %w", err)
 		}
-		return tar.NewReader(gzReader), gzReader.Close, nil
+		decoded, closeReader = gzReader, gzReader.Close
 	case FormatTarXz:
 		xzReader, err := xz.NewReader(r)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open xz pages package: %w", err)
 		}
-		return tar.NewReader(xzReader), func() error { return nil }, nil
+		decoded = xzReader
 	case FormatTarBz2:
-		return tar.NewReader(bzip2.NewReader(r)), func() error { return nil }, nil
+		decoded = bzip2.NewReader(r)
 	case FormatZip, FormatSevenZip:
 		return nil, nil, fmt.Errorf("unsupported tar family format: %s", format)
 	default:
 		return nil, nil, fmt.Errorf("unsupported tar family format: %s", format)
 	}
+	if maxDecodedBytes > 0 {
+		decoded = &decodedTarReader{io.LimitedReader{R: decoded, N: maxDecodedBytes}}
+	}
+	return tar.NewReader(decoded), closeReader, nil
 }
 
 func entryFromTarHeader(header *tar.Header) Entry {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
@@ -9,10 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -72,8 +73,17 @@ func rotateSessionID(s sessions.Session) {
 	}
 }
 
+// CurrentUserID returns the authenticated request user ID stored by auth middleware.
+func CurrentUserID(c *gin.Context) (uint64, bool) {
+	user, ok := GetFromContext[*identity.User](c, UserObjKey)
+	if !ok || user == nil || user.ID == 0 {
+		return 0, false
+	}
+	return user.ID, true
+}
+
 // SetLoginSession writes the authenticated user into a freshly rotated session.
-func SetLoginSession(ctx context.Context, c *gin.Context, user *model.User, extras ...map[string]any) error {
+func SetLoginSession(ctx context.Context, c *gin.Context, user *identity.User, extras ...map[string]any) error {
 	session := sessions.Default(c)
 	session.Clear()
 	rotateSessionID(session)
@@ -90,7 +100,7 @@ func SetLoginSession(ctx context.Context, c *gin.Context, user *model.User, extr
 	maxAge := config.Config.App.SessionAge
 	isSessionCookie := false
 
-	ttlHours, err := repository.GetIntByKey(ctx, model.ConfigKeyLoginSessionTTLHours)
+	ttlHours, err := settings.GetIntByKey(ctx, model.ConfigKeyLoginSessionTTLHours)
 	if err == nil {
 		switch {
 		case ttlHours == -1:

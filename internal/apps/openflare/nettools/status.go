@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
@@ -9,12 +9,12 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 	"gorm.io/gorm"
 )
 
@@ -22,13 +22,13 @@ import (
 func GetNetIntelStatus(ctx context.Context) (*NetIntelStatusResponse, error) {
 	caidaEnabled := false
 	autoProbe := true
-	caidaCfg, caidaErr := repository.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelCAIDAEnabled)
+	caidaCfg, caidaErr := settings.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelCAIDAEnabled)
 	if caidaErr == nil {
 		caidaEnabled = strings.EqualFold(strings.TrimSpace(caidaCfg.Value), "true")
 	} else if !errors.Is(caidaErr, gorm.ErrRecordNotFound) {
 		logger.WarnF(ctx, "[NetTools] read CAIDA switch failed: %v", caidaErr)
 	}
-	autoProbeCfg, autoProbeErr := repository.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelAutoProbeEnabled)
+	autoProbeCfg, autoProbeErr := settings.GetSystemConfigByKey(ctx, model.ConfigKeyNetIntelAutoProbeEnabled)
 	if autoProbeErr == nil && strings.TrimSpace(autoProbeCfg.Value) != "" {
 		autoProbe = !strings.EqualFold(strings.TrimSpace(autoProbeCfg.Value), "false")
 	} else if autoProbeErr != nil && !errors.Is(autoProbeErr, gorm.ErrRecordNotFound) {

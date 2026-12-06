@@ -1,63 +1,15 @@
-# 部署 OpenFlare Relay
+# 迁移独立内网穿透中继
 
-`openflare-relay` 是基于 Rust 与内嵌 `rathole` 引擎构建的公网隧道中继节点，负责终结 `openflared` 加密隧道、提供 L7 Relay Gateway 与转发 L4 TCP/UDP 端口。架构与调度模型见 [内网穿透隧道设计](../design/tunnel-design.md)。
+升级后的主控直接退役独立 Relay、中继池和公网网关。已有逻辑隧道、令牌、连接器 ID、站点绑定和已配置到 Edge 的 TCP/UDP 服务会保留。仅使用旧 Relay 的 TCP/UDP 服务记录会删除。
 
-## 接入条件
+## 升级
 
-- **引导令牌**：在控制台 **内网穿透** > **中继节点** 复制自动发现命令或创建中继后复制专属 `oftok1_` 引导令牌。
-- **开放端口**：
-  - `7443/tcp`：`rathole` Noise / TCP 隧道入口（供 `openflared` 连接）。
-  - `7444/tcp`：`rathole` WebSocket 隧道回退入口。
-  - `8443/tcp`：Relay Gateway 与 `/_openflare/health` 探测端口（供 Edge 节点与 `openflared` 连接）。
-  - **L4 服务端口**：若启用 L4 转发，放行对应公开 TCP/UDP 端口。
-- **可用区与共置（推荐）**：设置 `zone_tag` 便于跨故障域分布；与 Edge 同机部署时填写 `colocated_edge_node_id`。
+1. 备份主数据库。需要保留旧 TCP/UDP 业务时，记下原公网地址、服务端口和内网目标，供切换后在 Edge 重建。
+2. 升级主控。在只有一位启用的非系统管理员时，存量无归属隧道会自动归给该管理员。已有区域保持原值。能确定归属且尚未选区的隧道进入所属用户的主区域。多管理员环境下，归属不明的隧道需要先补录所有者才能接入。
+3. 将接入节点升级到支持内网穿透的 `openflare-edge`。在「节点 → Edge 详情 → 内网穿透」确认接入状态。默认监听 `19944/TCP`。升级会保留已设置的端口，如果默认端口已被该节点的 TCP 隧道服务占用，可在此选择其他端口。确认连接器可以访问该端口。主区域中的连接器可从所属用户的在线 Edge 选择接入。
+4. 将连接器升级到支持 `tunnel-ingress-v1` 的 [openflared](./openflared.md)，沿用原令牌与状态目录。旧版连接器无法接入新 Edge，关联站点在新版连接器连上前会中断。
+5. 如需原 TCP/UDP 业务，在隧道详情选择接入 Edge 并重建服务。原公网地址需要由接入 Edge 持有或转发到 Edge。
 
-## Linux 主机部署
+验收时在隧道详情确认已有验证通过的 Edge 附着。用原域名测试 HTTP/WebSocket，并对每条 TCP/UDP 服务访问实际接入地址与端口。停用旧 `openflare-relay` 进程。旧 systemd 安装可用 `scripts/uninstall-openflare-relay.sh` 清理。
 
-`openflare-relay` 與 `openflared` 共用同一個 Tunnel 安裝包（Linux `amd64`／`arm64`）。先安裝 `jq`，再使用內含控制端網址的 `oftok1_` 權杖執行安裝腳本：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh | sudo bash -s -- \
-  --repo XiaoLong-Taiwan/longshang-openflare --token "<OFTOK1_BOOTSTRAP_TOKEN>"
-```
-
-常用安装参数（完整 CLI 参数与环境变量见 [配置项参考](../reference/configuration.md)）：
-
-- `--server-url URL`：使用原始令牌时指定控制端地址（`oftok1_` 令牌可省略）。
-- `--public-addr HOST_OR_IP` / `--gateway-addr HOST_OR_IP`：显式通告给连接器或 Edge 的地址。
-- `--zone-tag TAG` / `--colocated-edge-node-id ID`：故障域标签与同机 Edge 节点 ID。
-- `--transport-port` / `--ws-port` / `--gateway-port`：自定义监听端口（默认 `7443`、`7444`、`8443`）。
-- `--version v4.2.2.1`／`--install-dir`／`--state-dir`／`--no-service`：指定版本、目錄或略過 systemd 註冊。`--version` 仍支援舊 `tunnel-v*` 標籤。
-
-## Docker 容器部署
-
-所需标签已发布时，使用镜像 `ghcr.io/xiaolong-taiwan/longshang-openflare-relay`（以非 root 用户 `10001` 运行）。私有镜像的拉取条件见[部署概览](./index.md)。
-
-```bash
-docker run -d --name openflare-relay --restart unless-stopped \
-  -p 7443:7443 \
-  -p 7444:7444 \
-  -p 8443:8443 \
-  -e OPENFLARE_RELAY_TOKEN="<OFTOK1_BOOTSTRAP_TOKEN>" \
-  -v openflare-relay-data:/var/lib/openflare-relay \
-  ghcr.io/xiaolong-taiwan/longshang-openflare-relay:latest
-```
-
-承担 L4 TCP/UDP 转发时，补充对应 `-p` 端口映射或使用 `--network host`。
-
-## 验证与卸载
-
-查看服务日志并在控制台 **内网穿透** > **中继节点** 确认状态为 **在线**：
-
-```bash
-sudo systemctl status openflare-relay
-sudo journalctl -u openflare-relay -n 50 --no-pager
-```
-
-卸载 systemd 服务（追加 `--remove-state` 同时删除身份与状态目录）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/uninstall-openflare-relay.sh | sudo bash
-```
-
-升级与双槽位热更新见 [升级与维护](./upgrade.md)。
+如需恢复旧独立 Relay，须使用升级前的数据库备份及对应的旧服务配置。

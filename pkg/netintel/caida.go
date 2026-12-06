@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -109,7 +109,7 @@ func applyCAIDAManifest(status *DatasetFileStatus, manifest *Manifest) {
 		return
 	}
 	entry, ok := manifest.Datasets["caida_as_rel"]
-	if !ok || entry.Filename == "" {
+	if !ok || !isDatasetFilename(entry.Filename) {
 		return
 	}
 	status.Filename = entry.Filename

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	geodata "github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip/data"
+	geodata "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip/data"
 )
 
 func TestManagerLookupAndPrefixMatching(t *testing.T) {

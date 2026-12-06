@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package websocket
 
@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/platform/lifecycle"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -170,18 +170,12 @@ func relayRuntimeLogs(ctx context.Context, client redis.UniversalClient, agent *
 	}
 }
 
-// These bytes are encoded for Redis but redacted when Redis tracing formats command arguments.
-type runtimeLogPayload []byte
-
-func (p runtimeLogPayload) MarshalBinary() ([]byte, error) { return p, nil }
-func (runtimeLogPayload) String() string                   { return "<runtime log payload>" }
-
 func publishRuntimeLogs(ctx context.Context, client redis.UniversalClient, topic string, message runtimeLogPublication) bool {
 	data, err := json.Marshal(message)
 	if err != nil {
 		return false
 	}
-	count, err := client.Publish(ctx, topic, runtimeLogPayload(data)).Result()
+	count, err := client.Publish(ctx, topic, protocol.RuntimeLogPayload(data)).Result()
 	return err == nil && count > 0
 }
 

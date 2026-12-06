@@ -1,19 +1,23 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package smartdns
 
 import (
 	"context"
+	cpdns "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/smartdns"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/qualityapi"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	ofgeoip "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/qualityapi"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 const (
@@ -56,12 +60,12 @@ type SimulateResult struct {
 	Domain    string                 `json:"domain"`
 	QType     string                 `json:"qtype"`
 	Client    SimulatorClientContext `json:"client"`
-	Selection SelectionResult        `json:"selection"`
+	Selection cpdns.SelectionResult  `json:"selection"`
 }
 
 // SimulateResolution runs JDM evaluation, qualityapi lookup, and 4-stage scoring without sending UDP packets.
 func SimulateResolution(ctx context.Context, input SimulateInput) (*SimulateResult, error) {
-	domain := normalizeDomain(input.Domain)
+	domain := cpdns.NormalizeDomain(input.Domain)
 	if domain == "" {
 		return nil, newLogicError(http.StatusBadRequest, errSimulatorDomainInvalid)
 	}
@@ -77,7 +81,7 @@ func SimulateResolution(ctx context.Context, input SimulateInput) (*SimulateResu
 		return nil, newLogicError(http.StatusBadRequest, errSimulatorQTypeInvalid)
 	}
 
-	bundle, err := DefaultSnapshotManager().EnsureCurrent(ctx)
+	bundle, err := defaultSnapshotManager.EnsureCurrent(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +91,7 @@ func SimulateResolution(ctx context.Context, input SimulateInput) (*SimulateResu
 		return nil, err
 	}
 
-	clientProfile, clientCtx := buildClientProfileFromIP(parsedIP, familyForQType(qtype))
+	clientProfile, clientCtx := buildClientProfileFromIP(parsedIP, cpdns.FamilyForQType(qtype))
 	clientProfile.FromECS = input.HasECS != nil && *input.HasECS
 	nodeIDs := make([]string, 0, len(bundle.Envelope.Nodes))
 	for _, n := range bundle.Envelope.Nodes {
@@ -95,7 +99,7 @@ func SimulateResolution(ctx context.Context, input SimulateInput) (*SimulateResu
 	}
 	qualities := qualityapi.Default().EvaluateNodes(ctx, nodeIDs, clientProfile)
 
-	selection := SelectNodes(SelectInput{
+	selection := cpdns.SelectNodes(cpdns.SelectInput{
 		Domain:    domain,
 		QType:     qtype,
 		ClientKey: clientCtx.ClientPrefix,
@@ -105,6 +109,9 @@ func SimulateResolution(ctx context.Context, input SimulateInput) (*SimulateResu
 		Quality:   qualities,
 		Now:       time.Now().UTC(),
 	})
+	if selection.Err != nil {
+		return nil, selection.Err
+	}
 
 	return &SimulateResult{
 		Domain:    domain,
@@ -133,6 +140,7 @@ func buildClientProfileFromIP(ip net.IP, answerFamily string) (qualityapi.Client
 	}
 	if lookup != nil {
 		profile.ASN = lookup.ASN
+		profile.ASNName = lookup.ASNName
 		profile.CountryISO = lookup.CountryISO
 		profile.RegionCode = lookup.RegionCode
 		profile.ContinentCode = lookup.ContinentCode
@@ -153,12 +161,66 @@ func buildClientProfileFromIP(ip net.IP, answerFamily string) (qualityapi.Client
 		simClient.GeoSource = lookup.GeoSource
 		simClient.AnycastStatus = lookup.AnycastStatus
 	}
+	fillClientGeoFallback(ip, &profile, &simClient)
 	return profile, simClient
+}
+
+func fillClientGeoFallback(ip net.IP, profile *qualityapi.ClientProfile, simClient *SimulatorClientContext) {
+	if ip == nil || profile == nil {
+		return
+	}
+	if profile.CountryISO == "" || profile.Latitude == nil || profile.Longitude == nil {
+		applyGeoInfoFallback(ip, profile)
+	}
+	if (profile.Latitude == nil || profile.Longitude == nil) && profile.CountryISO != "" {
+		if lat, lon, ok := pkggeoip.CountryCentroidByISO(profile.CountryISO); ok {
+			profile.Latitude = &lat
+			profile.Longitude = &lon
+			profile.GeoSource = pkgnetintel.GeoSourceCountry
+		}
+	}
+	syncSimClientGeo(profile, simClient)
+}
+
+func applyGeoInfoFallback(ip net.IP, profile *qualityapi.ClientProfile) {
+	info, err := ofgeoip.GeoInfoFromIP(ip)
+	if err != nil || info == nil {
+		return
+	}
+	if profile.CountryISO == "" && strings.TrimSpace(info.ISOCode) != "" {
+		profile.CountryISO = strings.ToUpper(strings.TrimSpace(info.ISOCode))
+	}
+	if (profile.Latitude == nil || profile.Longitude == nil) && info.Latitude != nil && info.Longitude != nil {
+		lat, lon := *info.Latitude, *info.Longitude
+		profile.Latitude = &lat
+		profile.Longitude = &lon
+		profile.GeoSource = pkgnetintel.GeoSourceCity
+	}
+}
+
+func syncSimClientGeo(profile *qualityapi.ClientProfile, simClient *SimulatorClientContext) {
+	if simClient == nil {
+		return
+	}
+	if simClient.CountryISO == "" && profile.CountryISO != "" {
+		simClient.CountryISO = profile.CountryISO
+	}
+	if simClient.Latitude == nil && profile.Latitude != nil {
+		lat := *profile.Latitude
+		simClient.Latitude = &lat
+	}
+	if simClient.Longitude == nil && profile.Longitude != nil {
+		lon := *profile.Longitude
+		simClient.Longitude = &lon
+	}
+	if (simClient.GeoSource == "" || simClient.GeoSource == pkgnetintel.GeoSourceUnknown) && profile.GeoSource != "" {
+		simClient.GeoSource = profile.GeoSource
+	}
 }
 
 func resolveSimulatorPolicy(
 	ctx context.Context,
-	bundle *CompiledSnapshotBundle,
+	bundle *publication.CompiledDNSSnapshot,
 	policyID *uint,
 	domain string,
 ) (protocol.DNSSnapshotPolicy, error) {
@@ -168,16 +230,11 @@ func resolveSimulatorPolicy(
 				return p, nil
 			}
 		}
-		// Allow simulating disabled policies stored in DB too.
-		pv, err := GetPolicy(ctx, *policyID)
-		if err != nil {
-			return protocol.DNSSnapshotPolicy{}, err
-		}
-		return policyViewToSnapshotPolicy(pv), nil
+		return cpdns.GetStoredSnapshotPolicy(ctx, *policyID)
 	}
-	p, ok := matchPolicyForDomain(&bundle.Envelope, domain)
+	p, ok := cpdns.MatchPolicyForDomain(&bundle.Envelope, domain)
 	if !ok {
-		return protocol.DNSSnapshotPolicy{}, newLogicError(http.StatusNotFound, errPolicyNotFound)
+		return protocol.DNSSnapshotPolicy{}, newLogicError(http.StatusNotFound, cpdns.PolicyNotFoundMessage)
 	}
 	return p, nil
 }
@@ -195,25 +252,4 @@ func normalizeClientPrefix(ip net.IP) string {
 		return masked.String() + "/48"
 	}
 	return ip.String()
-}
-
-func policyViewToSnapshotPolicy(pv *PolicyView) protocol.DNSSnapshotPolicy {
-	if pv == nil {
-		return protocol.DNSSnapshotPolicy{}
-	}
-	return protocol.DNSSnapshotPolicy{
-		ID:              pv.ID,
-		Name:            pv.Name,
-		ScopeType:       pv.ScopeType,
-		ScopeDomains:    pv.ScopeDomains,
-		StrategyType:    pv.StrategyType,
-		Priority:        pv.Priority,
-		TTL:             pv.TTL,
-		MaxAnswers:      pv.MaxAnswers,
-		IsDefault:       pv.IsDefault,
-		FallbackStrat:   pv.FallbackStrategy,
-		FallbackNodeIDs: pv.FallbackNodeIDs,
-		JDMJSON:         pv.JDMJSON,
-		Revision:        pv.Revision,
-	}
 }

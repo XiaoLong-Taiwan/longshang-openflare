@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -9,15 +9,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
 // CheckNodeFailover switches enabled node groups to healthy backup nodes and fails back after primary recovery.
 func CheckNodeFailover(ctx context.Context) (int, error) {
-	groups, err := repository.ListCFPointingGroups(ctx)
+	groups, err := pointing.ListCFPointingGroups(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -26,7 +28,7 @@ func CheckNodeFailover(ctx context.Context) (int, error) {
 	var dispatchErrors []error
 	for i := range groups {
 		group := &groups[i]
-		if !group.Enabled || (group.TargetMode != "" && group.TargetMode != model.CFPointingTargetModeNode) || group.BackupNodeID == nil {
+		if !group.Enabled || (group.TargetMode != "" && group.TargetMode != pointing.CFPointingTargetModeNode) || group.BackupNodeID == nil {
 			continue
 		}
 		didChange, dispatchErr, stepErr := reconcileGroupFailover(ctx, group, now)
@@ -43,21 +45,21 @@ func CheckNodeFailover(ctx context.Context) (int, error) {
 	return changed, errors.Join(dispatchErrors...)
 }
 
-func reconcileGroupFailover(ctx context.Context, group *model.CFPointingGroup, now time.Time) (changed bool, dispatchErr, err error) {
+func reconcileGroupFailover(ctx context.Context, group *pointing.CFPointingGroup, now time.Time) (changed bool, dispatchErr, err error) {
 	targetNodeID, err := resolveFailoverTargetNode(ctx, group, now)
 	if err != nil {
 		return false, nil, err
 	}
 	if targetNodeID != group.ActiveNodeID {
-		if err = repository.UpdateCFPointingGroupTarget(ctx, group.ID, map[string]any{"active_node_id": targetNodeID}); err != nil {
+		if err = pointing.UpdateCFPointingGroupTarget(ctx, group.ID, map[string]any{"active_node_id": targetNodeID}); err != nil {
 			return false, nil, err
 		}
-		if err = repository.MarkCFPointingGroupMembersPending(ctx, group.ID); err != nil {
+		if err = pointing.MarkCFPointingGroupMembersPending(ctx, group.ID); err != nil {
 			return false, nil, err
 		}
 		changed = true
 	}
-	pending, err := repository.HasPendingCFPointingGroupMembers(ctx, group.ID)
+	pending, err := pointing.HasPendingCFPointingGroupMembers(ctx, group.ID)
 	if err != nil {
 		return changed, nil, err
 	}
@@ -70,15 +72,15 @@ func reconcileGroupFailover(ctx context.Context, group *model.CFPointingGroup, n
 	return changed, dispatchErr, nil
 }
 
-func resolveFailoverTargetNode(ctx context.Context, group *model.CFPointingGroup, now time.Time) (uint, error) {
-	primary, primaryErr := repository.GetOpenFlareNodeByID(ctx, group.PrimaryNodeID)
+func resolveFailoverTargetNode(ctx context.Context, group *pointing.CFPointingGroup, now time.Time) (uint, error) {
+	primary, primaryErr := cpnode.GetNodeByID(ctx, group.PrimaryNodeID)
 	if primaryErr != nil && !errors.Is(primaryErr, gorm.ErrRecordNotFound) {
 		return 0, primaryErr
 	}
 	if primaryErr == nil && isNodeHealthyForFailover(primary, now) {
 		return group.PrimaryNodeID, nil
 	}
-	backup, backupErr := repository.GetOpenFlareNodeByID(ctx, *group.BackupNodeID)
+	backup, backupErr := cpnode.GetNodeByID(ctx, *group.BackupNodeID)
 	if backupErr != nil && !errors.Is(backupErr, gorm.ErrRecordNotFound) {
 		return 0, backupErr
 	}
@@ -88,7 +90,7 @@ func resolveFailoverTargetNode(ctx context.Context, group *model.CFPointingGroup
 	return group.ActiveNodeID, nil
 }
 
-func isNodeHealthyForFailover(node *model.OpenFlareNode, now time.Time) bool {
+func isNodeHealthyForFailover(node *cpnode.OpenFlareNode, now time.Time) bool {
 	if node == nil || node.IsQuarantined() || node.Status == "offline" || node.OpenrestyStatus == "unhealthy" || strings.TrimSpace(node.LastError) != "" {
 		return false
 	}
@@ -98,7 +100,7 @@ func isNodeHealthyForFailover(node *model.OpenFlareNode, now time.Time) bool {
 // FailoverQuarantinedNode switches enabled pointing groups away from a quarantined node
 // to a healthy peer node when available, reporting groups with no healthy standby.
 func FailoverQuarantinedNode(ctx context.Context, nodeID uint) ([]string, []string, error) {
-	groups, err := repository.ListCFPointingGroups(ctx)
+	groups, err := pointing.ListCFPointingGroups(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -109,7 +111,7 @@ func FailoverQuarantinedNode(ctx context.Context, nodeID uint) ([]string, []stri
 
 	for i := range groups {
 		group := &groups[i]
-		if !group.Enabled || (group.TargetMode != "" && group.TargetMode != model.CFPointingTargetModeNode) || group.ActiveNodeID != nodeID {
+		if !group.Enabled || (group.TargetMode != "" && group.TargetMode != pointing.CFPointingTargetModeNode) || group.ActiveNodeID != nodeID {
 			continue
 		}
 		var fallbackID *uint
@@ -123,7 +125,7 @@ func FailoverQuarantinedNode(ctx context.Context, nodeID uint) ([]string, []stri
 			unbacked = append(unbacked, group.Name)
 			continue
 		}
-		fallback, fallbackErr := repository.GetOpenFlareNodeByID(ctx, *fallbackID)
+		fallback, fallbackErr := cpnode.GetNodeByID(ctx, *fallbackID)
 		if fallbackErr != nil && !errors.Is(fallbackErr, gorm.ErrRecordNotFound) {
 			return switched, unbacked, fallbackErr
 		}
@@ -131,10 +133,10 @@ func FailoverQuarantinedNode(ctx context.Context, nodeID uint) ([]string, []stri
 			unbacked = append(unbacked, group.Name)
 			continue
 		}
-		if err = repository.UpdateCFPointingGroupTarget(ctx, group.ID, map[string]any{"active_node_id": *fallbackID}); err != nil {
+		if err = pointing.UpdateCFPointingGroupTarget(ctx, group.ID, map[string]any{"active_node_id": *fallbackID}); err != nil {
 			return switched, unbacked, err
 		}
-		if err = repository.MarkCFPointingGroupMembersPending(ctx, group.ID); err != nil {
+		if err = pointing.MarkCFPointingGroupMembersPending(ctx, group.ID); err != nil {
 			return switched, unbacked, err
 		}
 		if _, err = DispatchGroupSync(ctx, group.ID, "cloudflare_node_quarantine"); err != nil {

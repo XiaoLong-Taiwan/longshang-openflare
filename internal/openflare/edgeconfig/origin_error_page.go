@@ -1,12 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package edgeconfig
 
 import (
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/shared/edgeassets"
+	"github.com/Rain-kl/OpenFlare/components/shared/edgeassets"
 )
 
 func withBrandMark(html string) string {

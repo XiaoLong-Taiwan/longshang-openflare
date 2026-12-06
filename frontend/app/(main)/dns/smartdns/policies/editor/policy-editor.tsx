@@ -31,7 +31,9 @@ import {
   type SmartDNSPolicy,
   type SmartDNSPolicyValidateInput,
 } from '@/lib/services/openflare';
+import { safePrettyJson } from '@/lib/utils';
 import { getErrorMessage } from '../../../../websites/components/website-utils';
+import { flowNodeType, isValidAnswerSetting } from '../../flow-graph';
 import { PolicyFlowEditor } from '../../policy-flow-editor';
 import { PresetRuleFields } from '../../preset-rule-fields';
 import { PolicyBasics } from './policy-basics';
@@ -86,6 +88,7 @@ export function SmartDNSPolicyEditor() {
 
 function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
   const t = useTranslations('smartdns.policies');
+  const flow = useTranslations('smartdns.flow');
   const common = useTranslations('common');
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -147,7 +150,31 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
   const compiledJdm = relevantValidation
     ? validateMutation.data?.compiled_jdm
     : undefined;
-  const validate = () =>
+  const checkBranchAnswers = () => {
+    if (draft.mode !== 'flow') return true;
+    const invalidNode = draft.graph.nodes.find((node) => {
+      if (flowNodeType(node) !== 'action' || node.data.no_data) return false;
+      return [node.data, node.data.backup].some(
+        (answers) =>
+          answers &&
+          ((answers.max_answers !== undefined &&
+            !isValidAnswerSetting('max_answers', answers.max_answers)) ||
+            (answers.ttl !== undefined &&
+              !isValidAnswerSetting('ttl', answers.ttl))),
+      );
+    });
+    if (!invalidNode) return true;
+    setSection('routing');
+    setFormError(
+      flow('invalidBranchAnswers', {
+        node: invalidNode.label.trim() || invalidNode.id,
+      }),
+    );
+    return false;
+  };
+  const validate = () => {
+    setFormError('');
+    if (!checkBranchAnswers()) return;
     validateMutation.mutate({
       key: validationKey,
       input: {
@@ -156,6 +183,7 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
         jdm_json: payload.jdm_json,
       },
     });
+  };
   const validateAndSave = () => {
     if (busy) return;
     setFormError('');
@@ -164,12 +192,8 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
       (draft.scope === 'domains' && !payload.scope_domains.length) ||
       !draft.priority.trim() ||
       !Number.isInteger(payload.priority) ||
-      !Number.isInteger(payload.ttl) ||
-      payload.ttl < 10 ||
-      payload.ttl > 86400 ||
-      !Number.isInteger(payload.max_answers) ||
-      payload.max_answers < 1 ||
-      payload.max_answers > 16
+      !isValidAnswerSetting('ttl', payload.ttl) ||
+      !isValidAnswerSetting('max_answers', payload.max_answers)
     ) {
       setSection('basics');
       setFormError(
@@ -188,7 +212,7 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
       setFormError(t('missingJdmJson'));
       return;
     }
-    saveMutation.mutate();
+    if (checkBranchAnswers()) saveMutation.mutate();
   };
   const switchMode = (mode: PolicyEditorMode) => {
     if (mode === draft.mode) return;
@@ -311,12 +335,13 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
               <>
                 <PolicyFlowEditor
                   graph={draft.graph}
-                  onChange={(update) =>
+                  onChange={(update) => {
+                    setFormError('');
                     setDraft((previous) => ({
                       ...previous,
                       graph: update(previous.graph),
-                    }))
-                  }
+                    }));
+                  }}
                 />
                 {compiledJdm && (
                   <details className='rounded-lg border border-dashed p-4'>
@@ -324,7 +349,7 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
                       {t('compiledPreview')}
                     </summary>
                     <pre className='mt-3 max-h-72 overflow-auto font-mono text-xs'>
-                      {JSON.stringify(JSON.parse(compiledJdm), null, 2)}
+                      {safePrettyJson(compiledJdm)}
                     </pre>
                     <Button
                       variant='outline'
@@ -333,7 +358,7 @@ function PolicyForm({ policy }: { policy?: SmartDNSPolicy }) {
                       onClick={() =>
                         edit({
                           mode: 'jdm',
-                          jdm: JSON.stringify(JSON.parse(compiledJdm), null, 2),
+                          jdm: safePrettyJson(compiledJdm),
                         })
                       }
                     >
