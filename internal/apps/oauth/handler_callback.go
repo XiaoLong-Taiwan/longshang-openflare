@@ -35,7 +35,10 @@ func Callback(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	session := sessions.Default(c)
-	currentUserID := GetUserIDFromSession(session)
+	var currentUserID uint64
+	if user, err := getSessionUser(ctx, session); err == nil {
+		currentUserID = user.ID
+	}
 	sessionToken, _ := session.Get(SessionTokenKey).(string)
 
 	outcome, err := processOAuthCallback(ctx, req, currentUserID, sessionToken)

@@ -5,7 +5,9 @@ package oauth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 
@@ -65,6 +67,14 @@ func hashSessionToken(token string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func sessionCredentialMAC(secret string, user *identity.User) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("openflare/oauth/session-credential/v1\x00"))
+	mac.Write(binary.BigEndian.AppendUint64(nil, user.ID))
+	mac.Write([]byte(user.Password))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func rotateSessionID(s sessions.Session) {
 	if inner, ok := s.(interface{ Session() *gsessions.Session }); ok {
 		if sess := inner.Session(); sess != nil {
@@ -84,18 +94,23 @@ func CurrentUserID(c *gin.Context) (uint64, bool) {
 
 // SetLoginSession writes the authenticated user into a freshly rotated session.
 func SetLoginSession(ctx context.Context, c *gin.Context, user *identity.User, extras ...map[string]any) error {
+	secret := config.Config.App.SessionSecret
+	if secret == "" {
+		return errors.New("session secret is not configured")
+	}
+
 	session := sessions.Default(c)
 	session.Clear()
 	rotateSessionID(session)
 
-	session.Set(UserIDKey, user.ID)
-	session.Set(UserNameKey, user.Username)
-	session.Set(PasswordHashKey, user.Password)
 	if len(extras) > 0 {
 		for key, value := range extras[0] {
 			session.Set(key, value)
 		}
 	}
+	session.Set(UserIDKey, user.ID)
+	session.Set(UserNameKey, user.Username)
+	session.Set(sessionCredentialMACKey, sessionCredentialMAC(secret, user))
 
 	maxAge := config.Config.App.SessionAge
 	isSessionCookie := false

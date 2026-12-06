@@ -674,12 +674,23 @@ func TestAuthorize(t *testing.T) {
 		t.Errorf("expected 401 for unauthorized bind authorize, got %d", wUnauth.Code)
 	}
 
-	// Case 1b: Active Source Authorize with purpose=bind (authenticated)
-	router.GET("/test-helper/login-777", func(c *gin.Context) {
+	user := &identity.User{ID: 777, Username: "bind_user", IsActive: true}
+	require.NoError(t, identity.CreateUser(t.Context(), user))
+
+	// Case 1b: A legacy session without a MAC cannot authorize account binding.
+	router.GET("/test-helper/legacy-session", func(c *gin.Context) {
 		session := sessions.Default(c)
 		session.Set(UserIDKey, uint64(777))
-		_ = session.Save()
-		c.String(200, "ok")
+		require.NoError(t, session.Save())
+	})
+	legacyCookie := extractSessionCookie(performRequest(router, http.MethodGet, "/test-helper/legacy-session", nil, nil, nil))
+	require.NotNil(t, legacyCookie)
+	wLegacy := performRequest(router, http.MethodGet, "/api/v1/oauth/github/authorize?purpose=bind", nil, nil, []*http.Cookie{legacyCookie})
+	require.Equal(t, http.StatusUnauthorized, wLegacy.Code)
+
+	// Case 1c: Active Source Authorize with purpose=bind (authenticated)
+	router.GET("/test-helper/login-777", func(c *gin.Context) {
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, user))
 	})
 	wLogin := performRequest(router, http.MethodGet, "/test-helper/login-777", nil, nil, nil)
 	var activeCookie *http.Cookie
@@ -720,6 +731,44 @@ func TestAuthorize(t *testing.T) {
 	}
 }
 
+func TestLoginSessionStoresCredentialMAC(t *testing.T) {
+	initializeTestConfig()
+	dbConn := setupTestDB(t)
+	router := setupTestRouter(dbConn, newMockRedisClient(), &http.Client{})
+	user := &identity.User{ID: 6100, Username: "session_user", IsActive: true}
+	require.NoError(t, user.SetEncryptedPassword("test-session-password"))
+	require.NoError(t, identity.CreateUser(t.Context(), user))
+	router.GET("/test-helper/login", func(c *gin.Context) {
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, user))
+	})
+
+	cookieValue := extractSessionCookie(performRequest(router, http.MethodGet, "/test-helper/login", nil, nil, nil))
+	require.NotNil(t, cookieValue)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.AddCookie(cookieValue)
+	secret := config.Config.App.SessionSecret
+	store := cookie.NewStore([]byte(secret))
+	session, err := store.Get(request, config.Config.App.SessionCookieName)
+	require.NoError(t, err)
+	storedMAC, ok := session.Values[sessionCredentialMACKey].(string)
+	require.True(t, ok)
+	require.Len(t, storedMAC, 64)
+	require.NotContains(t, session.Values, "password_hash")
+	for _, value := range session.Values {
+		require.False(t, value == user.Password, "session must not contain the stored password value")
+	}
+
+	cookies := []*http.Cookie{cookieValue}
+	w := performRequest(router, http.MethodGet, "/api/v1/oauth/user-info", nil, nil, cookies)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	// Keep the cookie store key fixed so this exercises the credential MAC check.
+	t.Cleanup(func() { config.Config.App.SessionSecret = secret })
+	config.Config.App.SessionSecret = "rotated-test-session-secret"
+	w = performRequest(router, http.MethodGet, "/api/v1/oauth/user-info", nil, nil, cookies)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+}
+
 func TestLogout(t *testing.T) {
 	initializeTestConfig()
 	dbConn := setupTestDB(t)
@@ -732,11 +781,7 @@ func TestLogout(t *testing.T) {
 	SetCachedUser(context.Background(), user.ID, user)
 
 	router.GET("/test-helper/login-6101", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(UserIDKey, user.ID)
-		session.Set(UserNameKey, user.Username)
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, user))
 	})
 
 	wLogin := performRequest(router, http.MethodGet, "/test-helper/login-6101", nil, nil, nil)
@@ -1104,10 +1149,7 @@ func TestCallbackBind(t *testing.T) {
 
 	// Set up login helper
 	router.GET("/test-helper/login-777", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(UserIDKey, uint64(777))
-		_ = session.Save()
-		c.String(200, "ok")
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, &identity.User{ID: user.ID, Username: user.Username}))
 	})
 
 	wLogin := performRequest(router, http.MethodGet, "/test-helper/login-777", nil, nil, nil)
@@ -1200,10 +1242,7 @@ func TestCallbackBind(t *testing.T) {
 	dbConn.Create(&user2)
 
 	router.GET("/test-helper/login-888", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(UserIDKey, uint64(888))
-		_ = session.Save()
-		c.String(200, "ok")
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, &identity.User{ID: user2.ID, Username: user2.Username}))
 	})
 
 	wLogin2 := performRequest(router, http.MethodGet, "/test-helper/login-888", nil, nil, nil)
@@ -1280,10 +1319,7 @@ func TestExternalAccountsListAndDelete(t *testing.T) {
 	})
 
 	router.GET("/test-helper/login-555", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(UserIDKey, uint64(555))
-		_ = session.Save()
-		c.String(200, "ok")
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, &identity.User{ID: 555, Username: "account_holder"}))
 	})
 
 	wLogin := performRequest(router, http.MethodGet, "/test-helper/login-555", nil, nil, nil)
@@ -1478,10 +1514,7 @@ func TestSystemUserBlockedByMiddleware(t *testing.T) {
 	rLogin := gin.New()
 	rLogin.Use(sessions.Sessions("mysession", store))
 	rLogin.GET("/login-mock", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set("user_id", uint64(1001))
-		_ = session.Save()
-		c.Status(200)
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, &identity.User{ID: adminUser.ID, Username: adminUser.Username}))
 	})
 
 	wLogin := httptest.NewRecorder()
@@ -1499,10 +1532,9 @@ func TestSystemUserBlockedByMiddleware(t *testing.T) {
 	rLoginSystem := gin.New()
 	rLoginSystem.Use(sessions.Sessions("mysession", store))
 	rLoginSystem.GET("/login-system-mock", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set("user_id", uint64(999))
-		_ = session.Save()
-		c.Status(200)
+		require.NoError(t, SetLoginSession(c.Request.Context(), c, &identity.User{
+			ID: systemUser.ID, Username: systemUser.Username, Password: systemUser.Password,
+		}))
 	})
 
 	wLoginSystem := httptest.NewRecorder()

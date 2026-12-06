@@ -48,7 +48,17 @@ func Authorize(c *gin.Context) {
 func handleAuthorizeRequest(c *gin.Context, sourceName, purpose string) {
 	ctx := c.Request.Context()
 	session := sessions.Default(c)
-	userID := GetUserIDFromSession(session)
+	var userID uint64
+	if GetUserIDFromSession(session) != 0 {
+		user, err := getSessionUser(ctx, session)
+		if err == nil {
+			userID = user.ID
+		} else {
+			// Discard expired login data before saving a new OAuth state token.
+			session.Clear()
+			rotateSessionID(session)
+		}
+	}
 
 	source, normalizedPurpose, err := prepareOAuthAuthorize(ctx, sourceName, purpose, userID)
 	if err != nil {

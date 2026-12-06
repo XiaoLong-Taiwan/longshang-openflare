@@ -11,13 +11,13 @@ import (
 
 // Session 用户信息字段 Key
 const (
-	UserNameKey     = "username"
-	UserIDKey       = "user_id"
-	UserObjKey      = "user_obj"
-	TokenAuthKey    = "token_auth"          // 标记当前请求是否通过 Access Token 鉴权
-	TokenAdminKey   = "token_admin"         // Access Token 本身是否具有管理员权限
-	SessionTokenKey = "oauth_session_token" //nolint:gosec // false positive: this is a session key, not hardcoded credentials
-	PasswordHashKey = "password_hash"
+	UserNameKey             = "username"
+	UserIDKey               = "user_id"
+	UserObjKey              = "user_obj"
+	TokenAuthKey            = "token_auth"          // 标记当前请求是否通过 Access Token 鉴权
+	TokenAdminKey           = "token_admin"         // Access Token 本身是否具有管理员权限
+	SessionTokenKey         = "oauth_session_token" //nolint:gosec // false positive: this is a session key, not hardcoded credentials
+	sessionCredentialMACKey = "oauth_session_credential_mac"
 )
 
 // OAuth State 缓存 Key 格式与过期时间

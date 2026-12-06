@@ -6,9 +6,11 @@ package oauth
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 
 	"github.com/Rain-kl/OpenFlare/internal/shared"
@@ -69,9 +71,20 @@ func GetUserFromRequest(c *gin.Context) (*identity.User, error) {
 		}
 	}
 
-	// 降级使用 Session 鉴权
-	userID := GetUserIDFromContext(c)
-	if userID <= 0 {
+	user, err := getSessionUser(ctx, sessions.Default(c))
+	if err != nil {
+		return nil, err
+	}
+	SetToContext(c, TokenAuthKey, false)
+	SetToContext(c, TokenAdminKey, false)
+	return user, nil
+}
+
+func getSessionUser(ctx context.Context, session sessions.Session) (*identity.User, error) {
+	userID := GetUserIDFromSession(session)
+	storedMAC, _ := session.Get(sessionCredentialMACKey).(string)
+	secret := config.Config.App.SessionSecret
+	if userID == 0 || storedMAC == "" || secret == "" {
 		return nil, errors.New("unauthorized")
 	}
 
@@ -86,18 +99,10 @@ func GetUserFromRequest(c *gin.Context) (*identity.User, error) {
 		SetCachedUser(ctx, userID, user)
 	}
 
-	// 密码哈希校验：当用户存在本地密码时，要求 Session 中的密码哈希必须与当前数据库中一致
-	if user.Password != "" {
-		session := sessions.Default(c)
-		sessionHash, _ := session.Get(PasswordHashKey).(string)
-		if sessionHash != user.Password {
-			return nil, errors.New("session expired due to password change")
-		}
+	// Even accounts without a local password must have a current session MAC.
+	if !hmac.Equal([]byte(storedMAC), []byte(sessionCredentialMAC(secret, user))) {
+		return nil, errors.New("session credential no longer valid")
 	}
-
-	// set keys in context for session auth
-	SetToContext(c, TokenAuthKey, false)
-	SetToContext(c, TokenAdminKey, false)
 
 	// 强行阻止 system 用户任何会话/Token 鉴权通过
 	if user.Username == systemUsername {

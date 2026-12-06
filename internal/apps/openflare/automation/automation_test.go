@@ -189,7 +189,17 @@ func TestOAuthAndReadOnlyTransports(t *testing.T) {
 	_, err = session.ListTools(ctx, nil)
 	require.Error(t, err)
 	config.Config.App.SessionSecret = "short"
-	settings, err := client.Get(server.URL + "/api/v1/admin/automation/mcp")
+	settingsURL := server.URL + "/api/v1/admin/automation/mcp"
+	stale, err := client.Get(settingsURL)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnauthorized, stale.StatusCode)
+	require.NoError(t, stale.Body.Close())
+
+	login, err := client.Get(server.URL + "/test-session")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, login.StatusCode)
+	require.NoError(t, login.Body.Close())
+	settings, err := client.Get(settingsURL)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, settings.StatusCode)
 	var disabled struct {
@@ -496,9 +506,7 @@ func automationTestServer(t *testing.T, useTLS bool) (*httptest.Server, *gorm.DB
 	store := cookie.NewStore([]byte(config.Config.App.SessionSecret))
 	router := testhelper.NewTestGinEngine(sessions.Sessions(config.Config.App.SessionCookieName, store))
 	router.GET("/test-session", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, user.ID)
-		if err := session.Save(); err != nil {
+		if err := oauth.SetLoginSession(c.Request.Context(), c, &cpidentity.User{ID: user.ID, Username: user.Username}); err != nil {
 			c.Status(http.StatusInternalServerError)
 			return
 		}

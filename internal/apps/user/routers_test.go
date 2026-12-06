@@ -656,14 +656,10 @@ func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
 	rSession := testhelper.NewTestGinEngine(sessions.Sessions("test_session_id", sessionCookieStore))
 	rSession.GET("/api/v1/user/access-tokens", oauth.LoginRequired(), oauth.DisallowTokenAuth(), ListAccessTokens)
 
-	// We can login/register or just mock the session handler to set user ID
 	rSession.GET("/mock-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, userID)
-		session.Set(oauth.UserNameKey, username)
-		session.Set(oauth.PasswordHashKey, userRecord.Password)
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
+		if err := oauth.SetLoginSession(c.Request.Context(), c, &userRecord); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	wMock := httptest.NewRecorder()
@@ -720,21 +716,9 @@ func TestChangePasswordRevocation(t *testing.T) {
 	r := testhelper.NewTestGinEngine(sessions.Sessions("test_session_id", store))
 
 	r.GET("/mock-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, user.ID)
-		session.Set(oauth.UserNameKey, user.Username)
-		session.Set(oauth.PasswordHashKey, user.Password)
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
-	})
-
-	r.GET("/mock-old-session-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, user.ID)
-		session.Set(oauth.UserNameKey, user.Username)
-		session.Set(oauth.PasswordHashKey, "invalid_old_password_hash")
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
+		if err := oauth.SetLoginSession(c.Request.Context(), c, &user); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	r.POST("/api/v1/user/change-password", oauth.LoginRequired(), ChangePassword)
@@ -745,6 +729,9 @@ func TestChangePasswordRevocation(t *testing.T) {
 	reqMock, _ := http.NewRequest(http.MethodGet, "/mock-login", nil)
 	r.ServeHTTP(wMock, reqMock)
 	cookieVal := wMock.Header().Get("Set-Cookie")
+	if cookieVal == "" {
+		t.Fatal("expected session cookie")
+	}
 
 	// 5. Test that session and token work initially
 	reqSession, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
@@ -774,7 +761,7 @@ func TestChangePasswordRevocation(t *testing.T) {
 		t.Fatalf("expected change password to return 200, got %d. Body: %s", wChange.Code, wChange.Body.String())
 	}
 
-	// 7. Verification: The active session that performed change-password is now cleared (401)
+	// 7. The cookie issued before the password change must no longer authenticate.
 	reqSessionAfter, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
 	reqSessionAfter.Header.Set("Cookie", cookieVal)
 	wSessionAfter := httptest.NewRecorder()
@@ -783,21 +770,7 @@ func TestChangePasswordRevocation(t *testing.T) {
 		t.Errorf("expected session to be revoked (401), got %d", wSessionAfter.Code)
 	}
 
-	// 8. Verification: An old session (holding an outdated password hash) should be rejected (401)
-	wMockOld := httptest.NewRecorder()
-	reqMockOld, _ := http.NewRequest(http.MethodGet, "/mock-old-session-login", nil)
-	r.ServeHTTP(wMockOld, reqMockOld)
-	oldCookieVal := wMockOld.Header().Get("Set-Cookie")
-
-	reqOldSession, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
-	reqOldSession.Header.Set("Cookie", oldCookieVal)
-	wOldSession := httptest.NewRecorder()
-	r.ServeHTTP(wOldSession, reqOldSession)
-	if wOldSession.Code != http.StatusUnauthorized {
-		t.Errorf("expected old session with invalid hash to return 401, got %d", wOldSession.Code)
-	}
-
-	// 9. Verification: The Access Token should be deleted from DB and rejected (401)
+	// 8. Verification: The Access Token should be deleted from DB and rejected (401)
 	reqTokenAfter, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
 	reqTokenAfter.Header.Set("X-Access-Token", tokenStr)
 	wTokenAfter := httptest.NewRecorder()
