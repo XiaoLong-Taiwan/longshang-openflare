@@ -154,7 +154,7 @@ func applyBGPToolsManifest(status *DatasetFileStatus, manifest *Manifest) {
 	if !ok {
 		return
 	}
-	if entry.Filename != "" {
+	if isDatasetFilename(entry.Filename) {
 		status.Filename = entry.Filename
 	}
 	if entry.SourceURL != "" {

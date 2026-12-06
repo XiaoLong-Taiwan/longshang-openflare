@@ -103,7 +103,7 @@ func applyMMDBManifest(status *DatasetFileStatus, manifest *Manifest) {
 	}
 	status.SourceURL = entry.SourceURL
 	status.License = entry.License
-	if entry.Filename != "" {
+	if isDatasetFilename(entry.Filename) {
 		status.Filename = entry.Filename
 	}
 	if entry.FetchedAtUnix > 0 {

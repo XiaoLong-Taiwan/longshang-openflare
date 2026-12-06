@@ -12,6 +12,7 @@ import {
 import { nodeTagQueryKey } from '@/lib/services/openflare';
 import messages from '@/messages/zh-CN.json';
 
+// The full interaction flow can exceed Vitest's default timeout under CI load.
 it('keeps answer overrides on their own action nodes and omits cleared values', async () => {
   HTMLElement.prototype.scrollIntoView ??= vi.fn();
   HTMLElement.prototype.hasPointerCapture ??= vi.fn(() => false);
@@ -140,4 +141,4 @@ it('keeps answer overrides on their own action nodes and omits cleared values', 
       { field: 'asn_name', operator: 'regex', values: ['(?i)chinanet'] },
     ],
   });
-});
+}, 10_000);

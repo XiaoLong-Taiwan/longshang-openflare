@@ -39,6 +39,10 @@ func NewManager() *Manager {
 	return m
 }
 
+func isDatasetFilename(name string) bool {
+	return strings.TrimSpace(name) != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\:`) && filepath.IsLocal(name)
+}
+
 // LoadFromDir loads all available datasets from dir (with fallbackCountryBytes if no GeoIP Country/City MMDB exists on disk)
 // and atomically swaps the active snapshot.
 func (m *Manager) LoadFromDir(dir string, fallbackCountryBytes []byte) error {

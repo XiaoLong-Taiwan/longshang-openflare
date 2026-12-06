@@ -7,17 +7,23 @@ const fragmentsDir = resolve(root, 'messages/fragments');
 
 function deepMerge(target, source) {
   for (const [key, value] of Object.entries(source)) {
+    const current = Object.getOwnPropertyDescriptor(target, key)?.value;
     if (
       value &&
       typeof value === 'object' &&
       !Array.isArray(value) &&
-      target[key] &&
-      typeof target[key] === 'object' &&
-      !Array.isArray(target[key])
+      current &&
+      typeof current === 'object' &&
+      !Array.isArray(current)
     ) {
-      deepMerge(target[key], value);
+      deepMerge(current, value);
     } else {
-      target[key] = value;
+      Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
   return target;
@@ -30,7 +36,19 @@ function mergeLocale(locale) {
   const suffix = `.${locale}.json`;
   for (const name of readdirSync(fragmentsDir).sort()) {
     if (!name.endsWith(suffix)) continue;
-    const frag = JSON.parse(readFileSync(resolve(fragmentsDir, name), 'utf8'));
+    const frag = JSON.parse(
+      readFileSync(resolve(fragmentsDir, name), 'utf8'),
+      (key, value) => {
+        if (
+          key === '__proto__' ||
+          key === 'constructor' ||
+          key === 'prototype'
+        ) {
+          throw new Error(`Reserved translation key "${key}" in ${name}`);
+        }
+        return value;
+      },
+    );
     deepMerge(data, frag);
     console.log(`merged ${name}`);
   }

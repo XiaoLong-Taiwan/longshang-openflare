@@ -109,7 +109,7 @@ func applyCAIDAManifest(status *DatasetFileStatus, manifest *Manifest) {
 		return
 	}
 	entry, ok := manifest.Datasets["caida_as_rel"]
-	if !ok || entry.Filename == "" {
+	if !ok || !isDatasetFilename(entry.Filename) {
 		return
 	}
 	status.Filename = entry.Filename
