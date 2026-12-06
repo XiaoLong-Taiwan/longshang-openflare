@@ -91,7 +91,10 @@ func (s *clickhouseUserAccessLogStore) List(ctx context.Context, filter analytic
 	} else if pageSize > maxCHUserAccessLogPageSize {
 		pageSize = maxCHUserAccessLogPageSize
 	}
-	pageIndex := uint64(max(page, 1) - 1)
+	var pageIndex uint64
+	if page > 1 {
+		pageIndex = uint64(page - 1)
+	}
 	// Compare before multiplying, so an out-of-range page cannot wrap OFFSET.
 	if total == 0 || pageIndex > (total-1)/uint64(pageSize) {
 		return []analyticsmodel.UserAccessLog{}, total, nil
