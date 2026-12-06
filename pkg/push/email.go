@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/smtp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,37 +36,56 @@ func (p *EmailPusher) Send(ctx context.Context, cfg Config, target string, body 
 	if target == "" {
 		return "", errors.New("email: target email address is required")
 	}
+	host, addr, err := parseEmailSMTPAddress(ctx, cfg.URL)
+	if err != nil {
+		return "", fmt.Errorf("email: %w", err)
+	}
+	from, err := mail.ParseMailbox(cfg.Key)
+	if err != nil {
+		return "", fmt.Errorf("email: SMTP sender: %w", err)
+	}
+	if _, err := mail.ParseMailbox(target); err != nil {
+		return "", fmt.Errorf("email: SMTP recipient: %w", err)
+	}
 
 	title, content := buildEscapedEmailFields(body)
 
-	from := cfg.Key
-	fromName := "System Notification"
-	if ext != nil {
-		if fn, ok := ext["from_name"].(string); ok && fn != "" {
-			fromName = fn
-		}
+	from.Name = "System Notification"
+	if fn, ok := ext["from_name"].(string); ok && fn != "" {
+		from.Name = mail.SanitizeHeaderValue(fn)
 	}
 
 	subjectHeader := fmt.Sprintf("Subject: %s\r\n", mail.SanitizeHeaderValue(title))
-	fromHeader := fmt.Sprintf("From: %s <%s>\r\n", mail.SanitizeHeaderValue(fromName), mail.SanitizeHeaderValue(from))
+	fromHeader := fmt.Sprintf("From: %s\r\n", from.String())
 	toHeader := fmt.Sprintf("To: %s\r\n", mail.SanitizeHeaderValue(target))
 	mimeHeader := "MIME-version: 1.0;\r\nContent-Type: text/html; charset=\"UTF-8\";\r\n\r\n"
 
 	htmlBody := fmt.Sprintf(`<html><body><h2>%s</h2><div>%s</div></body></html>`, html.EscapeString(title), content)
 	msg := []byte(fromHeader + toHeader + subjectHeader + mimeHeader + htmlBody + "\r\n")
 
-	host, port, err := net.SplitHostPort(cfg.URL)
-	if err != nil {
-		host = cfg.URL
-		port = "25"
-	}
-
 	auth := smtp.PlainAuth("", cfg.Key, cfg.Secret, host)
-	if err := sendSMTPWithContext(ctx, net.JoinHostPort(host, port), host, auth, from, []string{target}, msg); err != nil {
+	if err := sendSMTPWithContext(ctx, addr, host, auth, cfg.Key, []string{target}, msg); err != nil {
 		return "", fmt.Errorf("email: send smtp mail failed: %w", err)
 	}
 
 	return "", nil
+}
+
+// parseEmailSMTPAddress preserves the host-only form and resolves explicit ports
+// before constructing the SMTP dial address.
+func parseEmailSMTPAddress(ctx context.Context, raw string) (host, addr string, err error) {
+	host, service, err := net.SplitHostPort(raw)
+	if err != nil {
+		host, service = raw, "25"
+	}
+	port, err := net.DefaultResolver.LookupPort(ctx, "tcp", service)
+	if err != nil {
+		return "", "", errors.New("invalid SMTP port")
+	}
+	if err := mail.ValidateSMTPAddress(host, port); err != nil {
+		return "", "", err
+	}
+	return host, net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
 func buildEscapedEmailFields(body map[string]any) (title, escapedHTMLContent string) {
@@ -171,6 +191,14 @@ func (p *EmailPusher) ValidateConfig(cfg Config) error {
 	}
 	if cfg.Secret == "" {
 		return errors.New("SMTP password is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultEmailSMTPTimeout)
+	defer cancel()
+	if _, _, err := parseEmailSMTPAddress(ctx, cfg.URL); err != nil {
+		return err
+	}
+	if _, err := mail.ParseMailbox(cfg.Key); err != nil {
+		return fmt.Errorf("SMTP sender: %w", err)
 	}
 	return nil
 }

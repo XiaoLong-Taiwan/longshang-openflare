@@ -75,13 +75,14 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo test --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
 
-      - name: Build and smoke-test binary
+      - name: Build and smoke-test release binary
         env:
           TARGET: ${{ matrix.target }}
           OPENFLARE_DNS_VERSION: "0.0.0-ci"
         run: |
-          cargo build --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
-          binary="components/dns/target/${TARGET}/debug/openflare-dns"
+          # Benchmark the same optimized profile used for published binaries.
+          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
+          binary="components/dns/target/${TARGET}/release/openflare-dns"
           actual_version="$("$binary" --version)"
           [[ "$actual_version" == "openflare-dns 0.0.0-ci" ]] || {
             echo "unexpected binary version: $actual_version" >&2

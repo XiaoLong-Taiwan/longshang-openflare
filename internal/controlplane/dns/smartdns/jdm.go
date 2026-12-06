@@ -318,16 +318,12 @@ func CompilePresetJDM(strategy string, cfg PolicyConfig) (string, error) {
 	if err := validateJDMDocument(&doc); err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	return marshalJDMDocument(&doc)
 }
 
 // CompileFlowGraphToJDM converts the frontend ReactFlow visual graph into validated zen-engine JDM JSON.
 func CompileFlowGraphToJDM(graph FlowGraph) (string, error) {
-	if len(graph.Nodes) < minFlowGraphNodes {
+	if len(graph.Nodes) < minFlowGraphNodes || len(graph.Nodes) > maxJDMDocumentNodes || len(graph.Edges) > maxJDMDocumentEdges {
 		return "", newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 	}
 	doc := JDMDocument{
@@ -360,9 +356,16 @@ func CompileFlowGraphToJDM(graph FlowGraph) (string, error) {
 	if err := validateJDMDocument(&doc); err != nil {
 		return "", err
 	}
+	return marshalJDMDocument(&doc)
+}
+
+func marshalJDMDocument(doc *JDMDocument) (string, error) {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > maxJDMDocumentBytes {
+		return "", newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 	}
 	return string(raw), nil
 }
@@ -462,8 +465,13 @@ func compileSwitchFlowContent(data FlowNodeData, request *JDMRequestFields) (JDM
 }
 
 func (p *condParser) parseGroupedExpr() (bool, error) {
+	if p.depth >= maxJDMConditionDepth {
+		return false, fmt.Errorf("SmartDNS condition is nested too deeply")
+	}
 	p.pos++
+	p.depth++
 	val, err := p.parseOr()
+	p.depth--
 	if err != nil {
 		return false, err
 	}

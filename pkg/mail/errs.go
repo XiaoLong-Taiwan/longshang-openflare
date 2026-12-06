@@ -5,6 +5,9 @@
 package mail
 
 const (
+	errInvalidSMTPHost          = "invalid SMTP host"
+	errInvalidSMTPPort          = "SMTP port must be between 1 and 65535"
+	errInvalidMailbox           = "invalid email address"
 	errDialTLSFailed            = "dial tls failed: %w"
 	errSMTPClientCreationFailed = "smtp client creation failed: %w"
 	errSMTPAuthFailed           = "smtp auth failed: %w"

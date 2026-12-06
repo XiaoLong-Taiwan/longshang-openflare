@@ -8,19 +8,28 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
+	netmail "net/mail"
+	"net/netip"
 	"net/smtp"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
 	smtpSSLPort         = 465              // SMTP SSL 端口
 	smtpDialTimeout     = 5 * time.Second  // SMTP 连接超时
 	smtpSessionDeadline = 10 * time.Second // SMTP 会话截止时间
+	maxSMTPPort         = 65535
+	maxSMTPHostLength   = 253
 )
+
+var smtpHostLabel = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$`)
 
 // Config represents SMTP mail configuration
 type Config struct {
@@ -28,6 +37,68 @@ type Config struct {
 	Port     int
 	Username string
 	Password string
+}
+
+// ValidateSMTPAddress checks the host and port of a configured SMTP endpoint.
+// Local hostnames and IP addresses are supported for private SMTP relays.
+func ValidateSMTPAddress(host string, port int) error {
+	if port < 1 || port > maxSMTPPort {
+		return errors.New(errInvalidSMTPPort)
+	}
+	if strings.ContainsAny(host, "/\\@?#[]") || strings.ContainsFunc(host, unicode.IsControl) || strings.ContainsFunc(host, unicode.IsSpace) {
+		return errors.New(errInvalidSMTPHost)
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	name := strings.TrimSuffix(host, ".")
+	if len(name) > maxSMTPHostLength || strings.Trim(name, "0123456789.") == "" {
+		return errors.New(errInvalidSMTPHost)
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !smtpHostLabel.MatchString(label) {
+			return errors.New(errInvalidSMTPHost)
+		}
+	}
+	return nil
+}
+
+// ParseMailbox validates a single bare SMTP envelope address and returns its
+// parsed form for use in mail headers.
+func ParseMailbox(address string) (*netmail.Address, error) {
+	if strings.ContainsFunc(address, unicode.IsControl) || strings.TrimSpace(address) != address {
+		return nil, errors.New(errInvalidMailbox)
+	}
+	// Parse within the envelope's angle brackets to require an addr-spec.
+	parsed, err := netmail.ParseAddress("<" + address + ">")
+	if err != nil || parsed.Name != "" {
+		return nil, errors.New(errInvalidMailbox)
+	}
+	// The domain must remain unchanged. The parser may legitimately unquote
+	// a quoted local part when returning the address.
+	domain := address[strings.LastIndexByte(address, '@')+1:]
+	parsedDomain := parsed.Address[strings.LastIndexByte(parsed.Address, '@')+1:]
+	if domain != parsedDomain {
+		return nil, errors.New(errInvalidMailbox)
+	}
+	return parsed, nil
+}
+
+func validateMailAddresses(cfg Config, to string) error {
+	if err := ValidateSMTPAddress(cfg.Host, cfg.Port); err != nil {
+		return err
+	}
+	if _, err := ParseMailbox(cfg.Username); err != nil {
+		return fmt.Errorf("SMTP sender: %w", err)
+	}
+	if _, err := ParseMailbox(to); err != nil {
+		return fmt.Errorf("SMTP recipient: %w", err)
+	}
+	return nil
+}
+
+func smtpTLSConfig(host string) *tls.Config {
+	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 }
 
 // SanitizeHeaderValue removes CR/LF bytes so untrusted values cannot inject
@@ -45,6 +116,9 @@ func SendMail(ctx context.Context, cfg Config, to string, subject, body string) 
 
 // SendMailHTML sends an HTML format email
 func SendMailHTML(ctx context.Context, cfg Config, to string, subject, body string) error {
+	if err := validateMailAddresses(cfg, to); err != nil {
+		return fmt.Errorf(errSendMailFailed, err)
+	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 
 	// Header & MIME settings for HTML email
@@ -79,14 +153,10 @@ func SendMailHTML(ctx context.Context, cfg Config, to string, subject, body stri
 
 // sendMailViaSSL 通过 TLS 直接连接 SMTP SSL 端口发送邮件
 func sendMailViaSSL(ctx context.Context, addr string, auth smtp.Auth, cfg Config, to, message string) error {
-	tlsConfig := &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // SMTP servers might use self-signed certificates
-		ServerName:         cfg.Host,
-	}
 	dialer := &net.Dialer{Timeout: smtpDialTimeout}
 	tlsDialer := &tls.Dialer{
 		NetDialer: dialer,
-		Config:    tlsConfig,
+		Config:    smtpTLSConfig(cfg.Host),
 	}
 	conn, err := tlsDialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -131,6 +201,10 @@ func SendMailWithLog(ctx context.Context, cfg Config, to string, subject, body s
 		fmt.Fprintf(&logBuf, "[%s] %s\n", dir, fmt.Sprintf(format, args...))
 	}
 
+	if err := validateMailAddresses(cfg, to); err != nil {
+		logLine("Error", "Invalid mail configuration or recipient: %v", err)
+		return logBuf.String(), err
+	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	logLine("System", "Connecting to %s...", addr)
 
@@ -138,13 +212,9 @@ func SendMailWithLog(ctx context.Context, cfg Config, to string, subject, body s
 	var err error
 	dialer := &net.Dialer{Timeout: smtpDialTimeout}
 	if cfg.Port == smtpSSLPort {
-		tlsConfig := &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // SMTP servers might use self-signed certificates
-			ServerName:         cfg.Host,
-		}
 		tlsDialer := &tls.Dialer{
 			NetDialer: dialer,
-			Config:    tlsConfig,
+			Config:    smtpTLSConfig(cfg.Host),
 		}
 		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 	} else {
@@ -171,11 +241,7 @@ func SendMailWithLog(ctx context.Context, cfg Config, to string, subject, body s
 	if cfg.Port != smtpSSLPort {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			logLine("C", "STARTTLS")
-			tlsConfig := &tls.Config{
-				InsecureSkipVerify: true, //nolint:gosec // SMTP servers might use self-signed certificates
-				ServerName:         cfg.Host,
-			}
-			if err = client.StartTLS(tlsConfig); err != nil {
+			if err = client.StartTLS(smtpTLSConfig(cfg.Host)); err != nil {
 				logLine("Error", "STARTTLS failed: %v", err)
 				return logBuf.String(), err
 			}

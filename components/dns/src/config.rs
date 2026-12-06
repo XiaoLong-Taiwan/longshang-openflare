@@ -78,6 +78,7 @@ pub struct ServeArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct BenchArgs {
+    /// Number of queries per handler in each measured round.
     #[arg(long, default_value_t = 40000)]
     pub queries: usize,
 

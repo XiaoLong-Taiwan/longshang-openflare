@@ -13,12 +13,21 @@ import (
 	"github.com/Rain-kl/OpenFlare/pkg/cache/ram"
 )
 
+const (
+	maxJDMDocumentBytes = 1 << 20
+	maxJDMDocumentNodes = 4096
+	maxJDMDocumentEdges = 16384
+)
+
 // jdmDocumentCache keeps validated, immutable JDM documents so DNS query paths
 // do not re-parse and re-validate the same policy graph on every request.
 var jdmDocumentCache = ram.MustNew[string, *JDMDocument](ram.Options{MaximumSize: 256})
 
 // ValidateJDMJSON parses and validates a JDM JSON string (structural, acyclic, valid switch/expression payloads).
 func ValidateJDMJSON(jdmJSON string) (*JDMDocument, error) {
+	if len(jdmJSON) > maxJDMDocumentBytes {
+		return nil, newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
+	}
 	if cached, ok := jdmDocumentCache.GetIfPresent(jdmJSON); ok {
 		return cached, nil
 	}
@@ -34,7 +43,7 @@ func ValidateJDMJSON(jdmJSON string) (*JDMDocument, error) {
 }
 
 func validateJDMDocument(doc *JDMDocument) error {
-	if doc == nil || len(doc.Nodes) < minJDMDocumentNodes {
+	if doc == nil || len(doc.Nodes) < minJDMDocumentNodes || len(doc.Nodes) > maxJDMDocumentNodes || len(doc.Edges) > maxJDMDocumentEdges {
 		return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 	}
 	byID, inputID, outputID, err := validateJDMNodes(doc.Nodes)
@@ -199,10 +208,8 @@ func validateJDMSwitchNode(content any) error {
 		if st.ID == "" {
 			return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 		}
-		if strings.TrimSpace(st.Condition) != "" {
-			if _, tokErr := parseConditionTokens(st.Condition); tokErr != nil {
-				return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
-			}
+		if _, err := parseConditionTokens(strings.TrimSpace(st.Condition)); err != nil {
+			return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 		}
 	}
 	return nil
@@ -235,27 +242,32 @@ func validateJDMGraphDAG(doc *JDMDocument, byID map[string]JDMNode, inputID, out
 		adj[e.SourceID] = append(adj[e.SourceID], e.TargetID)
 	}
 
-	// Cycle detection (DFS 3-color) & reachability of outputNode from inputNode.
-	state := make(map[string]int, len(doc.Nodes))
-	reachedOutput := false
-	var dfs func(string) bool
-	dfs = func(u string) bool {
-		state[u] = dfsVisiting
-		if u == outputID {
-			reachedOutput = true
-		}
-		for _, v := range adj[u] {
-			if state[v] == dfsVisiting {
-				return false // cycle detected
-			}
-			if state[v] == 0 && !dfs(v) {
-				return false
-			}
-		}
-		state[u] = dfsVisited
-		return true
+	// Walk only the input-reachable graph, using an explicit DFS stack.
+	type frame struct {
+		id        string
+		remaining []string
 	}
-	if !dfs(inputID) || !reachedOutput {
+	state := make(map[string]int, len(doc.Nodes))
+	state[inputID] = dfsVisiting
+	stack := []frame{{inputID, adj[inputID]}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if len(top.remaining) == 0 {
+			state[top.id] = dfsVisited
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		next := top.remaining[0]
+		top.remaining = top.remaining[1:]
+		switch state[next] {
+		case dfsVisiting:
+			return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
+		case 0:
+			state[next] = dfsVisiting
+			stack = append(stack, frame{next, adj[next]})
+		}
+	}
+	if state[outputID] != dfsVisited {
 		return newDomainError(http.StatusBadRequest, PolicyGraphInvalidMessage)
 	}
 	return nil

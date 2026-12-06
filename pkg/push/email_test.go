@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	netmail "net/mail"
 	"net/textproto"
 	"strings"
 	"testing"
@@ -14,12 +15,61 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEmailPusher_SMTPAddress(t *testing.T) {
+	pusher := &EmailPusher{}
+	tests := []struct {
+		input string
+		host  string
+		addr  string
+	}{
+		{"smtp.example.com", "smtp.example.com", "smtp.example.com:25"},
+		{"smtp.example.com:587", "smtp.example.com", "smtp.example.com:587"},
+		{"localhost:smtp", "localhost", "localhost:25"},
+		{"127.0.0.1:2525", "127.0.0.1", "127.0.0.1:2525"},
+		{"::1", "::1", "[::1]:25"},
+		{"[::1]:587", "::1", "[::1]:587"},
+		{":587", "", ""},
+		{"smtp.example.com:", "", ""},
+		{"smtp.example.com:65536", "", ""},
+		{"smtp..example.com", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			host, addr, err := parseEmailSMTPAddress(context.Background(), tt.input)
+			cfgErr := pusher.ValidateConfig(Config{URL: tt.input, Key: "sender@example.com", Secret: "password"})
+			if tt.addr == "" {
+				require.Error(t, err)
+				require.Error(t, cfgErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, cfgErr)
+			require.Equal(t, tt.host, host)
+			require.Equal(t, tt.addr, addr)
+		})
+	}
+}
+
+func TestEmailPusher_ValidateAddresses(t *testing.T) {
+	pusher := &EmailPusher{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := Config{URL: "localhost:25", Key: "sender@example.com", Secret: "password"}
+	_, err := pusher.Send(ctx, cfg, "recipient", nil, "", nil)
+	require.ErrorContains(t, err, "SMTP recipient")
+
+	cfg.Key = "sender"
+	require.ErrorContains(t, pusher.ValidateConfig(cfg), "SMTP sender")
+	_, err = pusher.Send(ctx, cfg, "recipient@example.com", nil, "", nil)
+	require.ErrorContains(t, err, "SMTP sender")
+}
+
 func TestEmailPusher_SendAndValidate(t *testing.T) {
 	pusher := &EmailPusher{}
-	require.Error(t, pusher.ValidateConfig(Config{URL: "", Key: "u", Secret: "p"}))
+	require.Error(t, pusher.ValidateConfig(Config{URL: "", Key: "sender@example.com", Secret: "p"}))
 	require.Error(t, pusher.ValidateConfig(Config{URL: "127.0.0.1:25", Key: "", Secret: "p"}))
-	require.Error(t, pusher.ValidateConfig(Config{URL: "127.0.0.1:25", Key: "u", Secret: ""}))
-	require.NoError(t, pusher.ValidateConfig(Config{URL: "127.0.0.1:25", Key: "u", Secret: "p"}))
+	require.Error(t, pusher.ValidateConfig(Config{URL: "127.0.0.1:25", Key: "sender@example.com", Secret: ""}))
+	require.NoError(t, pusher.ValidateConfig(Config{URL: "127.0.0.1:25", Key: "sender@example.com", Secret: "p"}))
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -72,17 +122,20 @@ func TestEmailPusher_SendAndValidate(t *testing.T) {
 		Key:     "sender@example.com",
 		Secret:  "secret",
 	}, "ops@example.com", map[string]any{
-		"title":   "Alert<script>x</script>\r\nBcc: evil@example.com",
-		"content": "Disk full <img src=x onerror=alert(1)>",
-	}, "", map[string]any{"from_name": "OpenFlare"})
+		"title":   "Daily status\r\nReport & summary",
+		"content": "Disk free < 10% & decreasing\nReview storage",
+	}, "", map[string]any{"from_name": "OpenFlare, Operations"})
 	require.NoError(t, err)
 
 	rawMsg := <-received
-	headers, _, _ := strings.Cut(rawMsg, "\n\n")
-	require.Contains(t, headers, "Subject: Alert<script>x</script>Bcc: evil@example.com")
-	require.NotContains(t, headers, "\nBcc: evil@example.com")
-	require.Contains(t, headers, "From: OpenFlare <sender@example.com>")
-	require.Contains(t, rawMsg, "&lt;script&gt;x&lt;/script&gt;")
-	require.Contains(t, rawMsg, "Disk full &lt;img src=x onerror=alert(1)&gt;")
-	require.NotContains(t, rawMsg, "<img src=x")
+	message, err := netmail.ReadMessage(strings.NewReader(rawMsg))
+	require.NoError(t, err)
+	require.Equal(t, "Daily statusReport & summary", message.Header.Get("Subject"))
+	from, err := netmail.ParseAddress(message.Header.Get("From"))
+	require.NoError(t, err)
+	require.Equal(t, "OpenFlare, Operations", from.Name)
+	require.Equal(t, "sender@example.com", from.Address)
+	require.Equal(t, "ops@example.com", message.Header.Get("To"))
+	require.Contains(t, rawMsg, "Report &amp; summary")
+	require.Contains(t, rawMsg, "Disk free &lt; 10% &amp; decreasing<br/>Review storage")
 }

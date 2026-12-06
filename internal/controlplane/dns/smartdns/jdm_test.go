@@ -6,6 +6,7 @@ package smartdns
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,9 +156,51 @@ func TestValidateJDMRejectsCyclesAndBrokenGraphs(t *testing.T) {
 	_, err := ValidateJDMJSON(cycle)
 	require.Error(t, err)
 
+	backEdge := `{"nodes":[{"id":"in","type":"inputNode"},{"id":"a","type":"expressionNode"},{"id":"b","type":"expressionNode"},{"id":"out","type":"outputNode"}],"edges":[{"sourceId":"in","targetId":"a"},{"sourceId":"a","targetId":"out"},{"sourceId":"a","targetId":"b"},{"sourceId":"b","targetId":"a"}]}`
+	_, err = ValidateJDMJSON(backEdge)
+	require.EqualError(t, err, PolicyGraphInvalidMessage)
+
 	missingOutput := `{"nodes":[{"id":"in","name":"In","type":"inputNode"}],"edges":[]}`
 	_, err = ValidateJDMJSON(missingOutput)
 	require.Error(t, err)
+}
+
+func TestJDMDocumentByteLimit(t *testing.T) {
+	preset, err := CompilePresetJDM(model.DNSPolicyStrategySmart, DefaultPolicyConfig(model.DNSPolicyStrategySmart))
+	require.NoError(t, err)
+	atLimit := preset + strings.Repeat(" ", maxJDMDocumentBytes-len(preset))
+	_, err = ValidateJDMJSON(atLimit)
+	require.NoError(t, err)
+	_, err = ValidateJDMJSON(atLimit + " ")
+	require.EqualError(t, err, PolicyGraphInvalidMessage)
+}
+
+func TestJDMConditionLimits(t *testing.T) {
+	atDepthLimit := strings.Repeat("(", maxJDMConditionDepth) + "not !true" + strings.Repeat(")", maxJDMConditionDepth)
+	matched, err := evalCondition(atDepthLimit, EvalContext{})
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	switchContent := func(condition string) JDMSwitchContent {
+		return JDMSwitchContent{Statements: []JDMStatement{{ID: "case", Condition: condition}}}
+	}
+	require.NoError(t, validateJDMSwitchNode(switchContent(atDepthLimit)))
+	tooDeep := "(" + atDepthLimit + ")"
+	require.EqualError(t, validateJDMSwitchNode(switchContent(tooDeep)), PolicyGraphInvalidMessage)
+	_, err = evalCondition(tooDeep, EvalContext{})
+	require.ErrorContains(t, err, "nested too deeply")
+
+	atByteLimit := "domain == '" + strings.Repeat("x", maxJDMConditionBytes-len("domain == ''")) + "'"
+	require.NoError(t, validateJDMSwitchNode(switchContent(atByteLimit)))
+	_, err = evalCondition(atByteLimit[:len(atByteLimit)-1]+"x'", EvalContext{})
+	require.ErrorContains(t, err, "too large")
+}
+
+func TestJDMLegacyQueueOrder(t *testing.T) {
+	raw := `{"nodes":[{"id":"in","type":"inputNode"},{"id":"a","type":"expressionNode"},{"id":"b","type":"expressionNode"},{"id":"merge","type":"expressionNode"},{"id":"out","type":"outputNode"}],"edges":[{"sourceId":"in","targetId":"a"},{"sourceId":"in","targetId":"b"},{"sourceId":"a","targetId":"merge"},{"sourceId":"b","targetId":"merge"},{"sourceId":"merge","targetId":"out"}]}`
+	decision, err := EvaluateJDM(raw, PolicyDecision{}, EvalContext{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"in", "a", "b", "merge", "merge", "out"}, decision.MatchedNodes)
 }
 
 func TestVisualBranchRouting(t *testing.T) {

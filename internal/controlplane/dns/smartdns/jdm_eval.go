@@ -13,6 +13,9 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
+// A single-path graph cannot reach this limit; legacy branching graphs get extra headroom.
+const maxJDMEvaluationVisits = 2 * maxJDMDocumentEdges
+
 // EvaluateJDM evaluates a compiled JDM document against an EvalContext, returning resolved policy parameters.
 func EvaluateJDM(jdmJSON string, base PolicyDecision, ctx EvalContext) (PolicyDecision, error) {
 	doc, err := ValidateJDMJSON(jdmJSON)
@@ -26,9 +29,10 @@ func EvaluateJDM(jdmJSON string, base PolicyDecision, ctx EvalContext) (PolicyDe
 	queue := []string{inputID}
 	visitedOrder := make([]string, 0, len(doc.Nodes))
 
-	for len(queue) > 0 {
-		currID := queue[0]
-		queue = queue[1:]
+	// Keep breadth-first order, including repeated visits on legacy graphs, but
+	// cap the cumulative queue so converging paths cannot multiply work without bound.
+	for head := 0; head < len(queue); head++ {
+		currID := queue[head]
 		node, ok := byID[currID]
 		if !ok {
 			continue
@@ -43,6 +47,9 @@ func EvaluateJDM(jdmJSON string, base PolicyDecision, ctx EvalContext) (PolicyDe
 		queue, stepErr = stepJDMNode(node, outEdges[node.ID], queue, &res, ctx, doc.Request)
 		if stepErr != nil {
 			return res, stepErr
+		}
+		if len(queue) > maxJDMEvaluationVisits {
+			return base, fmt.Errorf("SmartDNS decision exceeded its evaluation visit limit")
 		}
 	}
 	if doc.Request != nil {

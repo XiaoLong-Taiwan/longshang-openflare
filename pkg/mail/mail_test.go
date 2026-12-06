@@ -7,12 +7,30 @@ package mail
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"net"
 	"net/textproto"
+	"strings"
 	"testing"
 )
 
 func TestSendMailMock(t *testing.T) {
+	t.Run("send", func(t *testing.T) {
+		testSendMailMock(t, SendMail)
+	})
+	t.Run("with log", func(t *testing.T) {
+		testSendMailMock(t, func(ctx context.Context, cfg Config, to, subject, body string) error {
+			log, err := SendMailWithLog(ctx, cfg, to, subject, body)
+			if err == nil && !strings.Contains(log, "Mail sent successfully!") {
+				t.Errorf("missing successful delivery in log: %s", log)
+			}
+			return err
+		})
+	})
+}
+
+func testSendMailMock(t *testing.T, send func(context.Context, Config, string, string, string) error) {
+	t.Helper()
 	// Start a mock SMTP server
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -85,9 +103,85 @@ func TestSendMailMock(t *testing.T) {
 		Password: "password",
 	}
 
-	err = SendMail(context.Background(), cfg, "recipient@example.com", "Test Subject", "<h1>Test Body</h1>")
+	err = send(context.Background(), cfg, "recipient@example.com", "Test Subject", "<h1>Test Body</h1>")
 	if err != nil {
 		t.Errorf("failed to send mail: %v", err)
+	}
+}
+
+func TestValidateSMTPAddress(t *testing.T) {
+	tests := []struct {
+		name  string
+		host  string
+		port  int
+		valid bool
+	}{
+		{"DNS host", "smtp.example.com", 587, true},
+		{"local host", "localhost", 25, true},
+		{"IPv4", "127.0.0.1", 465, true},
+		{"IPv6", "::1", 587, true},
+		{"absolute DNS host", "smtp.example.com.", 587, true},
+		{"missing host", "", 587, false},
+		{"empty DNS label", "smtp..example.com", 587, false},
+		{"host with spaces", "mail server", 587, false},
+		{"host with port", "smtp.example.com:587", 587, false},
+		{"zero port", "smtp.example.com", 0, false},
+		{"out of range port", "smtp.example.com", 65536, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := ValidateSMTPAddress(tt.host, tt.port); (err == nil) != tt.valid {
+				t.Errorf("ValidateSMTPAddress(%q, %d) returned %v; valid = %t", tt.host, tt.port, err, tt.valid)
+			}
+		})
+	}
+}
+
+func TestParseMailbox(t *testing.T) {
+	tests := []struct {
+		address string
+		valid   bool
+	}{
+		{"recipient@example.com", true},
+		{"support+daily@example.com", true},
+		{`"Support Desk"@example.com`, true},
+		{"operator@localhost", true},
+		{"", false},
+		{"recipient", false},
+		{"recipient@", false},
+		{"recipient@ example.com", false},
+		{"Recipient <recipient@example.com>", false},
+		{"first@example.com, second@example.com", false},
+	}
+	for _, tt := range tests {
+		if _, err := ParseMailbox(tt.address); (err == nil) != tt.valid {
+			t.Errorf("ParseMailbox(%q) returned %v; valid = %t", tt.address, err, tt.valid)
+		}
+	}
+}
+
+func TestSMTPTLSConfig(t *testing.T) {
+	const host = "smtp.example.com"
+	cfg := smtpTLSConfig(host)
+	if cfg.ServerName != host || cfg.InsecureSkipVerify || cfg.RootCAs != nil || cfg.MinVersion < tls.VersionTLS12 {
+		t.Fatal("SMTP TLS must verify the server name using the system trust store and TLS 1.2 or newer")
+	}
+}
+
+func TestSendMailValidation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := Config{Host: "localhost", Port: smtpSSLPort, Username: "sender@example.com", Password: "password"}
+	const recipient = "recipient"
+	if err := SendMailHTML(ctx, cfg, recipient, "Test Subject", "Test Body"); err == nil || !strings.Contains(err.Error(), "SMTP recipient") {
+		t.Fatalf("expected recipient validation error, got %v", err)
+	}
+	log, err := SendMailWithLog(ctx, cfg, recipient, "Test Subject", "Test Body")
+	if err == nil || !strings.Contains(err.Error(), "SMTP recipient") {
+		t.Fatalf("expected recipient validation error with log, got %v", err)
+	}
+	if !strings.Contains(log, "[Error]") || strings.Contains(log, "Connecting to") {
+		t.Fatalf("expected validation error before connecting, got %q", log)
 	}
 }
 
@@ -98,7 +192,7 @@ func TestSanitizeHeaderValue(t *testing.T) {
 		want  string
 	}{
 		{"plain", "System Notification", "System Notification"},
-		{"crlf stripped", "alert\r\nBcc: attacker@example.com", "alertBcc: attacker@example.com"},
+		{"crlf stripped", "Daily\r\nReport", "DailyReport"},
 		{"cr stripped", "a\rb", "ab"},
 		{"lf stripped", "a\nb", "ab"},
 	}

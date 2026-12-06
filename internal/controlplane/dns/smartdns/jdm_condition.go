@@ -42,8 +42,17 @@ type condToken struct {
 	val  string
 }
 
+const (
+	maxJDMConditionBytes = 64 << 10
+	maxJDMConditionDepth = 128
+)
+
 func parseConditionTokens(expr string) ([]condToken, error) {
+	if len(expr) > maxJDMConditionBytes {
+		return nil, fmt.Errorf("SmartDNS condition is too large")
+	}
 	var tokens []condToken
+	depth := 0
 	i := 0
 	for i < len(expr) {
 		ch := expr[i]
@@ -54,6 +63,15 @@ func parseConditionTokens(expr string) ([]condToken, error) {
 		tok, nextIdx, err := nextConditionToken(expr, i)
 		if err != nil {
 			return nil, err
+		}
+		switch tok.kind {
+		case tokKindLParen:
+			depth++
+			if depth > maxJDMConditionDepth {
+				return nil, fmt.Errorf("SmartDNS condition is nested too deeply")
+			}
+		case tokKindRParen:
+			depth = max(0, depth-1)
 		}
 		tokens = append(tokens, tok)
 		i = nextIdx
@@ -214,6 +232,7 @@ type condParser struct {
 	tokens []condToken
 	pos    int
 	ctx    EvalContext
+	depth  int
 }
 
 func (p *condParser) peek() (condToken, bool) {
@@ -273,12 +292,13 @@ func (p *condParser) parseAnd() (bool, error) {
 }
 
 func (p *condParser) parseUnary() (bool, error) {
-	if tok, ok := p.peek(); ok && tok.kind == tokKindOp && tok.val == "!" {
+	negated := false
+	for tok, ok := p.peek(); ok && tok.kind == tokKindOp && tok.val == "!"; tok, ok = p.peek() {
 		p.pos++
-		val, err := p.parseUnary()
-		return !val, err
+		negated = !negated
 	}
-	return p.parsePrimary()
+	val, err := p.parsePrimary()
+	return val != negated, err
 }
 
 func (p *condParser) parsePrimary() (bool, error) {

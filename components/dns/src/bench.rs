@@ -332,6 +332,8 @@ async fn blast_udp(
 }
 
 pub async fn run_bench(args: BenchArgs) -> Result<()> {
+    const ROUNDS: usize = 5;
+
     let concurrency = args.concurrency.max(1);
     let queries = args.queries.max(concurrency * 10);
 
@@ -356,10 +358,6 @@ pub async fn run_bench(args: BenchArgs) -> Result<()> {
     )?);
     bare_server.register_socket(bare_sock);
 
-    blast_udp(bare_addr, packets.clone(), 256, concurrency.min(16)).await?;
-    let bare_elapsed = blast_udp(bare_addr, packets.clone(), queries, concurrency).await?;
-    bare_server.shutdown_gracefully().await?;
-
     // 2. SmartDNS handler (L1 AnswerCache + SnapshotStore + QualityOracle + zen-engine + GeoLookup + RRL bypassed).
     let snap = CompiledSnapshot::from_envelope(build_bench_snapshot());
     let store = Arc::new(SnapshotStore::with_snapshot(snap));
@@ -375,17 +373,36 @@ pub async fn run_bench(args: BenchArgs) -> Result<()> {
     let mut sdns_server = Server::new(sdns_handler);
     sdns_server.register_socket(sdns_sock);
 
+    blast_udp(bare_addr, packets.clone(), 256, concurrency.min(16)).await?;
     prime_udp(sdns_addr, packets.clone(), concurrency.min(16)).await?;
     blast_udp(sdns_addr, packets.clone(), 256, concurrency.min(16)).await?;
-    let sdns_elapsed = blast_udp(sdns_addr, packets.clone(), queries, concurrency).await?;
+
+    // Alternate the order so one handler does not always run first. Use the
+    // median paired ratio to limit the impact of scheduler outliers.
+    let measure = |addr| blast_udp(addr, packets.clone(), queries, concurrency);
+    let mut samples = [(Duration::ZERO, Duration::ZERO); ROUNDS];
+    for (round, (bare, smart)) in samples.iter_mut().enumerate() {
+        if round % 2 == 0 {
+            *bare = measure(bare_addr).await?;
+            *smart = measure(sdns_addr).await?;
+        } else {
+            *smart = measure(sdns_addr).await?;
+            *bare = measure(bare_addr).await?;
+        }
+    }
+    bare_server.shutdown_gracefully().await?;
     sdns_server.shutdown_gracefully().await?;
 
+    let throughput_ratio =
+        |(bare, smart): (Duration, Duration)| bare.as_secs_f64() / smart.as_secs_f64();
+    samples.sort_unstable_by(|&a, &b| throughput_ratio(a).total_cmp(&throughput_ratio(b)));
+    let (bare_elapsed, sdns_elapsed) = samples[ROUNDS / 2];
     let bare_qps = queries as f64 / bare_elapsed.as_secs_f64();
     let sdns_qps = queries as f64 / sdns_elapsed.as_secs_f64();
-    let ratio = sdns_qps / bare_qps;
+    let ratio = throughput_ratio((bare_elapsed, sdns_elapsed));
 
     println!(
-        "SmartDNS Bench (queries={queries}, concurrency={concurrency}):\n  bare_hickory_qps = {:.1} ({:.1} ms)\n  smartdns_qps     = {:.1} ({:.1} ms)\n  ratio            = {:.3} ({:.1}%)\n  cache_hits       = {} / {}",
+        "SmartDNS Bench (queries={queries}, concurrency={concurrency}, median of {ROUNDS} rounds):\n  bare_hickory_qps = {:.1} ({:.1} ms)\n  smartdns_qps     = {:.1} ({:.1} ms)\n  ratio            = {:.3} ({:.1}%)\n  cache_hits       = {} / {}",
         bare_qps,
         bare_elapsed.as_secs_f64() * 1000.0,
         sdns_qps,
