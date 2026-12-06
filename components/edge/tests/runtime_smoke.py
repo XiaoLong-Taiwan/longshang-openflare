@@ -2950,11 +2950,11 @@ def main(binary):
                                        modified_unix=1700000000, descriptor=description)
                 second_release = dict(metadata, ofpd_release=second_delivery)
                 server.pages_catalog = True
+                wait_for(lambda: "pages-delivery.v1" in server.pulls)
                 server.pages = archive, second_release
                 active_ofpd = path / "pages" / "ofpd-releases.json"
                 wait_for(lambda: active_ofpd.is_file() and
                          json.loads(active_ofpd.read_text())["10"]["deployment_id"] == 2)
-                assert "pages-delivery.v1" in server.pulls
                 assert server.direct_ofpd_reads and server.pages_origin_grants == [2]
                 after_publish = len(server.ofpd_reads)
                 page_sha = hashlib.sha256(b"second page").hexdigest()
