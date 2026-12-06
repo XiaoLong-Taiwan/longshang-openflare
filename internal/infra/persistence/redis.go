@@ -85,6 +85,7 @@ func init() {
 	// OpenTelemetry 追踪（UniversalClient 兼容）
 	if err := redisotel.InstrumentTracing(
 		Redis,
+		redisotel.WithDBStatement(false),
 		redisotel.WithAttributes(
 			attribute.String("db.instance", strconv.Itoa(cfg.DB)),
 			attribute.String("db.ip", strings.Join(cfg.Addrs, ",")),

@@ -14,18 +14,23 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/Rain-kl/OpenFlare/internal/integration/artifactfetch"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/pagesarchive"
 	"github.com/Rain-kl/OpenFlare/pkg/httppool"
 )
 
 const (
+	// RemoteNetworkPolicyPublic limits downloads to public addresses.
+	RemoteNetworkPolicyPublic = "public"
+	// RemoteNetworkPolicyTrustedInternal permits an operator-managed internal source.
+	RemoteNetworkPolicyTrustedInternal = "trusted_internal"
+
 	remoteSourceDownloadTimeout       = 10 * time.Minute
 	remoteSourceResponseHeaderTimeout = 30 * time.Second
 	remoteSourceDialTimeout           = 30 * time.Second
@@ -58,8 +63,20 @@ const (
 // RemoteSourceRequest describes one immutable Remote URL package fetch.
 type RemoteSourceRequest struct {
 	URL             string
-	AllowInsecure   bool
+	NetworkPolicy   string
+	AllowInsecure   bool // TLS certificate verification only.
 	MaxPackageBytes int64
+}
+
+func normalizeRemoteNetworkPolicy(value string) (string, error) {
+	switch strings.TrimSpace(value) {
+	case "", RemoteNetworkPolicyPublic:
+		return RemoteNetworkPolicyPublic, nil
+	case RemoteNetworkPolicyTrustedInternal:
+		return RemoteNetworkPolicyTrustedInternal, nil
+	default:
+		return "", errRemoteSourceNetworkPolicy
+	}
 }
 
 // SourceCandidate is a constrained, immutable archive downloaded to a
@@ -87,12 +104,8 @@ func (candidate *SourceCandidate) Cleanup() error {
 	return errRemoteProviderCleanupFailed
 }
 
-type remoteSourceResolver interface {
-	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
-}
-
 type remoteSourceDependencies struct {
-	resolver    remoteSourceResolver
+	resolver    artifactfetch.Resolver
 	dialContext func(context.Context, string, string) (net.Conn, error)
 	createTemp  func(string, string) (*os.File, error)
 }
@@ -120,16 +133,20 @@ func fetchRemoteSource(ctx context.Context, request RemoteSourceRequest, depende
 	if dependencies.dialContext == nil || dependencies.createTemp == nil {
 		return nil, errRemoteProviderDownloadFailed
 	}
+	policy, err := normalizeRemoteNetworkPolicy(request.NetworkPolicy)
+	if err != nil {
+		return nil, err
+	}
 	parsed, err := parseRemoteSourceURL(request.URL)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateRemoteSourceTarget(ctx, parsed); err != nil {
+	if err := validateRemoteSourceNetwork(ctx, parsed, policy, dependencies.resolver); err != nil {
 		return nil, sanitizeRemoteProviderError(ctx, err)
 	}
 
 	safeLabel, namedFormat := remoteSourceLabel(parsed)
-	client := newRemoteSourceClient(request.AllowInsecure, dependencies)
+	client := newRemoteSourceClient(policy, request.AllowInsecure, dependencies)
 	defer client.CloseIdleConnections()
 	response, err := requestRemoteSource(ctx, client, parsed)
 	if err != nil {
@@ -169,7 +186,18 @@ func fetchRemoteSource(ctx context.Context, request RemoteSourceRequest, depende
 	}, nil
 }
 
-func newRemoteSourceClient(allowInsecure bool, dependencies remoteSourceDependencies) *http.Client {
+func newRemoteSourceClient(policy string, allowInsecure bool, dependencies remoteSourceDependencies) *http.Client {
+	dialContext := dependencies.dialContext
+	if policy != RemoteNetworkPolicyTrustedInternal {
+		dialPublic := artifactfetch.PublicDialer(dependencies.resolver, dialContext)
+		// Bound DNS resolution as well as the TCP connection attempt.
+		dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, remoteSourceDialTimeout)
+			defer cancel()
+			return dialPublic(ctx, network, address)
+		}
+	}
+
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if allowInsecure {
 		// Explicit administrator choice for self-signed or private CA endpoints.
@@ -180,7 +208,7 @@ func newRemoteSourceClient(allowInsecure bool, dependencies remoteSourceDependen
 		Timeout: remoteSourceDownloadTimeout,
 		Transport: httppool.NewTransport(httppool.TransportOptions{
 			Proxy:                 nil,
-			DialContext:           dependencies.dialContext,
+			DialContext:           dialContext,
 			TLSClientConfig:       tlsConfig,
 			ResponseHeaderTimeout: remoteSourceResponseHeaderTimeout,
 			TraceFilter:           remoteSourceTraceFilter,
@@ -191,7 +219,10 @@ func newRemoteSourceClient(allowInsecure bool, dependencies remoteSourceDependen
 			return errRemoteProviderRedirectLimit
 		}
 		stripRemoteSourceRedirectHeaders(next)
-		if err := validateRemoteSourceTarget(next.Context(), next.URL); err != nil {
+		if !validRemoteSourceURL(next.URL) {
+			return errRemoteSourceURLInvalid
+		}
+		if err := validateRemoteSourceNetwork(next.Context(), next.URL, policy, dependencies.resolver); err != nil {
 			return err
 		}
 		applyRemoteSourceHeaders(next)
@@ -203,17 +234,14 @@ func newRemoteSourceClient(allowInsecure bool, dependencies remoteSourceDependen
 func requestRemoteSource(ctx context.Context, client *http.Client, parsed *url.URL) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return nil, newValidationError(errPagesSourceRemoteURLInvalid)
+		return nil, errRemoteSourceURLInvalid
 	}
 	applyRemoteSourceHeaders(request)
-	response, err := client.Do(request) //nolint:gosec // scheme and every dial target are validated above
-	if err == nil {
-		return response, nil
+	response, err := client.Do(request) //nolint:gosec // the client enforces the configured target policy and validates every redirect
+	if err != nil {
+		return nil, sanitizeRemoteProviderError(ctx, err)
 	}
-	if response != nil && response.Body != nil {
-		_ = response.Body.Close()
-	}
-	return nil, sanitizeRemoteProviderError(ctx, err)
+	return response, nil
 }
 
 func applyRemoteSourceHeaders(request *http.Request) {
@@ -236,15 +264,13 @@ func remoteSourceTraceFilter(request *http.Request) bool {
 	return request.URL == nil || request.URL.RawQuery == ""
 }
 
-func validateRemoteSourceTarget(_ context.Context, target *url.URL) error {
-	if target == nil || target.User != nil || target.Fragment != "" || target.Opaque != "" {
-		return newValidationError(errPagesSourceRemoteURLInvalid)
+func validateRemoteSourceNetwork(ctx context.Context, target *url.URL, policy string, resolver artifactfetch.Resolver) error {
+	if policy == RemoteNetworkPolicyTrustedInternal {
+		return nil
 	}
-	scheme := strings.ToLower(strings.TrimSpace(target.Scheme))
-	if (scheme != remoteSourceSchemeHTTP && scheme != remoteSourceSchemeHTTPS) || strings.TrimSpace(target.Hostname()) == "" {
-		return newValidationError(errPagesSourceRemoteURLInvalid)
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(ctx, remoteSourceDialTimeout)
+	defer cancel()
+	return artifactfetch.ValidateTarget(ctx, target, resolver, true) // Pages supports public HTTP and HTTPS.
 }
 
 func streamRemoteSourcePackage(
@@ -388,7 +414,11 @@ func sanitizeRemoteProviderError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%w: %w", errRemoteProviderDownloadFailed, ctxErr)
 	}
+	if errors.Is(err, artifactfetch.ErrBlockedTarget) {
+		return errRemoteSourcePublicTarget
+	}
 	for _, safeError := range []error{
+		errRemoteSourceURLInvalid,
 		errRemoteProviderInvalidLimit,
 		errRemoteProviderRedirectLimit,
 		errRemoteProviderTooLarge,

@@ -18,13 +18,7 @@ import (
 func TestSourceLeaseHeartbeatRenewsAndCancelsOnOwnershipLoss(t *testing.T) {
 	ctx := setupPagesSourceTest(t)
 	project := mustCreatePagesSourceProject(t, ctx, "lease-heartbeat")
-	source, _ := mustConfigureRemoteSource(
-		t,
-		ctx,
-		project.ID,
-		"https://example.com/site.zip",
-		false,
-	)
+	source, _ := mustConfigureRemoteSource(t, ctx, project.ID, "https://example.com/site.zip", "")
 	snapshot, outcome, err := acquireSourceLease(ctx, source.ID, source.ConfigVersion, sourceActionSync)
 	if err != nil || outcome != sourceLeaseAcquired || snapshot == nil {
 		t.Fatalf("acquireSourceLease(heartbeat) = (%+v, %q, %v), want acquired", snapshot, outcome, err)
@@ -79,13 +73,7 @@ func TestSourceLeaseHeartbeatRenewsAndCancelsOnOwnershipLoss(t *testing.T) {
 func TestAcquireSourceLeaseConcurrentOnlyOneOwner(t *testing.T) {
 	ctx := setupPagesSourceTest(t)
 	project := mustCreatePagesSourceProject(t, ctx, "lease-concurrent")
-	source, _ := mustConfigureRemoteSource(
-		t,
-		ctx,
-		project.ID,
-		"https://example.com/site.zip",
-		false,
-	)
+	source, _ := mustConfigureRemoteSource(t, ctx, project.ID, "https://example.com/site.zip", "")
 	type leaseResult struct {
 		snapshot *sourceExecutionSnapshot
 		outcome  sourceLeaseOutcome
@@ -134,13 +122,7 @@ func TestAcquireSourceLeaseConcurrentOnlyOneOwner(t *testing.T) {
 func TestAcquireSourceLeaseMutualExclusionExpiryAndTerminalOwnership(t *testing.T) {
 	ctx := setupPagesSourceTest(t)
 	project := mustCreatePagesSourceProject(t, ctx, "lease-cas")
-	source, _ := mustConfigureRemoteSource(
-		t,
-		ctx,
-		project.ID,
-		"https://example.com/site.zip",
-		false,
-	)
+	source, _ := mustConfigureRemoteSource(t, ctx, project.ID, "https://example.com/site.zip", "")
 
 	first, outcome, err := acquireSourceLease(ctx, source.ID, source.ConfigVersion, sourceActionSync)
 	if err != nil {
@@ -235,7 +217,7 @@ func TestSourceConfigAndProjectContentChangesFenceLease(t *testing.T) {
 		ctx,
 		project.ID,
 		"https://example.com/site.zip?token=first",
-		false,
+		"",
 	)
 
 	configSnapshot, outcome, err := acquireSourceLease(ctx, source.ID, source.ConfigVersion, sourceActionSync)
@@ -243,9 +225,9 @@ func TestSourceConfigAndProjectContentChangesFenceLease(t *testing.T) {
 		t.Fatalf("acquireSourceLease(config fence) = (%+v, %q, %v), want acquired", configSnapshot, outcome, err)
 	}
 	if _, err := UpdateSource(ctx, project.ID, SourceUpdateInput{
-		SourceType:    PagesSourceTypeRemoteURL,
-		RemoteURL:     "https://example.com/site.zip?token=second",
-		AllowInsecure: false,
+		SourceType:          PagesSourceTypeRemoteURL,
+		RemoteURL:           "https://example.com/site.zip?token=first",
+		RemoteNetworkPolicy: RemoteNetworkPolicyTrustedInternal,
 	}); err != nil {
 		t.Fatalf("UpdateSource(config fence) error = %v, want nil", err)
 	}
@@ -270,6 +252,9 @@ func TestSourceConfigAndProjectContentChangesFenceLease(t *testing.T) {
 	contentSnapshot, outcome, err := acquireSourceLease(ctx, source.ID, updatedSource.ConfigVersion, sourceActionSync)
 	if err != nil || outcome != sourceLeaseAcquired {
 		t.Fatalf("acquireSourceLease(content fence) = (%+v, %q, %v), want acquired", contentSnapshot, outcome, err)
+	}
+	if contentSnapshot.RemoteNetworkPolicy != RemoteNetworkPolicyTrustedInternal || contentSnapshot.AllowInsecure {
+		t.Fatalf("expected trusted internal policy with TLS verification, got %q (skip TLS: %v)", contentSnapshot.RemoteNetworkPolicy, contentSnapshot.AllowInsecure)
 	}
 	if _, err := UpdateProject(ctx, project.ID, Input{
 		Name:      project.Name,

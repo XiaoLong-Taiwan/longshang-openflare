@@ -49,7 +49,8 @@ const (
 type SourceUpdateInput struct {
 	SourceType           string `json:"source_type"`
 	RemoteURL            string `json:"remote_url"`
-	AllowInsecure        bool   `json:"allow_insecure"`
+	RemoteNetworkPolicy  string `json:"remote_network_policy,omitempty" enums:"public,trusted_internal" default:"public"`
+	AllowInsecure        bool   `json:"allow_insecure"` // Skip TLS certificate verification.
 	RepositoryURL        string `json:"repository_url"`
 	ReleaseSelector      string `json:"release_selector"`
 	ReleaseTag           string `json:"release_tag"`
@@ -69,6 +70,7 @@ type SourceRevisionView struct {
 type SourceView struct {
 	SourceType           string              `json:"source_type"`
 	RemoteURL            string              `json:"remote_url,omitempty"`
+	RemoteNetworkPolicy  string              `json:"remote_network_policy,omitempty" enums:"public,trusted_internal"`
 	AllowInsecure        bool                `json:"allow_insecure,omitempty"`
 	GitHubRepository     string              `json:"github_repository,omitempty"`
 	ReleaseSelector      string              `json:"release_selector,omitempty"`
@@ -114,6 +116,7 @@ type sourceDetail struct {
 
 type remoteSourceConfig struct {
 	URL           string
+	NetworkPolicy string
 	AllowInsecure bool
 	Identity      string
 }
@@ -205,7 +208,7 @@ func updateRemoteSourceTx(txCtx context.Context, projectID uint, input SourceUpd
 	if err != nil {
 		return false, err
 	}
-	config, err := buildRemoteSourceConfig(existing, hasExisting, input)
+	config, err := buildRemoteSourceConfig(input)
 	if err != nil {
 		return false, err
 	}
@@ -226,11 +229,7 @@ func loadProjectSourceForUpdate(txCtx context.Context, projectID uint) (*store.P
 	return source, true, nil
 }
 
-func buildRemoteSourceConfig(
-	_ *store.PagesProjectSource,
-	_ bool,
-	input SourceUpdateInput,
-) (remoteSourceConfig, error) {
+func buildRemoteSourceConfig(input SourceUpdateInput) (remoteSourceConfig, error) {
 	remoteURL := strings.TrimSpace(input.RemoteURL)
 	if remoteURL == "" {
 		return remoteSourceConfig{}, newValidationError(errPagesSourceRemoteURLRequired)
@@ -239,8 +238,13 @@ func buildRemoteSourceConfig(
 	if err != nil {
 		return remoteSourceConfig{}, err
 	}
+	policy, err := normalizeRemoteNetworkPolicy(input.RemoteNetworkPolicy)
+	if err != nil {
+		return remoteSourceConfig{}, err
+	}
 	return remoteSourceConfig{
 		URL:           remoteURL,
+		NetworkPolicy: policy,
 		AllowInsecure: input.AllowInsecure,
 		Identity:      remoteSourceIdentity(parsedURL),
 	}, nil
@@ -251,6 +255,7 @@ func createRemoteSourceTx(txCtx context.Context, projectID uint, config remoteSo
 		ProjectID:            projectID,
 		SourceType:           PagesSourceTypeRemoteURL,
 		RemoteURL:            config.URL,
+		RemoteNetworkPolicy:  config.NetworkPolicy,
 		AllowInsecure:        config.AllowInsecure,
 		AutoUpdateEnabled:    false,
 		CheckIntervalMinutes: 0,
@@ -282,6 +287,7 @@ func updateExistingRemoteSourceTx(
 	if err := store.UpdatePagesProjectSourceTx(txCtx, existing, map[string]any{
 		"source_type":                 PagesSourceTypeRemoteURL,
 		"remote_url":                  config.URL,
+		sourceColumnNetworkPolicy:     config.NetworkPolicy,
 		"allow_insecure":              config.AllowInsecure,
 		"github_repository":           "",
 		"release_selector":            "",
@@ -300,6 +306,7 @@ func updateExistingRemoteSourceTx(
 func remoteSourceConfigChanged(existing *store.PagesProjectSource, config remoteSourceConfig) bool {
 	return existing.SourceType != PagesSourceTypeRemoteURL ||
 		existing.RemoteURL != config.URL ||
+		existing.RemoteNetworkPolicy != config.NetworkPolicy ||
 		existing.AllowInsecure != config.AllowInsecure ||
 		existing.GitHubRepository != "" ||
 		existing.ReleaseSelector != "" ||
@@ -371,17 +378,16 @@ func validateSourceUpdateInput(input SourceUpdateInput) error {
 
 func parseRemoteSourceURL(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
-		return nil, newValidationError(errPagesSourceRemoteURLInvalid)
-	}
-	parsed.Scheme = strings.ToLower(parsed.Scheme)
-	if parsed.Scheme != remoteSourceSchemeHTTP && parsed.Scheme != remoteSourceSchemeHTTPS {
-		return nil, newValidationError(errPagesSourceRemoteURLInvalid)
-	}
-	if strings.TrimSpace(parsed.Hostname()) == "" {
-		return nil, newValidationError(errPagesSourceRemoteURLInvalid)
+	if err != nil || !validRemoteSourceURL(parsed) {
+		return nil, errRemoteSourceURLInvalid
 	}
 	return parsed, nil
+}
+
+func validRemoteSourceURL(target *url.URL) bool {
+	return target != nil && target.User == nil && target.Fragment == "" && target.Opaque == "" &&
+		(target.Scheme == remoteSourceSchemeHTTP || target.Scheme == remoteSourceSchemeHTTPS) &&
+		strings.TrimSpace(target.Hostname()) != ""
 }
 
 func remoteSourceIdentity(parsed *url.URL) string {
@@ -426,6 +432,7 @@ func buildSourceView(source *store.PagesProjectSource, runtime *store.PagesProje
 	switch source.SourceType {
 	case PagesSourceTypeRemoteURL:
 		view.RemoteURL = source.RemoteURL
+		view.RemoteNetworkPolicy = source.RemoteNetworkPolicy
 		view.AllowInsecure = source.AllowInsecure
 	case PagesSourceTypeGitHubRelease:
 		view.LastCheckedAt = runtime.LastCheckedAt

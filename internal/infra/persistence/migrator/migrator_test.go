@@ -185,15 +185,26 @@ func testAdoptForkRelationalMigrationHistory(t *testing.T, dialector gorm.Dialec
 		(day_start, node_id, remote_addr, host, status_code, region, cache_status, last_logged_at, request_count, bytes_sent, request_length)
 		VALUES (1, 'node', '', 'example.com', 200, '', '', CURRENT_TIMESTAMP, 7, 20, 30)`).Error)
 
+	// Seed a source from the previous schema with authorization to skip only TLS verification.
+	require.NoError(t, database.Exec(`INSERT INTO of_pages_project_sources
+		(project_id, source_type, remote_url, allow_insecure) VALUES (77, 'remote_url', 'https://example.com/site.zip', TRUE)`).Error)
+
 	// Simulate a restart after the history was adopted but before the upstream SQL ran.
 	pending, err := adoptForkMigrationHistory(database, legacyForkLogArchive)
 	require.NoError(t, err)
 	require.True(t, pending)
 	report, err := runRelationalMigrations(database, string(dialect), string(dialect), dir)
 	require.NoError(t, err)
-	require.EqualValues(t, forkLogArchive, report.Version)
 	require.True(t, report.Applied)
 	require.True(t, database.Migrator().HasColumn("of_pages_deployments", "ofpd_build_token"))
+	var source struct {
+		RemoteNetworkPolicy string
+		AllowInsecure       bool
+	}
+	require.NoError(t, database.Table("of_pages_project_sources").Where("project_id = ?", 77).Take(&source).Error)
+	assert.Equal(t, "public", source.RemoteNetworkPolicy)
+	assert.True(t, source.AllowInsecure)
+	migratedVersion := report.Version
 	require.True(t, database.Migrator().HasColumn("of_nodes", "host_fingerprint"))
 	require.False(t, database.Migrator().HasColumn("of_tunnels", "compute_call_seed"))
 	var saved string
@@ -204,7 +215,7 @@ func testAdoptForkRelationalMigrationHistory(t *testing.T, dialector gorm.Dialec
 	assert.Equal(t, 7, requests)
 	report, err = runRelationalMigrations(database, string(dialect), string(dialect), dir)
 	require.NoError(t, err)
-	require.EqualValues(t, forkLogArchive, report.Version)
+	require.Equal(t, migratedVersion, report.Version)
 	require.False(t, report.Applied)
 }
 

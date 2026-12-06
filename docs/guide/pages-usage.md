@@ -15,8 +15,12 @@
 | 来源 | 支持方式与限制 |
 | :--- | :--- |
 | 手动上传 | 上传 `zip`、`tar.gz`/`tgz`、`tar.xz`/`txz`、`tar.bz2`/`tbz2`、`tar` 或 `7z` 产物包生成不可变候选版本，并在历史记录中激活上线 |
-| Remote URL | 配置 HTTP(S) 下载地址并选择安全策略：`public`（默认拦截内网/回环/重绑定/自签 TLS）或 `trusted_internal`（需风险确认）；仅支持手动 **同步并发布** |
+| Remote URL | 配置 HTTP(S) 下载地址，手动 **同步并发布**。默认只访问公网地址，并验证 HTTPS 证书。 |
 | GitHub Release | 仅支持公开仓库，指定仓库 URL、资产文件名（区分大小写，默认 `dist.zip`）及模式：`Latest Release` 支持 `5–1440` 分钟定时检测（默认关闭自动更新）；`Fixed Tag` 仅支持手动检查与发布；已有 Tag 替换产物后会进入 **待确认** 状态 |
+
+公网限制适用于初始地址及每次重定向。已有内网来源需在部署源设置中打开 **信任内网来源**（`remote_network_policy: trusted_internal`），然后重新同步。**跳过 TLS 证书校验**（`allow_insecure`）只影响 HTTPS 证书校验，可独立设置。
+
+已弃用的一次性 URL 导入也使用相同默认值。依赖内网导入的脚本需将 `remote_network_policy` 设为 `trusted_internal`。仅在确需跳过证书校验时传入 `allow_insecure: true`。
 
 ![配置 Pages GitHub Release 部署来源](../assets/images/pages-deployment-source.png)
 

@@ -15,8 +15,12 @@ You can switch sources at any time without removing active or historical deploym
 | Source | Behavior & Restrictions |
 | :--- | :--- |
 | Manual Upload | Upload `zip`, `tar.gz`/`tgz`, `tar.xz`/`txz`, `tar.bz2`/`tbz2`, `tar`, or `7z` archives as immutable candidate versions, then activate from history |
-| Remote URL | Enter an HTTP(S) URL and select a network policy: `public` (blocks private/loopback/DNS rebinding/self-signed TLS) or `trusted_internal` (requires risk confirmation); supports manual **Sync and Publish** only |
+| Remote URL | Enter an HTTP(S) URL and use **Sync and Publish** manually. Downloads use public addresses and verify HTTPS certificates by default. |
 | GitHub Release | Public `github.com` repositories only; specify repo URL, exact asset filename (default `dist.zip`), and mode: **Latest release** (`5–1440` minute polling, auto-update off by default) or **Pinned tag** (manual only); replaced tag assets enter **Needs Confirmation** |
+
+The public-address policy applies to the initial URL and every redirect. For an existing internal source, enable **Trusted internal source** (`remote_network_policy: trusted_internal`) in the deployment source settings, then sync again. **Skip TLS certificate verification** (`allow_insecure`) is independent and leaves the network policy in effect.
+
+The deprecated one-time URL import uses the same defaults. Scripts importing from an internal network must set `remote_network_policy` to `trusted_internal`. Set `allow_insecure: true` only when certificate verification must be skipped.
 
 ![Pages GitHub Release deployment source configuration modal](../../assets/images/pages-deployment-source.png)
 

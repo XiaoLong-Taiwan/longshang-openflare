@@ -5,51 +5,23 @@ package pages
 
 import (
 	"context"
-	"net/url"
+	"errors"
 	"strings"
-
-	"github.com/Rain-kl/OpenFlare/internal/openflare/pagesarchive"
 )
 
-// downloadPagesPackageFromURL is the deprecated one-shot URL adapter. It uses
-// the same bounded downloader as persisted sources and allows insecure TLS for
-// operator-managed internal artifact services.
-func downloadPagesPackageFromURL(
-	ctx context.Context,
-	rawURL string,
-	maxPackageBytes int64,
-) (tempPath string, checksum string, size int64, format pagesarchive.Format, fileName string, err error) {
-	if _, err := parseAndValidatePagesDownloadURL(rawURL); err != nil {
-		return "", "", 0, "", "", err
-	}
-	candidate, err := FetchRemoteSource(ctx, RemoteSourceRequest{
-		URL:             strings.TrimSpace(rawURL),
-		AllowInsecure:   true,
-		MaxPackageBytes: maxPackageBytes,
-	})
-	if err != nil {
-		if strings.Contains(err.Error(), errPagesSourceRemoteURLInvalid) {
-			return "", "", 0, "", "", newValidationError(errPagesPackageURLInvalid)
-		}
-		return "", "", 0, "", "", err
-	}
-	// Ownership transfers to the existing one-shot caller, which removes the
-	// temporary file after the candidate deployment has been created.
-	return candidate.TempPath, candidate.Checksum, candidate.PackageSize, candidate.Format, candidate.SafeLabel, nil
-}
-
-func parseAndValidatePagesDownloadURL(raw string) (*url.URL, error) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
+// downloadPagesPackageFromURL adapts the deprecated one-shot import to the shared downloader.
+func downloadPagesPackageFromURL(ctx context.Context, input UploadFromURLInput, maxPackageBytes int64) (*SourceCandidate, error) {
+	if strings.TrimSpace(input.URL) == "" {
 		return nil, newValidationError(errPagesPackageURLRequired)
 	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.User != nil || parsed.Fragment != "" || parsed.Opaque != "" {
+	candidate, err := FetchRemoteSource(ctx, RemoteSourceRequest{
+		URL:             input.URL,
+		NetworkPolicy:   input.RemoteNetworkPolicy,
+		AllowInsecure:   input.AllowInsecure,
+		MaxPackageBytes: maxPackageBytes,
+	})
+	if errors.Is(err, errRemoteSourceURLInvalid) {
 		return nil, newValidationError(errPagesPackageURLInvalid)
 	}
-	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
-	if (scheme != remoteSourceSchemeHTTP && scheme != remoteSourceSchemeHTTPS) || strings.TrimSpace(parsed.Hostname()) == "" {
-		return nil, newValidationError(errPagesPackageURLInvalid)
-	}
-	return parsed, nil
+	return candidate, err
 }

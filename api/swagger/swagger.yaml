@@ -4071,6 +4071,7 @@ definitions:
   apps_openflare_pages.SourceUpdateInput:
     properties:
       allow_insecure:
+        description: Skip TLS certificate verification.
         type: boolean
       asset_name:
         type: string
@@ -4081,6 +4082,12 @@ definitions:
       release_selector:
         type: string
       release_tag:
+        type: string
+      remote_network_policy:
+        default: public
+        enum:
+        - public
+        - trusted_internal
         type: string
       remote_url:
         type: string
@@ -4126,6 +4133,11 @@ definitions:
         type: string
       release_tag:
         type: string
+      remote_network_policy:
+        enum:
+        - public
+        - trusted_internal
+        type: string
       remote_url:
         type: string
       source_type:
@@ -4137,6 +4149,15 @@ definitions:
     type: object
   apps_openflare_pages.UploadFromURLInput:
     properties:
+      allow_insecure:
+        description: Skip TLS certificate verification.
+        type: boolean
+      remote_network_policy:
+        default: public
+        enum:
+        - public
+        - trusted_internal
+        type: string
       url:
         type: string
     type: object
@@ -7187,6 +7208,11 @@ definitions:
       release_selector:
         type: string
       release_tag:
+        type: string
+      remote_network_policy:
+        enum:
+        - public
+        - trusted_internal
         type: string
       remote_url:
         type: string
@@ -21661,7 +21687,8 @@ paths:
       consumes:
       - application/json
       deprecated: true
-      description: 已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源
+      description: 已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure
+        分别控制内网访问和证书验证。不创建持久部署源。
       parameters:
       - description: 项目 ID
         in: path

@@ -140,10 +140,14 @@ func sourceHeartbeatOutcome(err error) (*sourceSyncOutcome, error) {
 	return nil, err
 }
 
-func recordSourceLeaseFailure(ctx context.Context, snapshot *sourceExecutionSnapshot) {
+func recordSourceLeaseFailure(ctx context.Context, snapshot *sourceExecutionSnapshot, cause error) {
 	cleanupCtx, cancel := sourceCleanupContext(ctx)
 	defer cancel()
-	if err := failSourceLease(cleanupCtx, snapshot, errPagesSourceSyncFailed); err != nil {
+	message := errPagesSourceSyncFailed
+	if errors.Is(cause, errRemoteSourcePublicTarget) {
+		message = errPagesSourcePublicTarget
+	}
+	if err := failSourceLease(cleanupCtx, snapshot, message); err != nil {
 		var sourceID uint
 		if snapshot != nil {
 			sourceID = snapshot.SourceID
@@ -171,7 +175,7 @@ func syncRemoteSourceWithTrigger(
 	}
 	defer func() {
 		if resultErr != nil {
-			recordSourceLeaseFailure(ctx, snapshot)
+			recordSourceLeaseFailure(ctx, snapshot, resultErr)
 		}
 	}()
 
@@ -272,6 +276,7 @@ func prepareRemoteSource(
 	task.AppendLog(ctx, "[download] Fetching remote deployment archive")
 	candidate, err := FetchRemoteSource(ctx, RemoteSourceRequest{
 		URL:             snapshot.RemoteURL,
+		NetworkPolicy:   snapshot.RemoteNetworkPolicy,
 		AllowInsecure:   snapshot.AllowInsecure,
 		MaxPackageBytes: limits.PackageBytes,
 	})

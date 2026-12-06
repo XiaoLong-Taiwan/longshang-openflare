@@ -471,7 +471,7 @@ func UploadDeploymentHandler(c *gin.Context) {
 
 // UploadDeploymentFromURLHandler 从 URL 下载并创建 Pages 部署。
 // @Summary 从 URL 导入 Pages 部署包
-// @Description 已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源
+// @Description 已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure 分别控制内网访问和证书验证。不创建持久部署源。
 // @Deprecated
 // @Tags openflare-pages
 // @Accept json
@@ -500,7 +500,7 @@ func UploadDeploymentFromURLHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	deployment, err := cppages.UploadDeploymentFromURL(c.Request.Context(), id, req.URL, actor)
+	deployment, err := cppages.UploadDeploymentFromURL(c.Request.Context(), id, req, actor)
 	if handleLogicError(c, err) {
 		return
 	}

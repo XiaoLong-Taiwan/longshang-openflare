@@ -106,13 +106,13 @@ func mustConfigureRemoteSource(
 	ctx context.Context,
 	projectID uint,
 	remoteURL string,
-	allowInsecure bool,
+	networkPolicy string,
 ) (*store.PagesProjectSource, *store.PagesProjectSourceRuntime) {
 	t.Helper()
 	_, err := UpdateSource(ctx, projectID, SourceUpdateInput{
-		SourceType:    PagesSourceTypeRemoteURL,
-		RemoteURL:     remoteURL,
-		AllowInsecure: allowInsecure,
+		SourceType:          PagesSourceTypeRemoteURL,
+		RemoteURL:           remoteURL,
+		RemoteNetworkPolicy: networkPolicy,
 	})
 	if err != nil {
 		t.Fatalf("UpdateSource(%d, %q) error = %v, want nil", projectID, remoteURL, err)
@@ -190,8 +190,11 @@ func TestRemoteSourceCRUDPreservesSecretAndResetsRuntimeByIdentity(t *testing.T)
 	ctx := setupPagesSourceTest(t)
 	project := mustCreatePagesSourceProject(t, ctx, "remote-crud")
 	firstURL := "https://Artifacts.Example.com:443/dist/site.zip?token=first-secret&expires=1"
-	source, runtime := mustConfigureRemoteSource(t, ctx, project.ID, firstURL, false)
+	source, runtime := mustConfigureRemoteSource(t, ctx, project.ID, firstURL, "")
 
+	if source.RemoteNetworkPolicy != RemoteNetworkPolicyPublic || source.AllowInsecure {
+		t.Fatalf("expected public policy and TLS verification by default, got %q (skip TLS: %v)", source.RemoteNetworkPolicy, source.AllowInsecure)
+	}
 	if got, want := source.ConfigVersion, 1; got != want {
 		t.Errorf("new source ConfigVersion = %d, want %d", got, want)
 	}
@@ -341,7 +344,7 @@ func TestDeleteSourceIsIdempotentAndKeepsDeploymentState(t *testing.T) {
 		ctx,
 		project.ID,
 		"https://example.com/site.zip?token=delete-secret",
-		false,
+		"",
 	)
 	deployment := &store.PagesDeployment{
 		ProjectID:        project.ID,

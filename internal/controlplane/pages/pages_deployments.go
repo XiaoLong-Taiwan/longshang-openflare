@@ -86,25 +86,29 @@ func UploadDeployment(ctx context.Context, projectID uint, fileHeader *multipart
 	)
 }
 
-// UploadDeploymentFromURL downloads a package from url and creates a deployment.
-func UploadDeploymentFromURL(ctx context.Context, projectID uint, rawURL string, createdBy string) (*DeploymentView, error) {
+// UploadDeploymentFromURL downloads a package from a URL and creates a deployment.
+func UploadDeploymentFromURL(ctx context.Context, projectID uint, input UploadFromURLInput, createdBy string) (*DeploymentView, error) {
 	project, err := store.GetPagesProjectByID(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
 	limits := resolvePagesLimits(ctx)
-	tempPath, checksum, _, format, fileName, err := downloadPagesPackageFromURL(ctx, rawURL, limits.PackageBytes)
+	candidate, err := downloadPagesPackageFromURL(ctx, input, limits.PackageBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.Remove(tempPath) }()
+	defer func() {
+		if cleanupErr := candidate.Cleanup(); cleanupErr != nil {
+			logger.WarnF(ctx, "[Pages] clean up downloaded archive: project_id=%d error=%v", projectID, cleanupErr)
+		}
+	}()
 	return createDeploymentFromTempPackage(
 		ctx,
 		project,
-		tempPath,
-		checksum,
-		format,
-		fileName,
+		candidate.TempPath,
+		candidate.Checksum,
+		candidate.Format,
+		candidate.SafeLabel,
 		createdBy,
 		"manual_url",
 		"manual_url",

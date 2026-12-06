@@ -1,7 +1,7 @@
 // Copyright 2026 Arctel.net
 // SPDX-License-Identifier: Elastic-2.0
 
-// Package artifactfetch downloads deployment artifacts from public HTTPS sources.
+// Package artifactfetch validates public network targets and downloads deployment artifacts.
 package artifactfetch
 
 import (
@@ -11,10 +11,14 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 var (
-	errBlockedTarget  = errors.New("artifact request target is not a public address")
+	// ErrBlockedTarget identifies a target rejected by the public network policy.
+	ErrBlockedTarget  = errors.New("artifact request target is not a public address")
 	errResolveTarget  = errors.New("could not resolve artifact target")
 	errDialTarget     = errors.New("could not connect to artifact target")
 	publicIPv6Prefix  = netip.MustParsePrefix("2000::/3")
@@ -27,6 +31,7 @@ var (
 		netip.MustParsePrefix("172.16.0.0/12"),
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.88.99.0/24"), // deprecated 6to4 relay anycast
 		netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("198.18.0.0/15"),
 		netip.MustParsePrefix("198.51.100.0/24"),
@@ -38,7 +43,10 @@ var (
 		netip.MustParsePrefix("::ffff:0:0/96"),
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/32"),
 		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("3fff::/20"),
 		netip.MustParsePrefix("fc00::/7"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("ff00::/8"),
@@ -53,12 +61,12 @@ type Resolver interface {
 // ValidateTarget checks the request URL and rejects targets with non-public addresses.
 func ValidateTarget(ctx context.Context, target *url.URL, targetResolver Resolver, allowHTTP bool) error {
 	if target == nil || target.User != nil || target.Fragment != "" || target.Opaque != "" || target.Hostname() == "" {
-		return errBlockedTarget
+		return ErrBlockedTarget
 	}
 	isHTTPS := strings.EqualFold(target.Scheme, "https")
 	isAllowedHTTP := allowHTTP && strings.EqualFold(target.Scheme, "http")
 	if !isHTTPS && !isAllowedHTTP {
-		return errBlockedTarget
+		return ErrBlockedTarget
 	}
 	_, err := resolvePublicIPs(ctx, targetResolver, target.Hostname())
 	return err
@@ -93,11 +101,19 @@ func PublicDialer(
 
 func resolvePublicIPs(ctx context.Context, targetResolver Resolver, host string) ([]netip.Addr, error) {
 	if strings.Contains(host, "%") {
-		return nil, errBlockedTarget
+		return nil, ErrBlockedTarget
+	}
+	// Resolve internationalized hosts in the same form as net/http's transport.
+	if strings.IndexFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+		var err error
+		host, err = idna.Lookup.ToASCII(host)
+		if err != nil {
+			return nil, errResolveTarget
+		}
 	}
 	if literal, err := netip.ParseAddr(host); err == nil {
 		if !isPublicIP(literal) {
-			return nil, errBlockedTarget
+			return nil, ErrBlockedTarget
 		}
 		return []netip.Addr{literal}, nil
 	}
@@ -110,7 +126,7 @@ func resolvePublicIPs(ctx context.Context, targetResolver Resolver, host string)
 	}
 	for _, address := range addresses {
 		if !isPublicIP(address) {
-			return nil, errBlockedTarget
+			return nil, ErrBlockedTarget
 		}
 	}
 	return addresses, nil

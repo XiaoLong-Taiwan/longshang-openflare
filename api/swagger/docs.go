@@ -18918,7 +18918,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源",
+                "description": "已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure 分别控制内网访问和证书验证。不创建持久部署源。",
                 "consumes": [
                     "application/json"
                 ],
@@ -35653,6 +35653,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "allow_insecure": {
+                    "description": "Skip TLS certificate verification.",
                     "type": "boolean"
                 },
                 "asset_name": {
@@ -35669,6 +35670,14 @@ const docTemplate = `{
                 },
                 "release_tag": {
                     "type": "string"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "default": "public",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
                 },
                 "remote_url": {
                     "type": "string"
@@ -35737,6 +35746,13 @@ const docTemplate = `{
                 "release_tag": {
                     "type": "string"
                 },
+                "remote_network_policy": {
+                    "type": "string",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
+                },
                 "remote_url": {
                     "type": "string"
                 },
@@ -35754,6 +35770,18 @@ const docTemplate = `{
         "apps_openflare_pages.UploadFromURLInput": {
             "type": "object",
             "properties": {
+                "allow_insecure": {
+                    "description": "Skip TLS certificate verification.",
+                    "type": "boolean"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "default": "public",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
+                },
                 "url": {
                     "type": "string"
                 }
@@ -40359,6 +40387,13 @@ const docTemplate = `{
                 },
                 "release_tag": {
                     "type": "string"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
                 },
                 "remote_url": {
                     "type": "string"

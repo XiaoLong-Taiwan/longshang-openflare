@@ -88,7 +88,9 @@ type View struct {
 
 // UploadFromURLInput is the request body for downloading a deployment package from a remote URL.
 type UploadFromURLInput struct {
-	URL string `json:"url"`
+	URL                 string `json:"url"`
+	RemoteNetworkPolicy string `json:"remote_network_policy,omitempty" enums:"public,trusted_internal" default:"public"`
+	AllowInsecure       bool   `json:"allow_insecure,omitempty"` // Skip TLS certificate verification.
 }
 
 type deploymentActivationAudit struct {

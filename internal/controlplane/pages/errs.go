@@ -50,6 +50,8 @@ const (
 	errPagesSourceRemoteFields        = "remote URL sources must not include GitHub or automatic update configuration"
 	errPagesSourceRemoteURLRequired   = "provide the remote deployment archive URL"
 	errPagesSourceRemoteURLInvalid    = "invalid remote archive URL; use HTTP/HTTPS without user information or fragments"
+	errPagesSourceNetworkPolicy       = "invalid Pages remote download network policy"
+	errPagesSourcePublicTarget        = "Pages remote downloads require public addresses unless a trusted internal source is explicitly selected"
 	errPagesSourceGitHubFields        = "GitHub Release sources must not include remote URL configuration"
 	errPagesSourceRepositoryInvalid   = "invalid GitHub repository URL; use https://github.com/{owner}/{repo}"
 	errPagesSourceSelectorInvalid     = "invalid GitHub Release selection mode"
@@ -72,6 +74,12 @@ const (
 	errPagesSourceTaskDispatchFailed  = "failed to enqueue Pages deployment source task"
 	errPagesSourceInternal            = "Pages deployment source operation failed; please try again later"
 	errPagesOperationFailed           = "pages operation failed"
+)
+
+var (
+	errRemoteSourceURLInvalid    = newValidationError(errPagesSourceRemoteURLInvalid)
+	errRemoteSourceNetworkPolicy = newValidationError(errPagesSourceNetworkPolicy)
+	errRemoteSourcePublicTarget  = newValidationError(errPagesSourcePublicTarget)
 )
 
 // logicError carries an explicit HTTP status for handler mapping.

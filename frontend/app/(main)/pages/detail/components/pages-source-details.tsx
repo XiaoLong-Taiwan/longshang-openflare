@@ -63,6 +63,11 @@ export function RemoteSourceDetails({
           <SourceMetaRow label={t('address')} mono>
             {source.remote_url || '—'}
           </SourceMetaRow>
+          <SourceMetaRow label={t('networkPolicy')}>
+            {source.remote_network_policy === 'trusted_internal'
+              ? t('trustedInternal')
+              : t('publicOnly')}
+          </SourceMetaRow>
           <div className='grid gap-3.5 sm:grid-cols-2'>
             <SourceMetaRow label='TLS'>
               {source.allow_insecure ? t('allowInsecure') : t('verifyCert')}

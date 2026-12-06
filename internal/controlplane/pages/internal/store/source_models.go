@@ -13,6 +13,7 @@ type PagesProjectSource struct {
 	ProjectID            uint      `json:"-" gorm:"not null;uniqueIndex:idx_of_pages_project_sources_project_id"`
 	SourceType           string    `json:"-" gorm:"size:32;not null;default:''"`
 	RemoteURL            string    `json:"-" gorm:"type:text;not null;default:''"`
+	RemoteNetworkPolicy  string    `json:"-" gorm:"size:32;not null;default:public"`
 	AllowInsecure        bool      `json:"-" gorm:"not null;default:false"`
 	GitHubRepository     string    `json:"-" gorm:"column:github_repository;size:255;not null;default:''"`
 	ReleaseSelector      string    `json:"-" gorm:"size:16;not null;default:''"`

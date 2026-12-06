@@ -282,7 +282,9 @@ func isPermanentSourceSyncError(err error) bool {
 		strings.Contains(message, errPagesPackageExtractedTooLarge) ||
 		strings.Contains(message, errPagesPackageFileTooLarge) ||
 		strings.Contains(message, errPagesEntryFileMissing) ||
-		strings.Contains(message, errPagesSourceRemoteURLInvalid) ||
+		errors.Is(err, errRemoteSourceURLInvalid) ||
+		errors.Is(err, errRemoteSourceNetworkPolicy) ||
+		errors.Is(err, errRemoteSourcePublicTarget) ||
 		strings.Contains(message, errPagesSourceReleaseNotFound) ||
 		strings.Contains(message, errPagesSourceDigestInvalid) ||
 		strings.Contains(message, errPagesSourceDigestMismatch) ||

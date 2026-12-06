@@ -4,99 +4,75 @@
 package pages
 
 import (
-	"archive/zip"
-	"bytes"
-	"context"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseAndValidatePagesDownloadURL(t *testing.T) {
-	_, err := parseAndValidatePagesDownloadURL("")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "enter")
-
-	_, err = parseAndValidatePagesDownloadURL("ftp://example.com/a.zip")
-	require.Error(t, err)
-
-	// Private / local hosts are allowed (operator-controlled artifact hosts).
-	for _, raw := range []string{
-		"http://127.0.0.1/a.zip",
-		"https://localhost/a.zip",
-		"http://192.168.1.10:8080/site.tar.gz",
-		"https://example.com/dist/site.tar.gz?x=1",
+func TestDownloadPagesPackageFromURLValidation(t *testing.T) {
+	for _, test := range []struct {
+		url, policy, message string
+	}{
+		{message: errPagesPackageURLRequired},
+		{url: "ftp://artifact.example/site.zip", message: errPagesPackageURLInvalid},
+		{url: "https://artifact.example/site.zip", policy: "invalid", message: errPagesSourceNetworkPolicy},
 	} {
-		parsed, parseErr := parseAndValidatePagesDownloadURL(raw)
-		require.NoError(t, parseErr, raw)
-		assert.NotEmpty(t, parsed.Hostname(), raw)
+		candidate, err := downloadPagesPackageFromURL(t.Context(), UploadFromURLInput{
+			URL:                 test.url,
+			RemoteNetworkPolicy: test.policy,
+		}, 1024)
+		require.Nil(t, candidate)
+		require.EqualError(t, err, test.message)
 	}
 }
 
-func TestDownloadPagesPackageFromURLAllowsPrivateHost(t *testing.T) {
-	var body bytes.Buffer
-	zw := zip.NewWriter(&body)
-	w, err := zw.Create("index.html")
-	require.NoError(t, err)
-	_, err = w.Write([]byte("ok"))
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-	zipBytes := body.Bytes()
-
-	var sawProviderUA bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("User-Agent") == remoteSourceUserAgent {
-			sawProviderUA = true
-		}
-		w.Header().Set("Content-Disposition", `attachment; filename="remote-site.zip"`)
-		w.Header().Set("Content-Type", "application/zip")
-		_, _ = w.Write(zipBytes)
+func TestDownloadPagesPackageFromURLTrustedInternalKeepsTLSVerification(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	packageBytes := makeRemoteSourceZIP(t)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, remoteSourceUserAgent, r.UserAgent())
+		_, _ = w.Write(packageBytes)
 	}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
 	t.Cleanup(server.Close)
 
-	tempPath, checksum, size, format, fileName, err := downloadPagesPackageFromURL(
-		context.Background(),
-		server.URL+"/pkg.zip",
-		10*1024*1024,
-	)
+	input := UploadFromURLInput{URL: server.URL + "/pkg.zip", RemoteNetworkPolicy: RemoteNetworkPolicyTrustedInternal}
+	candidate, err := downloadPagesPackageFromURL(t.Context(), input, 1024)
+	require.ErrorIs(t, err, errRemoteProviderDownloadFailed)
+	require.Nil(t, candidate)
+
+	input.AllowInsecure = true
+	candidate, err = downloadPagesPackageFromURL(t.Context(), input, 1024)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.Remove(tempPath) })
-	assert.True(t, sawProviderUA)
-	assert.NotEmpty(t, checksum)
-	assert.Positive(t, size)
-	assert.Equal(t, "zip", string(format))
-	assert.Equal(t, "pkg.zip", fileName)
+	t.Cleanup(func() { require.NoError(t, candidate.Cleanup()) })
+	assert.Equal(t, "pkg.zip", candidate.SafeLabel)
+	assert.EqualValues(t, len(packageBytes), candidate.PackageSize)
 }
 
-func TestUploadDeploymentFromURLPrivateHost(t *testing.T) {
-	cleanup := setupPagesTestDB(t)
-	defer cleanup()
+func TestUploadDeploymentFromURLTrustedInternal(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Cleanup(setupPagesTestDB(t))
 	_, disableStorage := setupPagesStorageMock(t)
 	defer disableStorage()
-	ctx := context.Background()
+	ctx := t.Context()
 
-	var body bytes.Buffer
-	zw := zip.NewWriter(&body)
-	w, err := zw.Create("index.html")
-	require.NoError(t, err)
-	_, err = w.Write([]byte("from-url"))
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Disposition", `attachment; filename="from-url.zip"`)
-		_, _ = w.Write(body.Bytes())
-	}))
-	t.Cleanup(server.Close)
-
+	server := newPagesArchiveServer(t, http.StatusOK, makeRemoteSourceZIP(t), nil)
 	project, err := CreateProject(ctx, Input{Name: "URL Site", Slug: "url-site", Enabled: true})
 	require.NoError(t, err)
 
-	deployment, err := UploadDeploymentFromURL(ctx, project.ID, server.URL+"/from-url.zip", "root")
+	input := UploadFromURLInput{URL: server.URL + "/from-url.zip"}
+	deployment, err := UploadDeploymentFromURL(ctx, project.ID, input, "root")
+	require.ErrorIs(t, err, errRemoteSourcePublicTarget)
+	require.Nil(t, deployment)
+
+	input.RemoteNetworkPolicy = RemoteNetworkPolicyTrustedInternal
+	deployment, err = UploadDeploymentFromURL(ctx, project.ID, input, "root")
 	require.NoError(t, err)
 	assert.NotZero(t, deployment.ID)
 	assert.Equal(t, 1, deployment.FileCount)

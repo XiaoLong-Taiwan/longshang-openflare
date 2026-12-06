@@ -620,7 +620,11 @@ export interface PagesDeploymentUploadPayload {
 
 export interface PagesDeploymentUploadFromURLPayload {
   url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
+  allow_insecure?: boolean;
 }
+
+export type PagesRemoteNetworkPolicy = 'public' | 'trusted_internal';
 
 export type PagesSourceStatus =
   | 'idle'
@@ -656,6 +660,7 @@ export interface PagesManualSource {
 export interface PagesRemoteURLSource extends PagesSourceRuntimeView {
   source_type: 'remote_url';
   remote_url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 
@@ -695,6 +700,7 @@ export type PagesSource =
 export interface PagesRemoteSourceUpdatePayload {
   source_type: 'remote_url';
   remote_url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 

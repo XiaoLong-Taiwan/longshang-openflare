@@ -26,6 +26,7 @@ const (
 
 	sourceColumnAutoUpdateEnabled     = "auto_update_enabled"
 	sourceColumnConfigVersion         = "config_version"
+	sourceColumnNetworkPolicy         = "remote_network_policy"
 	sourceRuntimeColumnSyncStatus     = "sync_status"
 	sourceRuntimeColumnLastError      = "last_error"
 	sourceRuntimeColumnLastCheckedAt  = "last_checked_at"
@@ -54,6 +55,7 @@ type sourceExecutionSnapshot struct {
 	SourceType           string
 	SourceIdentity       string
 	RemoteURL            string
+	RemoteNetworkPolicy  string
 	AllowInsecure        bool
 	GitHubRepository     string
 	ReleaseSelector      string
@@ -164,6 +166,7 @@ func loadSourceExecutionSnapshot(
 			SourceType:           source.SourceType,
 			SourceIdentity:       source.SourceIdentity,
 			RemoteURL:            source.RemoteURL,
+			RemoteNetworkPolicy:  source.RemoteNetworkPolicy,
 			AllowInsecure:        source.AllowInsecure,
 			GitHubRepository:     source.GitHubRepository,
 			ReleaseSelector:      source.ReleaseSelector,

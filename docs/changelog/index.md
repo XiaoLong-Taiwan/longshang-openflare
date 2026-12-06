@@ -24,6 +24,9 @@ sidebar: false
 
 ## [Unreleased]
 
+- Pages 遠端來源與舊版一次性 URL 匯入預設只允許連線至公網位址，重新導向也會檢查。使用內網產物的管理員須明確選用受信任內網政策，TLS 憑證驗證可另行設定。
+- 登入電郵驗證挑戰改用以 Session Secret 為金鑰且具用途區隔的 HMAC 綁定密碼狀態，並停用 Redis 追蹤中的原始命令內容，避免敏感資料進入遙測。
+
 ## [v4.3.2.0] - 2026-12-06
 
 - 合并上游 OpenFlare 4.3.0 至 4.3.2，采用 Elastic License 2.0。发布产物继续从 `XiaoLong-Taiwan/longshang-openflare` 获取，使用统一的四段版本标签。

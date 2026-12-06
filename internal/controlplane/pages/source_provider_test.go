@@ -16,11 +16,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Rain-kl/OpenFlare/internal/integration/artifactfetch"
+	"github.com/stretchr/testify/require"
 )
 
 type remoteSourceResolverFunc func(context.Context, string, string) ([]netip.Addr, error)
@@ -50,6 +54,7 @@ func TestFetchRemoteSourceTrustedInternalSelfSignedAndSafeLabel(t *testing.T) {
 
 	candidate, err := FetchRemoteSource(t.Context(), RemoteSourceRequest{
 		URL:             server.URL + "/original/site.zip?token=source-secret",
+		NetworkPolicy:   RemoteNetworkPolicyTrustedInternal,
 		AllowInsecure:   true,
 		MaxPackageBytes: int64(len(packageBytes) + 1),
 	})
@@ -92,7 +97,7 @@ func TestFetchRemoteSourceKeepsOriginalLabelAcrossRedirect(t *testing.T) {
 	packageBytes := makeRemoteSourceZIP(t)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/original/site.zip" {
-			writer.Header().Set("Location", "/delivery/final.tar.gz?token=redirect-secret")
+			writer.Header().Set("Location", "http://storage.example/delivery/final.tar.gz?token=redirect-secret")
 			writer.WriteHeader(http.StatusFound)
 			return
 		}
@@ -104,11 +109,11 @@ func TestFetchRemoteSourceKeepsOriginalLabelAcrossRedirect(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	candidate, err := FetchRemoteSource(t.Context(), RemoteSourceRequest{
-		URL:             server.URL + "/original/site.zip?token=initial-secret",
-		AllowInsecure:   true,
+	dependencies := mappedRemoteSourceDependencies(server.Listener.Addr().String(), staticPublicRemoteSourceResolver())
+	candidate, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
+		URL:             "http://artifact.example/original/site.zip?token=initial-secret",
 		MaxPackageBytes: int64(len(packageBytes) + 1),
-	})
+	}, dependencies)
 	if err != nil {
 		t.Fatalf("FetchRemoteSource() error = %v", err)
 	}
@@ -118,89 +123,120 @@ func TestFetchRemoteSourceKeepsOriginalLabelAcrossRedirect(t *testing.T) {
 	}
 }
 
-func TestFetchRemoteSourcePublicAllowsPrivateAddresses(t *testing.T) {
-	packageBytes := makeRemoteSourceZIP(t)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = writer.Write(packageBytes)
-	}))
-	t.Cleanup(server.Close)
-
-	candidate, err := FetchRemoteSource(t.Context(), RemoteSourceRequest{
-		URL:             server.URL + "/site.zip?token=private-secret",
-		AllowInsecure:   false,
-		MaxPackageBytes: int64(len(packageBytes) + 1),
-	})
-	if err != nil {
-		t.Fatalf("FetchRemoteSource() error = %v", err)
-	}
-	defer func() { _ = candidate.Cleanup() }()
-	if candidate.Format != "zip" {
-		t.Fatalf("candidate format = %q, want zip", candidate.Format)
+func TestFetchRemoteSourcePublicRejectsNonPublicAddresses(t *testing.T) {
+	for _, test := range []struct {
+		name, host    string
+		allowInsecure bool
+	}{
+		{name: "loopback", host: "127.0.0.1"},
+		{name: "private IPv4", host: "10.0.0.1", allowInsecure: true},
+		{name: "private IPv6", host: "[fd00::1]"},
+		{name: "mapped loopback", host: "[::ffff:127.0.0.1]"},
+		{name: "reserved IPv4", host: "192.0.2.1"},
+		{name: "documentation IPv6", host: "[3fff::1]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var dials atomic.Int32
+			dependencies := remoteSourceDependencies{
+				dialContext: func(context.Context, string, string) (net.Conn, error) {
+					dials.Add(1)
+					return nil, errors.New("unexpected dial")
+				},
+				createTemp: os.CreateTemp,
+			}
+			rawURL := "https://" + test.host + "/site.zip?token=test-secret"
+			candidate, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
+				URL:             rawURL,
+				AllowInsecure:   test.allowInsecure,
+				MaxPackageBytes: 1024,
+			}, dependencies)
+			require.ErrorIs(t, err, errRemoteSourcePublicTarget)
+			require.Nil(t, candidate)
+			require.Zero(t, dials.Load())
+			assertRemoteSourceErrorRedacted(t, err, rawURL, "test-secret")
+		})
 	}
 }
 
-func TestFetchRemoteSourcePublicUsesDirectDialer(t *testing.T) {
+func TestFetchRemoteSourcePublicDialsValidatedIP(t *testing.T) {
+	const hostname = "xn--bcher-kva.example"
 	packageBytes := makeRemoteSourceZIP(t)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Host != hostname {
+			t.Errorf("Host = %q, want %q", request.Host, hostname)
+		}
 		_, _ = writer.Write(packageBytes)
 	}))
 	t.Cleanup(server.Close)
 
 	var dialedAddress string
-	dependencies := mappedRemoteSourceDependencies(server.Listener.Addr().String(), staticPublicRemoteSourceResolver())
+	resolver := remoteSourceResolverFunc(func(_ context.Context, _ string, host string) ([]netip.Addr, error) {
+		if host != hostname {
+			return nil, errors.New("expected an ASCII hostname")
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	dependencies := mappedRemoteSourceDependencies(server.Listener.Addr().String(), resolver)
+	dialLocal := dependencies.dialContext
 	dependencies.dialContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
 		dialedAddress = address
-		dialer := &net.Dialer{}
-		return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+		return dialLocal(ctx, network, address)
 	}
 	candidate, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
-		URL:             "http://artifact.example/site.zip",
-		AllowInsecure:   false,
+		URL:             "http://bücher.example/site.zip",
 		MaxPackageBytes: int64(len(packageBytes) + 1),
 	}, dependencies)
-	if err != nil {
-		t.Fatalf("fetchRemoteSource() error = %v", err)
-	}
-	defer func() { _ = candidate.Cleanup() }()
-	if dialedAddress != "artifact.example:80" {
-		t.Fatalf("direct dial address = %q, want hostname dial", dialedAddress)
-	}
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, candidate.Cleanup()) })
+	require.Equal(t, "93.184.216.34:80", dialedAddress)
 }
 
-func TestFetchRemoteSourcePublicAllowsPrivateRedirect(t *testing.T) {
-	packageBytes := makeRemoteSourceZIP(t)
-	var privateServer *httptest.Server
-	privateServer = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = writer.Write(packageBytes)
-	}))
-	t.Cleanup(privateServer.Close)
-
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		writer.Header().Set("Location", privateServer.URL+"/private.zip?token=redirect-secret")
-		writer.WriteHeader(http.StatusFound)
-	}))
-	t.Cleanup(server.Close)
-
-	candidate, err := FetchRemoteSource(t.Context(), RemoteSourceRequest{
-		URL:             server.URL + "/start.zip?token=initial-secret",
-		AllowInsecure:   false,
-		MaxPackageBytes: int64(len(packageBytes) + 1),
-	})
-	if err != nil {
-		t.Fatalf("FetchRemoteSource() error = %v", err)
+func TestRemoteSourcePublicRejectsNonPublicRedirect(t *testing.T) {
+	dependencies := remoteSourceDependencies{
+		resolver: remoteSourceResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("fd00::1")}, nil
+		}),
 	}
-	defer func() { _ = candidate.Cleanup() }()
-	if candidate.Format != "zip" {
-		t.Fatalf("candidate format = %q, want zip", candidate.Format)
+	client := newRemoteSourceClient(RemoteNetworkPolicyPublic, true, dependencies)
+	previous := []*http.Request{{URL: &url.URL{Scheme: "https", Host: "artifact.example"}}}
+	next, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://storage.example/site.zip", nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, client.CheckRedirect(next, previous), artifactfetch.ErrBlockedTarget)
+}
+
+func TestFetchRemoteSourceRevalidatesDNSBeforeDial(t *testing.T) {
+	var lookups, dials atomic.Int32
+	dependencies := remoteSourceDependencies{
+		resolver: remoteSourceResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+			addresses := []netip.Addr{netip.MustParseAddr("93.184.216.34")}
+			if lookups.Add(1) > 1 {
+				addresses = append(addresses, netip.MustParseAddr("10.0.0.1"))
+			}
+			return addresses, nil
+		}),
+		dialContext: func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("unexpected dial")
+		},
+		createTemp: os.CreateTemp,
 	}
+	candidate, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
+		URL:             "https://artifact.example/site.zip",
+		MaxPackageBytes: 1024,
+	}, dependencies)
+	require.ErrorIs(t, err, errRemoteSourcePublicTarget)
+	require.Nil(t, candidate)
+	require.EqualValues(t, 2, lookups.Load())
+	require.Zero(t, dials.Load())
 }
 
 func TestFetchRemoteSourcePublicRejectsSelfSignedTLS(t *testing.T) {
 	packageBytes := makeRemoteSourceZIP(t)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write(packageBytes)
 	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
 	t.Cleanup(server.Close)
 
 	dependencies := mappedRemoteSourceDependencies(server.Listener.Addr().String(), staticPublicRemoteSourceResolver())
@@ -235,7 +271,7 @@ func TestFetchRemoteSourceRejectsChunkedBodyOverLimitAndCleansTemp(t *testing.T)
 	rawURL := server.URL + "/site.zip?token=chunk-secret"
 	_, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
 		URL:             rawURL,
-		AllowInsecure:   true,
+		NetworkPolicy:   RemoteNetworkPolicyTrustedInternal,
 		MaxPackageBytes: maxPackageBytes,
 	}, dependencies)
 	if !errors.Is(err, errRemoteProviderTooLarge) {
@@ -260,7 +296,7 @@ func TestFetchRemoteSourceRejectsContentLengthBeforeCreatingTemp(t *testing.T) {
 	}
 	_, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
 		URL:             server.URL + "/site.zip",
-		AllowInsecure:   true,
+		NetworkPolicy:   RemoteNetworkPolicyTrustedInternal,
 		MaxPackageBytes: 1024,
 	}, dependencies)
 	if !errors.Is(err, errRemoteProviderTooLarge) {
@@ -281,7 +317,7 @@ func TestFetchRemoteSourceSniffsAtLeast512BytesForTar(t *testing.T) {
 
 	candidate, err := FetchRemoteSource(t.Context(), RemoteSourceRequest{
 		URL:             server.URL + "/download",
-		AllowInsecure:   true,
+		NetworkPolicy:   RemoteNetworkPolicyTrustedInternal,
 		MaxPackageBytes: int64(len(packageBytes) + 1),
 	})
 	if err != nil {
@@ -311,7 +347,7 @@ func TestFetchRemoteSourceRedactsURLHeadersAndBodyFromErrors(t *testing.T) {
 	rawURL := server.URL + "/download?token=query-secret"
 	_, err := fetchRemoteSource(t.Context(), RemoteSourceRequest{
 		URL:             rawURL,
-		AllowInsecure:   true,
+		NetworkPolicy:   RemoteNetworkPolicyTrustedInternal,
 		MaxPackageBytes: 1024,
 	}, dependencies)
 	if !errors.Is(err, errRemoteProviderUnsupported) {
@@ -358,7 +394,7 @@ func TestFetchRemoteSourceAllowsFiveRedirectsOnly(t *testing.T) {
 	}
 }
 
-func staticPublicRemoteSourceResolver() remoteSourceResolver {
+func staticPublicRemoteSourceResolver() artifactfetch.Resolver {
 	return remoteSourceResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 	})
@@ -373,7 +409,7 @@ func defaultRemoteSourceDependenciesForTest() remoteSourceDependencies {
 	}
 }
 
-func mappedRemoteSourceDependencies(targetAddress string, resolver remoteSourceResolver) remoteSourceDependencies {
+func mappedRemoteSourceDependencies(targetAddress string, resolver artifactfetch.Resolver) remoteSourceDependencies {
 	dialer := &net.Dialer{}
 	return remoteSourceDependencies{
 		resolver: resolver,

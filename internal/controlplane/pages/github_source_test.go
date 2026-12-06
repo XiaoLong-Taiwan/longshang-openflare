@@ -151,9 +151,10 @@ func TestGitHubSourceValidationNormalizationAndProviderSwitch(t *testing.T) {
 
 	secret := "provider-switch-secret"
 	if _, err := UpdateSource(ctx, project.ID, SourceUpdateInput{
-		SourceType:    PagesSourceTypeRemoteURL,
-		RemoteURL:     "https://artifacts.example.com/site.zip?token=" + secret,
-		AllowInsecure: false,
+		SourceType:          PagesSourceTypeRemoteURL,
+		RemoteURL:           "https://artifacts.example.com/site.zip?token=" + secret,
+		RemoteNetworkPolicy: RemoteNetworkPolicyTrustedInternal,
+		AllowInsecure:       true,
 	}); err != nil {
 		t.Fatalf("UpdateSource(GitHub to Remote) error = %v, want nil", err)
 	}
@@ -166,8 +167,8 @@ func TestGitHubSourceValidationNormalizationAndProviderSwitch(t *testing.T) {
 		t.Fatalf("UpdateSourceAs(Remote to GitHub) error = %v, want nil", err)
 	}
 	github, _ := mustLoadPagesSource(t, ctx, project.ID)
-	if github.RemoteURL != "" || github.AllowInsecure {
-		t.Errorf("GitHub switched source retained Remote fields: URL=%q allow_insecure=%v", github.RemoteURL, github.AllowInsecure)
+	if github.RemoteURL != "" || github.RemoteNetworkPolicy != RemoteNetworkPolicyPublic || github.AllowInsecure {
+		t.Error("GitHub source retained Remote URL settings after switching providers")
 	}
 }
 
@@ -198,6 +199,7 @@ func TestGitHubSourceSaveSurvivesInitialCheckDispatchFailure(t *testing.T) {
 
 func TestGitHubSourceRejectsUnsafeOrModeIncompatibleFields(t *testing.T) {
 	tests := []SourceUpdateInput{
+		{SourceType: PagesSourceTypeGitHubRelease, RepositoryURL: "https://github.com/a/b", RemoteNetworkPolicy: RemoteNetworkPolicyTrustedInternal},
 		{SourceType: PagesSourceTypeGitHubRelease, RepositoryURL: "http://github.com/a/b"},
 		{SourceType: PagesSourceTypeGitHubRelease, RepositoryURL: "https://github.com/a%20b/repo"},
 		{SourceType: PagesSourceTypeGitHubRelease, RepositoryURL: "https://github.com/a/b/extra"},

@@ -5,6 +5,7 @@ package user
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -22,6 +23,7 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
 
 	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
 	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
@@ -288,8 +290,16 @@ return 0
 `)
 
 func loginEmailScope(user *identity.User) string {
-	state := sha256.Sum256([]byte(user.Email + "\x00" + user.Password))
-	return fmt.Sprintf("{%d}:%x", user.ID, state)
+	secret := config.Config.App.SessionSecret
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte("openflare:login-email-scope:v1\x00"))
+	_, _ = mac.Write([]byte(user.Email))
+	_, _ = mac.Write([]byte("\x00"))
+	_, _ = mac.Write([]byte(user.Password))
+	return fmt.Sprintf("{%d}:%x", user.ID, mac.Sum(nil))
 }
 
 func processLoginEmailVerification(ctx context.Context, code string, user *identity.User) error {
@@ -302,6 +312,9 @@ func processLoginEmailVerification(ctx context.Context, code string, user *ident
 	}
 
 	scope := loginEmailScope(user)
+	if scope == "" {
+		return internalError(errGenerateEmailCodeFailed)
+	}
 	if code != "" {
 		encodedCode := strconv.Quote(strings.TrimSpace(code))
 		result, err := consumeLoginEmailCode.Run(ctx, db.Redis, []string{

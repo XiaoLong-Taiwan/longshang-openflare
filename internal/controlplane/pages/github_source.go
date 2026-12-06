@@ -52,7 +52,7 @@ func validateGitHubSourceInput(input SourceUpdateInput) error {
 	if strings.TrimSpace(input.SourceType) != PagesSourceTypeGitHubRelease {
 		return newValidationError(errPagesSourceTypeUnsupported)
 	}
-	if strings.TrimSpace(input.RemoteURL) != "" || input.AllowInsecure {
+	if strings.TrimSpace(input.RemoteURL) != "" || strings.TrimSpace(input.RemoteNetworkPolicy) != "" || input.AllowInsecure {
 		return newValidationError(errPagesSourceGitHubFields)
 	}
 	if _, err := normalizeGitHubRepositoryURL(input.RepositoryURL); err != nil {
@@ -271,6 +271,7 @@ func githubSourceUpdates(config githubSourceConfig, version int) map[string]any 
 	return map[string]any{
 		"source_type":                 PagesSourceTypeGitHubRelease,
 		"remote_url":                  "",
+		sourceColumnNetworkPolicy:     RemoteNetworkPolicyPublic,
 		"allow_insecure":              false,
 		"github_repository":           config.Repository,
 		"release_selector":            config.Selector,
@@ -285,7 +286,8 @@ func githubSourceUpdates(config githubSourceConfig, version int) map[string]any 
 
 func githubSourceConfigChanged(existing *store.PagesProjectSource, config githubSourceConfig) bool {
 	return existing.SourceType != PagesSourceTypeGitHubRelease || existing.RemoteURL != "" ||
-		existing.AllowInsecure || existing.GitHubRepository != config.Repository ||
+		existing.RemoteNetworkPolicy != RemoteNetworkPolicyPublic || existing.AllowInsecure ||
+		existing.GitHubRepository != config.Repository ||
 		existing.ReleaseSelector != config.Selector || existing.ReleaseTag != config.Tag ||
 		existing.AssetName != config.AssetName || existing.AutoUpdateEnabled != config.AutoUpdate ||
 		existing.CheckIntervalMinutes != config.CheckInterval
