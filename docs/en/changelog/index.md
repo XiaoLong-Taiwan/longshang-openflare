@@ -6,7 +6,7 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [v4.3.2.0] - 2026-12-06
 
-- Integrated upstream OpenFlare 4.3.0 through 4.3.2 and adopted the Elastic License 2.0. The `XiaoLong-Taiwan/longshang-openflare` repository remains the release source, with unified four-part version tags.
+- Integrated upstream OpenFlare 4.3.0 through 4.3.2. The `XiaoLong-Taiwan/longshang-openflare` repository remains the release source, with unified four-part version tags.
 - Edge now accepts direct connections from OpenFlared and remote Compute nodes. Upgrades preserve tunnel tokens and site bindings. Recreate legacy relay-only TCP/UDP services on Edge by following the [relay migration guide](../deployment/relay.md).
 - Added WASI HTTP edge compute, SmartDNS branch routing, and CLI/MCP operation audit history.
 - Production rejects empty or placeholder session secrets. Complete [credential rotation](../guide/session-secret-rotation.md) first if you already have encrypted credentials. Server containers run as UID/GID `10001:10001`, so check write permissions on bind-mounted directories before upgrading.
@@ -28,7 +28,7 @@ The [Simplified Chinese changelog](../../changelog/index.md) retains the release
 
 ## [v4.2.2.2] - 2026-11-29
 
-- Integrated the last upstream updates before the Elastic License 2.0 switch and retained Apache-2.0.
+- Integrated the last upstream updates before the upstream license change and retained Apache-2.0.
 - Pages release synchronization no longer blocks other Edge configuration updates, and deployment downloads support conditional range requests.
 - Improved error reporting for nodes, Tunnel, and network tools, and fixed release checks that incorrectly reported annotated tags as changed.
 

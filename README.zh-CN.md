@@ -313,9 +313,11 @@ OpenFlare 是一个由社区驱动的独立开源项目，与 Cloudflare, Inc. �
 
 ---
 
-## 📄 许可协议
+## 📄 开源协议
 
-本发行版采用 [Elastic License 2.0 (ELv2)](./LICENSE)。上游署名与修改声明见 [NOTICE](./NOTICE)。
+本发行版采用 [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](./LICENSE)。上游署名与修改声明见 [NOTICE](./NOTICE)。
+
+个人与企业均可免费使用、修改和部署本项目（含商业用途与网络服务）；如对本项目进行修改并通过网络向用户提供交互式服务，须依据 AGPL-3.0 协议向用户公开修改后版本的完整对应源代码。
 
 ## ⭐ Star History
 

@@ -2,7 +2,7 @@
 
 文档站使用 Next.js App Router 与 Fumadocs，页面以静态方式导出，不需要 Node.js 运行时。中文与英文 Markdown 仍分别维护在 `docs/` 与 `docs/en/` 下的指南、部署、参考、设计和更新日志目录。
 
-> **修改版发行声明 / Modified distribution.** XiaoLong-Taiwan 维护 longshang-openflare，并修改了上游 OpenFlare 软件。 XiaoLong-Taiwan maintains longshang-openflare and has modified upstream OpenFlare. [NOTICE](../NOTICE) · [Elastic License 2.0](../LICENSE)
+> **修改版发行声明 / Modified distribution.** XiaoLong-Taiwan 维护 longshang-openflare，并修改了上游 OpenFlare 软件。 XiaoLong-Taiwan maintains longshang-openflare and has modified upstream OpenFlare. [NOTICE](../NOTICE) · [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](../LICENSE)
 
 ## 导航维护
 

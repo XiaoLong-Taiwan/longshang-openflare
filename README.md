@@ -312,7 +312,9 @@ OpenFlare is an independent, community-driven open-source project. It is not aff
 
 ## 📄 License
 
-This distribution is licensed under the [Elastic License 2.0 (ELv2)](./LICENSE). See [NOTICE](./NOTICE) for upstream attribution and the modification notice.
+This distribution is licensed under the [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](./LICENSE). See [NOTICE](./NOTICE) for upstream attribution and the modification notice.
+
+Personal and commercial use, modification, and network deployment are permitted under the terms of the AGPL-3.0; if you modify OpenFlare and make it accessible to users over a computer network, you must provide the complete corresponding source code of your modified version under the same license.
 
 ## ⭐ Star History
 

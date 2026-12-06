@@ -24,12 +24,16 @@ sidebar: false
 
 ## [Unreleased]
 
+### 💄 其他
+
+- 开源协议切换为 GNU Affero General Public License v3.0 only（`AGPL-3.0-only`），覆盖控制面、前端、边缘节点与共享组件，并同步更新源码 SPDX 许可头与说明文档。
+
 ## [v4.3.2.0] - 2026-12-06
 
 - Pages 遠端來源與舊版一次性 URL 匯入預設只允許連線至公網位址，重新導向也會檢查。使用內網產物的管理員須明確選用受信任內網政策，TLS 憑證驗證可另行設定。
 - 登入電郵驗證挑戰改用以 Session Secret 為金鑰且具用途區隔的 HMAC 綁定密碼狀態，並停用 Redis 追蹤中的原始命令內容，避免敏感資料進入遙測。
 - 登入工作階段不再保存密碼資料。升級後，既有工作階段會失效，使用者需重新登入。
-- 合并上游 OpenFlare 4.3.0 至 4.3.2，采用 Elastic License 2.0。发布产物继续从 `XiaoLong-Taiwan/longshang-openflare` 获取，使用统一的四段版本标签。
+- 合并上游 OpenFlare 4.3.0 至 4.3.2。发布产物继续从 `XiaoLong-Taiwan/longshang-openflare` 获取，使用统一的四段版本标签。
 - Edge 直接接入 OpenFlared 和异机 Compute。升级保留隧道令牌及站点绑定，旧中继专属的 TCP/UDP 服务需在 Edge 上重新建立。请参阅[中继迁移指南](../deployment/relay.md)。
 - 新增基于 WASI HTTP 的边缘计算、SmartDNS 分支路由和 CLI/MCP 操作审计。
 - 生产环境拒绝空白或占位会话密钥。已有加密凭证时，请先完成[密钥轮换](../guide/session-secret-rotation.md)。Server 容器以 UID/GID `10001:10001` 运行，升级前需检查绑定挂载的写权限。
@@ -51,7 +55,7 @@ sidebar: false
 
 ## [v4.2.2.2] - 2026-11-29
 
-- 同步上游改用 Elastic License 2.0 前的最後一批更新，保留 Apache-2.0。
+- 同步上游许可证变更前的最后一批更新，保留 Apache-2.0。
 - Pages 的版本同步不再阻塞其他 Edge 設定更新，部署包下載支援有條件的範圍請求。
 - 改善節點、Tunnel 與網路工具的錯誤回報，並修正發布流程誤判附註標籤已變更的問題。
 
@@ -191,7 +195,7 @@ sidebar: false
 
 ### 💄 其他
 
-- 开源协议切换为 Elastic License 2.0。
+- 开源协议切换为 AGPL-3.0-only。
 
 ## [v4.2.0] - 2026-11-28
 
