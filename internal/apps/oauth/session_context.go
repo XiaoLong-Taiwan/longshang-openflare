@@ -110,7 +110,7 @@ func SetLoginSession(ctx context.Context, c *gin.Context, user *identity.User, e
 	}
 	session.Set(UserIDKey, user.ID)
 	session.Set(UserNameKey, user.Username)
-	session.Set(sessionCredentialMACKey, sessionCredentialMAC(secret, user))
+	session.Set(sessionStateField, sessionCredentialMAC(secret, user))
 
 	maxAge := config.Config.App.SessionAge
 	isSessionCookie := false

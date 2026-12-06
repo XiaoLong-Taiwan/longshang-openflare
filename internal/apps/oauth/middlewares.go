@@ -82,7 +82,7 @@ func GetUserFromRequest(c *gin.Context) (*identity.User, error) {
 
 func getSessionUser(ctx context.Context, session sessions.Session) (*identity.User, error) {
 	userID := GetUserIDFromSession(session)
-	storedMAC, _ := session.Get(sessionCredentialMACKey).(string)
+	storedMAC, _ := session.Get(sessionStateField).(string)
 	secret := config.Config.App.SessionSecret
 	if userID == 0 || storedMAC == "" || secret == "" {
 		return nil, errors.New("unauthorized")

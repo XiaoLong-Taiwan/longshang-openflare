@@ -750,7 +750,7 @@ func TestLoginSessionStoresCredentialMAC(t *testing.T) {
 	store := cookie.NewStore([]byte(secret))
 	session, err := store.Get(request, config.Config.App.SessionCookieName)
 	require.NoError(t, err)
-	storedMAC, ok := session.Values[sessionCredentialMACKey].(string)
+	storedMAC, ok := session.Values[sessionStateField].(string)
 	require.True(t, ok)
 	require.Len(t, storedMAC, 64)
 	require.NotContains(t, session.Values, "password_hash")
