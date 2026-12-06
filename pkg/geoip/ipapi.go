@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package geoip
 
@@ -8,7 +8,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/pkg/httppool"
+	"github.com/Rain-kl/OpenFlare/pkg/httppool"
 )
 
 // IPAPIService resolves geographic information using the ip-api.com service.

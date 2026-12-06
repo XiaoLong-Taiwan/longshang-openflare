@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 )
 
 const (

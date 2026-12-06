@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package migrator 提供数据库迁移功能
 package migrator
@@ -13,9 +13,9 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
 )
@@ -93,9 +93,16 @@ func runRelationalMigrations(gormDB *gorm.DB, backend, dialect, dir string) (Rep
 	if err := resyncGooseVersionSequence(sqlDB, dialect); err != nil {
 		return Report{}, fmt.Errorf("resync goose_db_version sequence failed: %w", err)
 	}
-	previousVersion, err := goose.GetDBVersion(sqlDB)
+	if _, err := goose.EnsureDBVersion(sqlDB); err != nil {
+		return Report{}, fmt.Errorf("initialize goose version table: %w", err)
+	}
+	previousVersion, err := latestRelationalVersion(sqlDB)
 	if err != nil {
 		return Report{}, fmt.Errorf("get goose version failed: %w", err)
+	}
+	forkPending, err := adoptForkMigrationHistory(gormDB, previousVersion)
+	if err != nil {
+		return Report{}, fmt.Errorf("adopt fork migration history: %w", err)
 	}
 
 	// 1) SQL up to zone-import marker (includes of_zones DDL; still has legacy columns).
@@ -106,12 +113,16 @@ func runRelationalMigrations(gormDB *gorm.DB, backend, dialect, dir string) (Rep
 	if err := maybeImportZoneDomains(sqlDB, backend, dialect); err != nil {
 		return Report{}, fmt.Errorf("zone domain import failed: %w", err)
 	}
-	// 3) Remaining SQL (drop legacy columns / managed_domains, later migrations).
-	if err := goose.Up(sqlDB, dir); err != nil {
+	// 3) A fork upgrade can have later fork migrations applied before upstream's intervening migrations.
+	var options []goose.OptionsFunc
+	if forkPending {
+		options = append(options, goose.WithAllowMissing())
+	}
+	if err := goose.Up(sqlDB, dir, options...); err != nil {
 		return Report{}, fmt.Errorf("goose migrate failed: %w", err)
 	}
 
-	currentVersion, err := goose.GetDBVersion(sqlDB)
+	currentVersion, err := latestRelationalVersion(sqlDB)
 	if err != nil {
 		return Report{}, fmt.Errorf("get migrated goose version failed: %w", err)
 	}
@@ -120,8 +131,55 @@ func runRelationalMigrations(gormDB *gorm.DB, backend, dialect, dir string) (Rep
 		Backend: backend,
 		Enabled: true,
 		Version: currentVersion,
-		Applied: currentVersion != previousVersion,
+		Applied: forkPending || currentVersion != previousVersion,
 	}, nil
+}
+
+const (
+	legacyForkReleaseSources = 202611290001
+	legacyForkOriginTimeouts = 202612010001
+	legacyForkLogArchive     = 202612010002
+	upstreamMergeVersion     = 202612050001
+	forkReleaseSources       = 202612060001
+	forkOriginTimeouts       = 202612060002
+	forkLogArchive           = 202612060003
+)
+
+func latestRelationalVersion(conn *sql.DB) (int64, error) {
+	var version int64
+	err := conn.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = TRUE`).Scan(&version)
+	return version, err
+}
+
+// Fork releases used three version IDs now assigned to unrelated upstream migrations.
+// Identify the fork by its pre-OFPD schema and re-key only its completed migrations.
+func adoptForkMigrationHistory(gormDB *gorm.DB, version int64) (bool, error) {
+	switch version {
+	case forkReleaseSources, forkOriginTimeouts, forkLogArchive:
+		// A crash can interrupt the upstream backfill after the history was re-keyed.
+		var complete bool
+		err := gormDB.Raw(`SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = ? AND is_applied = TRUE)`, upstreamMergeVersion).Scan(&complete).Error
+		return !complete, err
+	case legacyForkReleaseSources, legacyForkOriginTimeouts, legacyForkLogArchive:
+		if gormDB.Migrator().HasColumn("of_pages_deployments", "ofpd_build_token") {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	if version >= legacyForkOriginTimeouts && !gormDB.Migrator().HasColumn("of_proxy_routes", "origin_timeouts_json") {
+		return false, errors.New("fork origin timeout migration is recorded but the column is missing")
+	}
+	if version >= legacyForkLogArchive && !gormDB.Migrator().HasTable("of_node_access_log_daily_summaries") {
+		return false, errors.New("fork log archive migration is recorded but the table is missing")
+	}
+	const rekey = `UPDATE goose_db_version SET version_id = CASE version_id
+		WHEN ? THEN ? WHEN ? THEN ? WHEN ? THEN ? ELSE version_id
+	END WHERE version_id IN (?, ?, ?)`
+	err := gormDB.Exec(rekey, legacyForkReleaseSources, forkReleaseSources,
+		legacyForkOriginTimeouts, forkOriginTimeouts, legacyForkLogArchive, forkLogArchive,
+		legacyForkReleaseSources, legacyForkOriginTimeouts, legacyForkLogArchive).Error
+	return err == nil, err
 }
 
 // maybeImportZoneDomains runs legacy→Zone import only when the DB is still in the
@@ -168,7 +226,7 @@ func resyncGooseVersionSequence(sqlDB *sql.DB, dialect string) error {
 	ctx := context.Background()
 	var exists bool
 	if err := sqlDB.QueryRowContext(ctx,
-		"SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='goose_db_version')",
+		"SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'goose_db_version')",
 	).Scan(&exists); err != nil {
 		return fmt.Errorf("check goose_db_version existence failed: %w", err)
 	}
@@ -188,7 +246,7 @@ func resyncGooseVersionSequence(sqlDB *sql.DB, dialect string) error {
 }
 
 func clearSystemConfigCache(backend string) {
-	if err := repository.InvalidateAllSystemConfigCaches(context.Background()); err != nil {
+	if err := settings.InvalidateAllSystemConfigCaches(context.Background()); err != nil {
 		log.Printf("[%s] clear system config cache failed: %v\n", backend, err)
 	}
 }

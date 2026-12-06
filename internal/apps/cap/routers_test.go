@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cap
 
@@ -14,12 +14,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
-	pkgcap "github.com/Rain-kl/Wavelet/pkg/cap"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	pkgcap "github.com/Rain-kl/OpenFlare/pkg/cap"
 )
 
 func decodeAPIResponse[T any](t *testing.T, body []byte) T {
@@ -67,7 +67,7 @@ func TestCapEndpointsAndMiddleware(t *testing.T) {
 	if err := sqliteDB.Model(&model.SystemConfig{}).Where("key = ?", model.ConfigKeyCapLoginEnabled).Update("value", "false").Error; err != nil {
 		t.Fatalf("failed to disable cap_login_enabled in DB: %v", err)
 	}
-	if err := repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled); err != nil {
+	if err := settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled); err != nil {
 		t.Fatalf("InvalidateSystemConfigCache() error = %v", err)
 	}
 	InvalidateRuntimeSettings()
@@ -100,7 +100,7 @@ func TestCapEndpointsAndMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to enable cap_login_enabled in DB: %v", err)
 	}
-	if err := repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled); err != nil {
+	if err := settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled); err != nil {
 		t.Fatalf("InvalidateSystemConfigCache() error = %v", err)
 	}
 	InvalidateRuntimeSettings()

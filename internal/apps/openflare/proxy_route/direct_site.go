@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
@@ -13,9 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"gorm.io/gorm"
 )
 
@@ -105,8 +106,8 @@ func SetDirectUpstreams(ctx context.Context, id uint, upstreams []string, origin
 	if err != nil {
 		return nil, err
 	}
-	err = repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		route, err := repository.LockProxyRouteTx(tx, id)
+	err = db.WithinTx(ctx, func(txCtx context.Context) error {
+		route, err := cpsite.LockRoute(txCtx, id)
 		if err != nil {
 			return err
 		}
@@ -118,7 +119,7 @@ func SetDirectUpstreams(ctx context.Context, id uint, upstreams []string, origin
 			route.OriginHost = host
 		}
 		route.OriginID = nil
-		return repository.UpdateDirectRouteUpstreamsTx(tx, route)
+		return cpsite.UpdateDirectRouteUpstreams(txCtx, route)
 	})
 	if err != nil {
 		return nil, err
@@ -127,14 +128,14 @@ func SetDirectUpstreams(ctx context.Context, id uint, upstreams []string, origin
 }
 
 // BindDomain adds a hostname to one site without removing existing bindings.
-func BindDomain(ctx context.Context, routeID, domainID uint) (*model.ZoneDomain, error) {
-	var domain *model.ZoneDomain
-	err := repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		route, err := repository.LockProxyRouteTx(tx, routeID)
+func BindDomain(ctx context.Context, routeID, domainID uint) (*cpsite.ZoneDomain, error) {
+	var domain *cpsite.ZoneDomain
+	err := db.WithinTx(ctx, func(txCtx context.Context) error {
+		route, err := cpsite.LockRoute(txCtx, routeID)
 		if err != nil {
 			return err
 		}
-		domain, err = repository.LockZoneDomainTx(tx, domainID)
+		domain, err = cpsite.LockZoneDomain(txCtx, domainID)
 		if err != nil {
 			return err
 		}
@@ -142,7 +143,7 @@ func BindDomain(ctx context.Context, routeID, domainID uint) (*model.ZoneDomain,
 			if domain.CertID == nil {
 				return fmt.Errorf("%w: %s", ErrInvalidDirectSite, errProxyRouteCertRequired)
 			}
-			certificate, err := repository.GetTLSCertificateByIDTx(tx, *domain.CertID)
+			certificate, err := cpcert.GetCertificateByID(txCtx, *domain.CertID)
 			if err != nil {
 				return err
 			}
@@ -150,7 +151,7 @@ func BindDomain(ctx context.Context, routeID, domainID uint) (*model.ZoneDomain,
 				return fmt.Errorf("%w: the selected certificate must cover the domain", ErrInvalidDirectSite)
 			}
 		}
-		if err := repository.BindZoneDomainTx(tx, domain, routeID); err != nil {
+		if err := cpsite.BindZoneDomain(txCtx, domain, routeID); err != nil {
 			return err
 		}
 		domain.ProxyRouteID = &routeID

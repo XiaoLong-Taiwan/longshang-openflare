@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package geoip provides OpenFlare-compatible GeoIP lookup helpers.
 package geoip
@@ -9,7 +9,7 @@ import (
 	"net"
 	"strings"
 
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
 )
 
 // LookupView is the legacy OpenFlare GeoIP lookup response shape.

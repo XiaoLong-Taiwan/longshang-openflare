@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -8,9 +8,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/waf"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/waf"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 )
 
 // WAFFlow identifies a flow that can be applied to sites.
@@ -51,7 +51,7 @@ func listWAFFlows(ctx context.Context, _ identity, input map[string]string) (any
 		if err != nil {
 			return nil, invalidArguments(err)
 		}
-		if _, err = repository.GetProxyRouteByID(ctx, siteID); err != nil {
+		if _, err = cpsite.GetProxyRouteByID(ctx, siteID); err != nil {
 			return nil, resourceFailure(ctx, "list site WAF flows", err)
 		}
 		ids, err := waf.ListSiteRuleGroupIDs(ctx, siteID)
@@ -62,7 +62,7 @@ func listWAFFlows(ctx context.Context, _ identity, input map[string]string) (any
 			result.BoundFlowIDs = append(result.BoundFlowIDs, decimalID(id))
 		}
 	}
-	flows, err := repository.ListOpenFlareWAFRuleGroups(ctx)
+	flows, err := cpsecurity.ListWAFRuleGroups(ctx)
 	if err != nil {
 		return nil, resourceFailure(ctx, "list WAF flows", err)
 	}
@@ -95,8 +95,8 @@ func setSiteWAF(ctx context.Context, _ identity, input map[string]string) (any, 
 	if err != nil {
 		return nil, invalidArguments(err)
 	}
-	err = repository.SetOpenFlareWAFSiteRuleGroup(ctx, siteID, flowID, input["bound"] == boolTrueString)
-	if errors.Is(err, repository.ErrWAFGroupGlobal) {
+	err = cpsecurity.SetWAFSiteRuleGroup(ctx, siteID, flowID, input["bound"] == boolTrueString)
+	if errors.Is(err, cpsecurity.ErrWAFGroupGlobal) {
 		return nil, &operationError{http.StatusConflict, "GLOBAL_WAF_FLOW", err.Error()}
 	}
 	return siteSaved(ctx, siteID, "set site WAF flow", err)
@@ -127,7 +127,7 @@ type AttackGroupDeleted struct {
 	State   string `json:"state"`
 }
 
-func summarizeAttackGroup(item model.OpenFlareAttackGroup) AttackGroup {
+func summarizeAttackGroup(item cpsecurity.AttackGroup) AttackGroup {
 	return AttackGroup{GroupID: decimalID(item.ID), Name: item.Name, Levels: item.Levels, RuleOverrides: item.RuleOverrides}
 }
 
@@ -142,7 +142,7 @@ func summarizeAttackGroup(item model.OpenFlareAttackGroup) AttackGroup {
 // @x-automation {"cli":"attack-group list","scope":"security:read","effect":"read"}
 // @Router /api/v1/automation/waf/attack-groups [get]
 func listAttackGroups(ctx context.Context, _ identity, _ map[string]string) (any, *operationError) {
-	items, err := repository.ListOpenFlareAttackGroups(ctx, nil)
+	items, err := cpsecurity.ListAttackGroups(ctx, nil)
 	if err != nil {
 		return nil, operationFailed(ctx, "list attack protection groups", err)
 	}
@@ -223,7 +223,7 @@ func deleteAttackGroup(ctx context.Context, _ identity, input map[string]string)
 		return nil, invalidArguments(err)
 	}
 	if err := waf.DeleteAttackGroup(ctx, id); err != nil {
-		if errors.Is(err, repository.ErrAttackGroupReferenced) {
+		if errors.Is(err, cpsecurity.ErrAttackGroupReferenced) {
 			return nil, &operationError{http.StatusConflict, "ATTACK_GROUP_REFERENCED", "Remove the group's references from WAF flows before deleting it."}
 		}
 		return nil, resourceFailure(ctx, "delete attack protection group", err)

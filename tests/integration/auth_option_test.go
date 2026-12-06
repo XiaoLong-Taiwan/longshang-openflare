@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package integration
 
@@ -10,14 +10,16 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/admin"
-	"github.com/Rain-kl/Wavelet/internal/apps/cap"
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/idgen"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin"
+	"github.com/Rain-kl/OpenFlare/internal/apps/cap"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
@@ -40,7 +42,7 @@ func setupAuthOptionIntegration(t *testing.T) (*gorm.DB, *gin.Engine) {
 	require.NoError(t, dbConn.Model(&model.SystemConfig{}).
 		Where("key = ?", model.ConfigKeyCapLoginEnabled).
 		Update("value", "false").Error)
-	require.NoError(t, repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled))
+	require.NoError(t, settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyCapLoginEnabled))
 	cap.InvalidateRuntimeSettings()
 	t.Cleanup(cap.ResetRuntimeSettingsForTest)
 
@@ -71,10 +73,10 @@ func setupAuthOptionIntegration(t *testing.T) (*gorm.DB, *gin.Engine) {
 	return dbConn, r
 }
 
-func seedUser(t *testing.T, dbConn *gorm.DB, username, password string, isAdmin bool) *model.User {
+func seedUser(t *testing.T, _ *gorm.DB, username, password string, isAdmin bool) *identity.User {
 	t.Helper()
 
-	user := &model.User{
+	user := &identity.User{
 		ID:       idgen.NextUint64ID(),
 		Username: username,
 		Nickname: username,
@@ -83,7 +85,7 @@ func seedUser(t *testing.T, dbConn *gorm.DB, username, password string, isAdmin 
 		IsAdmin:  isAdmin,
 	}
 	require.NoError(t, user.SetEncryptedPassword(password))
-	require.NoError(t, dbConn.Create(user).Error)
+	require.NoError(t, identity.CreateUser(context.Background(), user))
 	return user
 }
 
@@ -92,17 +94,17 @@ func seedUserWithAccessToken(t *testing.T, dbConn *gorm.DB, username, password s
 
 	user := seedUser(t, dbConn, username, password, isAdmin)
 
-	token, err := model.GenerateTokenString()
+	token, err := identity.GenerateTokenString()
 	require.NoError(t, err)
 
-	tokenRecord := model.AccessToken{
+	tokenRecord := identity.AccessToken{
 		UserID:      user.ID,
 		Name:        username + "-integration-token",
-		TokenHash:   model.HashToken(token),
-		MaskedToken: model.MaskTokenString(token),
+		TokenHash:   identity.HashToken(token),
+		MaskedToken: identity.MaskTokenString(token),
 		IsAdmin:     isAdmin,
 	}
-	require.NoError(t, dbConn.Create(&tokenRecord).Error)
+	require.NoError(t, identity.CreateAccessToken(context.Background(), &tokenRecord))
 	return token
 }
 
@@ -163,7 +165,7 @@ func TestPOSTOptionUpdateRejectsInvalidParams(t *testing.T) {
 
 func TestGETNodesWithAccessToken(t *testing.T) {
 	dbConn, r := setupAuthOptionIntegration(t)
-	require.NoError(t, dbConn.AutoMigrate(&model.OpenFlareNode{}))
+	require.NoError(t, dbConn.AutoMigrate(&fixtures.OpenFlareNode{}))
 	adminToken := seedUserWithAccessToken(t, dbConn, "admin", "password123", true)
 
 	w := performJSONRequest(t, r, http.MethodGet, apiPath("/nodes/"), nil, adminAuthHeaders(adminToken))
@@ -188,7 +190,7 @@ func TestOptionUpdatePersistsAndReflectsInStatus(t *testing.T) {
 
 	// 验证已持久化到 SystemConfig
 	ctx := context.Background()
-	saved, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyServerAddress)
+	saved, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyServerAddress)
 	require.NoError(t, err)
 	assert.Equal(t, "https://hotreload.openflare.test", saved.Value)
 }

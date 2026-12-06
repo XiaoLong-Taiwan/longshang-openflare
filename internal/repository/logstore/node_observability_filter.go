@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
 const nodeObservabilityFilterClauseCapacity = 3

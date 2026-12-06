@@ -1,11 +1,11 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package v1
 
 import (
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/smartdns"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/smartdns"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/gin-gonic/gin"
 )
 

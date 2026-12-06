@@ -1,0 +1,231 @@
+name: Build OpenFlare Compute Release
+
+on:
+  push:
+    branches: [canary]
+    tags: ["compute-v*"]
+    paths:
+      - components/compute/**
+      - components/shared/compute-call/**
+      - components/shared/probe/**
+      - components/shared/rathole-client/**
+      - scripts/*-openflare-compute.sh
+      - tools/packaging/package-openflare-compute.sh
+      - docker/Dockerfile.compute
+      - Makefile
+      - .github/workflows/build-release-openflare-compute.yml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Existing compute-v release tag (leave empty to publish Canary)"
+        type: string
+  workflow_call:
+    inputs:
+      unified_version:
+        description: Validated unified release tag
+        type: string
+        required: true
+      source_sha:
+        description: Commit to package for the unified release
+        type: string
+        required: true
+
+concurrency:
+  group: compute-release-${{ inputs.unified_version || inputs.version || (github.ref_type == 'tag' && github.ref_name) || 'canary' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/canary' }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: inputs.unified_version != '' || github.event_name == 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      channel: ${{ steps.release.outputs.channel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.unified_version == ''
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Resolve Compute version
+        id: release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          UNIFIED_VERSION: ${{ inputs.unified_version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$UNIFIED_VERSION" ]]; then
+            [[ "$UNIFIED_VERSION" =~ ^v[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+            [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            printf 'version=%s\nsource_sha=%s\n' "$UNIFIED_VERSION" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          stable_pattern='^compute-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          release_pattern="${stable_pattern%?}(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$"
+          source_sha="$(git rev-parse HEAD)"
+          channel=
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            version="$INPUT_VERSION"
+            [[ "$version" =~ $release_pattern ]]
+            source_sha="$(git rev-parse --verify "refs/tags/${version}^{commit}")"
+          else
+            channel=canary
+            version="$(git tag --points-at "$source_sha" --list "compute-v*-canary.${GITHUB_RUN_NUMBER}")"
+            if [[ -z "$version" ]]; then
+              stable="$(git tag --merged "$source_sha" --sort=-version:refname --list 'compute-v*' |
+                awk -v pattern="$stable_pattern" '$0 ~ pattern && !found++')"
+              if [[ "$stable" =~ $stable_pattern ]]; then
+                base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+              else
+                base="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' components/compute/Cargo.toml)"
+              fi
+              version="compute-v${base}-canary.${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          [[ "$version" =~ $release_pattern ]] || { echo "invalid Compute release tag: $version" >&2; exit 1; }
+          # The unified release owns :latest; compute-v tags remain available by exact version.
+          prerelease=true
+          if [[ "$version" =~ $stable_pattern ]]; then
+            prerelease=false
+          fi
+          printf 'version=%s\nsource_sha=%s\nprerelease=%s\nchannel=%s\n' \
+            "$version" "$source_sha" "$prerelease" "$channel" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Package Compute (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    container: rust:1.95-slim-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      CARGO_INCREMENTAL: "0"
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Install packaging tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git make zstd
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: components/compute
+          shared-key: compute-release-${{ matrix.arch }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/canary' }}
+      - name: Build and package
+        run: make package-compute VERSION="$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.unified_version != '' && 'release-compute' || 'compute-archive' }}-${{ matrix.arch }}
+          path: dist/openflare-compute_${{ env.VERSION }}_linux_${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  release:
+    name: Publish Compute archives
+    if: inputs.unified_version == ''
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compute-archive-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          make_latest: "false"
+          name: OpenFlare Compute ${{ needs.prepare.outputs.version }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/openflare-compute_${{ needs.prepare.outputs.version }}_linux_amd64.tar.gz
+            dist/openflare-compute_${{ needs.prepare.outputs.version }}_linux_arm64.tar.gz
+
+  image:
+    name: Publish multi-architecture Compute image
+    if: inputs.unified_version == ''
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            docker/Dockerfile.compute
+            LICENSE
+            NOTICE
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compute-archive-*
+          path: compute-image
+          merge-multiple: true
+      - name: Prepare image context and tags
+        id: image
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            package="openflare-compute_${VERSION}_linux_${arch}"
+            mkdir -p "compute-image/$arch"
+            tar -xzf "compute-image/$package.tar.gz" -C "compute-image/$arch" \
+              --strip-components=1 "$package/openflare-compute"
+            rm "compute-image/$package.tar.gz"
+          done
+          cp LICENSE NOTICE compute-image/
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/openflare-compute"
+          tags="$image:$VERSION"
+          if [[ -n "$CHANNEL" ]]; then tags+=",$image:$CHANNEL"; fi
+          printf 'tags=%s\n' "$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: compute-image
+          file: docker/Dockerfile.compute
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=docker-openflare-compute
+          cache-to: type=gha,mode=min,ignore-error=true,scope=docker-openflare-compute

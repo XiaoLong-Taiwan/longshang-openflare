@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cap
 
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	pkgcap "github.com/Rain-kl/Wavelet/pkg/cap"
+	pkgcap "github.com/Rain-kl/OpenFlare/pkg/cap"
 )
 
 func installTestManagerSettings(t *testing.T) func() {

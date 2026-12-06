@@ -1,5 +1,6 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import * as React from 'react';
 import { useCallback, useEffect, useState } from 'react';
@@ -9,7 +10,6 @@ import {
   Activity,
   Cpu,
   Database,
-  Download,
   FileText,
   HardDrive,
   Layers,
@@ -30,6 +30,11 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import services from '@/lib/services';
 import type { DBOverview } from '@/lib/services/db-manage';
+import {
+  DatabaseBackup,
+  databaseBackupQueryKey,
+} from './components/database-backup';
+import { LogMigration, logMigrationQueryKey } from './components/log-migration';
 
 const sectionFallback = (
   <div className='h-48 animate-pulse rounded-lg border border-dashed bg-muted/20' />
@@ -53,12 +58,12 @@ const SQLConsole = dynamic(
 export function DatabasePageClient() {
   const t = useTranslations('admin.database');
   const format = useFormatter();
+  const queryClient = useQueryClient();
   // 核心状态
   const [overview, setOverview] = useState<DBOverview | null>(null);
   const [tables, setTables] = useState<string[]>([]);
   const [loadingOverview, setLoadingOverview] = useState<boolean>(true);
   const [loadingTables, setLoadingTables] = useState<boolean>(true);
-  const [exporting, setExporting] = useState<boolean>(false);
 
   // 协调子组件刷新与视图切换状态
   const [showConsole, setShowConsole] = useState<boolean>(false);
@@ -102,31 +107,8 @@ export function DatabasePageClient() {
     fetchOverview();
     fetchTables();
     setRefreshTrigger((prev) => prev + 1);
-  };
-
-  // 4. 导出数据库备份
-  const handleExport = async () => {
-    setExporting(true);
-    try {
-      const { blob, filename } = await services.dbManage.exportDatabase();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast.success(t('exportSuccess'), {
-        description: t('exportSuccessDesc', { filename }),
-      });
-    } catch (err) {
-      toast.error(t('exportFailed'), {
-        description: err instanceof Error ? err.message : t('exportException'),
-      });
-    } finally {
-      setExporting(false);
-    }
+    void queryClient.invalidateQueries({ queryKey: logMigrationQueryKey });
+    void queryClient.invalidateQueries({ queryKey: databaseBackupQueryKey });
   };
 
   // 初始化加载
@@ -308,30 +290,7 @@ export function DatabasePageClient() {
         </CardHeader>
         <CardContent className='pt-4'>
           <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-            {/* 功能一: 数据库导出 */}
-            <div className='flex items-center justify-between p-4 border border-dashed rounded-lg hover:bg-muted/20 transition-colors duration-150'>
-              <div className='space-y-1 pr-4'>
-                <p className='text-xs font-semibold flex items-center gap-1.5'>
-                  <Download className='size-4 text-primary' />
-                  {t('dbBackupExport')}
-                </p>
-                <p className='text-[10px] text-muted-foreground'>
-                  {t('dbBackupExportDesc')}
-                </p>
-              </div>
-              <Button
-                size='sm'
-                variant='outline'
-                className='h-8 text-xs gap-1'
-                onClick={handleExport}
-                disabled={exporting}
-              >
-                <RefreshCw
-                  className={`size-3 ${exporting ? 'animate-spin' : ''}`}
-                />
-                {exporting ? t('preparing') : t('startExport')}
-              </Button>
-            </div>
+            <DatabaseBackup />
 
             {/* 功能二: SQL 查询终端 */}
             <div className='flex items-center justify-between p-4 border border-dashed rounded-lg hover:bg-muted/20 transition-colors duration-150'>
@@ -355,6 +314,7 @@ export function DatabasePageClient() {
                 {t('enterConsole')}
               </Button>
             </div>
+            <LogMigration />
           </div>
         </CardContent>
       </Card>

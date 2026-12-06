@@ -1,17 +1,19 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package v1
 
 import (
-	"github.com/Rain-kl/Wavelet/internal/apps/admin"
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/apply_log"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/config_version"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/dashboard"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/observability"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/option"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
+	"net/http"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/apply_log"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/dashboard"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/observability"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/option"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,8 +24,21 @@ func openFlareAdminMiddlewares() []gin.HandlerFunc {
 	return []gin.HandlerFunc{oauth.LoginRequired(), admin.LoginAdminRequired()}
 }
 
+func wakeAfterWrite(c *gin.Context) {
+	c.Next()
+	if c.IsAborted() {
+		return
+	}
+	switch c.Request.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		if c.Writer.Status() >= http.StatusOK && c.Writer.Status() < http.StatusMultipleChoices {
+			publication.RequestRefresh()
+		}
+	}
+}
+
 func registerOpenFlareConsoleRoutes(apiV1Router *gin.RouterGroup) {
-	group := apiV1Router.Group("/d", config_version.WakeAfterWrite)
+	group := apiV1Router.Group("/d", wakeAfterWrite)
 	registerOpenFlareSystemRoutes(group)
 	registerOpenFlareTrafficRoutes(group)
 	registerOpenFlareNodeRoutes(group)
@@ -33,6 +48,7 @@ func registerOpenFlareConsoleRoutes(apiV1Router *gin.RouterGroup) {
 	registerOpenFlareCloudflareRoutes(group)
 	registerOpenFlareSmartDNSRoutes(group)
 	registerOpenFlarePagesRoutes(group)
+	registerOpenFlareComputeRoutes(group)
 	registerOpenFlareNetworkToolsRoutes(group)
 }
 
@@ -58,6 +74,7 @@ func registerOpenFlareSystemRoutes(apiGroup *gin.RouterGroup) {
 	dashboardRoute.Use(openFlareAdminMiddlewares()...)
 	{
 		dashboardRoute.GET("/overview", dashboard.GetOverviewHandler)
+		dashboardRoute.GET("/overview/events", dashboard.StreamOverviewHandler)
 	}
 
 	applyLogRoute := apiGroup.Group("/apply-logs")

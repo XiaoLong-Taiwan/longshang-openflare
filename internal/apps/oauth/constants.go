@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
@@ -11,13 +11,13 @@ import (
 
 // Session 用户信息字段 Key
 const (
-	UserNameKey     = "username"
-	UserIDKey       = "user_id"
-	UserObjKey      = "user_obj"
-	TokenAuthKey    = "token_auth"          // 标记当前请求是否通过 Access Token 鉴权
-	TokenAdminKey   = "token_admin"         // Access Token 本身是否具有管理员权限
-	SessionTokenKey = "oauth_session_token" //nolint:gosec // false positive: this is a session key, not hardcoded credentials
-	PasswordHashKey = "password_hash"
+	UserNameKey       = "username"
+	UserIDKey         = "user_id"
+	UserObjKey        = "user_obj"
+	TokenAuthKey      = "token_auth"          // 标记当前请求是否通过 Access Token 鉴权
+	TokenAdminKey     = "token_admin"         // Access Token 本身是否具有管理员权限
+	SessionTokenKey   = "oauth_session_token" //nolint:gosec // false positive: this is a session key, not hardcoded credentials
+	sessionStateField = "oauth_session_state_v2"
 )
 
 // OAuth State 缓存 Key 格式与过期时间
@@ -34,11 +34,14 @@ const (
 	OAuthPurposeBind  = "bind"
 )
 
+const systemUsername = "system"
+
 type oauthStatePayload struct {
-	SourceName  string `json:"source_name"`
-	Purpose     string `json:"purpose"`
-	UserID      uint64 `json:"user_id,omitempty"`
-	SessionHash string `json:"session_hash"`
+	SourceName   string `json:"source_name"`
+	Purpose      string `json:"purpose"`
+	UserID       uint64 `json:"user_id,omitempty"`
+	SessionHash  string `json:"session_hash"`
+	CodeVerifier string `json:"code_verifier"`
 }
 
 func encodeOAuthStatePayload(payload oauthStatePayload) (string, error) {

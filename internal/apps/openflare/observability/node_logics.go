@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package observability
 
@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"gorm.io/gorm"
 )
 
@@ -62,12 +63,12 @@ type NodeTrends struct {
 
 // NodeView is the node observability API response.
 type NodeView struct {
-	NodeID          string                            `json:"node_id"`
-	Profile         *model.OpenFlareNodeSystemProfile `json:"profile"`
-	MetricSnapshots []*NodeMetricSnapshotView         `json:"metric_snapshots"`
-	HealthEvents    []*model.OpenFlareHealthEvent     `json:"health_events"`
-	Analytics       NodeAnalytics                     `json:"analytics"`
-	Trends          NodeTrends                        `json:"trends"`
+	NodeID          string                        `json:"node_id"`
+	Profile         *cpnode.SystemProfile         `json:"profile"`
+	MetricSnapshots []*NodeMetricSnapshotView     `json:"metric_snapshots"`
+	HealthEvents    []*model.OpenFlareHealthEvent `json:"health_events"`
+	Analytics       NodeAnalytics                 `json:"analytics"`
+	Trends          NodeTrends                    `json:"trends"`
 }
 
 // HealthEventCleanupResult reports health event cleanup outcome.
@@ -79,7 +80,7 @@ type HealthEventCleanupResult struct {
 // GetNodeObservability returns observability details for a node.
 func GetNodeObservability(ctx context.Context, id uint, query NodeQuery) (*NodeView, error) {
 	now := time.Now()
-	node, err := repository.GetOpenFlareNodeByID(ctx, id)
+	node, err := cpnode.GetNodeByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func GetNodeObservability(ctx context.Context, id uint, query NodeQuery) (*NodeV
 	}
 	since := now.Add(-window)
 
-	profile, err := repository.GetOpenFlareNodeSystemProfile(ctx, node.NodeID)
+	profile, err := cpnode.GetSystemProfile(ctx, node.NodeID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
@@ -111,16 +112,16 @@ func GetNodeObservability(ctx context.Context, id uint, query NodeQuery) (*NodeV
 	if !query.Realtime && window >= time.Hour {
 		rawLimit = maxRawMetricQueryRows
 	}
-	rawSnapshots, err := repository.ListOpenFlareMetricSnapshotsSince(ctx, node.NodeID, since, rawLimit)
+	rawSnapshots, err := cpobs.ListMetricSnapshotsSince(ctx, node.NodeID, since, rawLimit)
 	if err != nil {
 		return nil, err
 	}
 	snapshots := downsampleMetricSnapshots(rawSnapshots, since, now, limit)
-	accessLogRegions, err := repository.ListOpenFlareAccessLogRegionCounts(ctx, node.NodeID, since, defaultTrafficDistributionLimit)
+	accessLogRegions, err := cpobs.ListAccessLogRegionCounts(ctx, node.NodeID, since, defaultTrafficDistributionLimit)
 	if err != nil {
 		return nil, err
 	}
-	events, err := repository.ListOpenFlareHealthEvents(ctx, node.NodeID, false, limit)
+	events, err := cpobs.ListHealthEvents(ctx, node.NodeID, false, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -173,11 +174,11 @@ func setCachedNodeObservability(nodeID string, view *NodeView) {
 
 // CleanupHealthEvents removes all health events for a node.
 func CleanupHealthEvents(ctx context.Context, id uint) (*HealthEventCleanupResult, error) {
-	node, err := repository.GetOpenFlareNodeByID(ctx, id)
+	node, err := cpnode.GetNodeByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	deletedCount, err := repository.DeleteOpenFlareHealthEventsByNodeID(ctx, node.NodeID)
+	deletedCount, err := cpobs.DeleteHealthEventsByNodeID(ctx, node.NodeID)
 	if err != nil {
 		return nil, err
 	}

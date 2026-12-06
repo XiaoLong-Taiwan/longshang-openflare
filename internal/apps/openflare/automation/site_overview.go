@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -10,9 +10,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/observability"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/model/analytics"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/observability"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 // SiteTrafficTotals counts logged requests, distinct source IPs, bytes, and HTTP errors.
@@ -74,7 +77,7 @@ func siteOverview(ctx context.Context, _ identity, input map[string]string) (any
 		until = parsed.UTC()
 	}
 	query, _ := automationTrafficWindow(input, until)
-	routes, err := repository.ListProxyRoutesWithDomains(ctx)
+	routes, err := cpsite.ListProxyRoutesWithDomains(ctx)
 	if err != nil {
 		return nil, operationFailed(ctx, "list site inventory", err)
 	}
@@ -82,13 +85,13 @@ func siteOverview(ctx context.Context, _ identity, input map[string]string) (any
 	if err != nil {
 		return nil, operationFailed(ctx, "read site overview totals", err)
 	}
-	var bindings []model.OpenFlareAccessLogSiteBinding
+	var bindings []analytics.OpenFlareAccessLogSiteBinding
 	for _, route := range routes {
 		for _, domain := range route.ZoneDomains {
-			bindings = append(bindings, model.OpenFlareAccessLogSiteBinding{Hostname: domain.Domain, SiteID: route.ID})
+			bindings = append(bindings, analytics.OpenFlareAccessLogSiteBinding{Hostname: domain.Domain, SiteID: route.ID})
 		}
 	}
-	rows, err := repository.SiteTrafficOpenFlareAccessLogs(ctx, query, bindings)
+	rows, err := cpobs.SiteTrafficAccessLogs(ctx, query, bindings)
 	if err != nil {
 		return nil, operationFailed(ctx, "group traffic by site", err)
 	}
@@ -97,9 +100,9 @@ func siteOverview(ctx context.Context, _ identity, input map[string]string) (any
 
 func assembleSiteOverview(
 	query model.OpenFlareAccessLogQuery,
-	routes []*model.ProxyRoute,
-	rows []model.OpenFlareAccessLogSiteTraffic,
-	totals model.OpenFlareAccessLogTrafficSummary,
+	routes []*cpsite.ProxyRoute,
+	rows []analytics.OpenFlareAccessLogSiteTraffic,
+	totals analytics.OpenFlareAccessLogTrafficSummary,
 	statuses []observability.DistributionItem,
 	input map[string]string,
 ) SiteOverview {

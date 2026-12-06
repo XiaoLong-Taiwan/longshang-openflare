@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 // logDatabaseKey / logMigrationKey 对应 model.ConfigKeyLogDatabase / ConfigKeyLogDBMigration。
@@ -94,7 +94,14 @@ func Build(ctx context.Context, database string) (*Store, error) {
 // BuildForMigration 构造迁移目标 store：与 Build 相同但不做冻结检查
 // （迁移期间 log_db_migration=migrating 已冻结源库写入，目标库的清空/复制写入必须放行）。
 func BuildForMigration(ctx context.Context, database string) (*Store, error) {
-	return buildStore(ctx, database, true)
+	s, err := buildStore(ctx, database, true)
+	if err != nil {
+		return nil, err
+	}
+	if relational, ok := s.AccessLogs.(*gormLogStore); ok {
+		relational.migrationTarget = true
+	}
+	return s, nil
 }
 
 // buildStore 按目标构造实现。skipFreeze 为 true 时该 store 跳过冻结检查

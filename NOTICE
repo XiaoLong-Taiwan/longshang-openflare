@@ -1,5 +1,12 @@
 OpenFlare
 
+MODIFIED DISTRIBUTION
+XiaoLong-Taiwan maintains longshang-openflare and has modified the upstream
+OpenFlare software (https://github.com/Rain-kl/OpenFlare).
+
+This product is licensed under the Elastic License 2.0 (ELv2).
+See the LICENSE file for the full license text.
+
 This product includes software derived from Wavelet.
 
 Wavelet:
@@ -7,5 +14,3 @@ Copyright 2025 Arctel.net
 Licensed under the Apache License, Version 2.0.
 
 This distribution includes modifications by Arctel.net.
-
-XiaoLong-Taiwan maintains longshang-openflare, a modified distribution of upstream OpenFlare (https://github.com/Rain-kl/OpenFlare).

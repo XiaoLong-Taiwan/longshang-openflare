@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package performance
 
@@ -9,30 +9,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	cpperf "github.com/Rain-kl/OpenFlare/internal/controlplane/performance"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
-
-func setupPerformanceTestDB(t *testing.T) func() {
-	t.Helper()
-	conn, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		DisableForeignKeyConstraintWhenMigrating: true,
-	})
-	require.NoError(t, err)
-	require.NoError(t, conn.AutoMigrate(&model.OpenFlarePerformancePolicy{}, &model.OpenFlareNode{}))
-	db.SetDB(conn)
-	return func() {
-		db.SetDB(nil)
-	}
-}
 
 func setupPerformanceRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -68,19 +55,15 @@ func doPerfJSON(t *testing.T, router *gin.Engine, method, target string, payload
 }
 
 func TestPerformanceHandlersLifecycleAndValidation(t *testing.T) {
-	cleanup := setupPerformanceTestDB(t)
-	defer cleanup()
+	conn := testdb.OpenMigratedSQLite(t)
 	router := setupPerformanceRouter()
-	conn := db.DB(t.Context())
 
-	defaultPreset := model.DefaultPerformancePolicyKey
-	defaultPolicy := &model.OpenFlarePerformancePolicy{
-		Name:         "Default",
-		PresetKey:    &defaultPreset,
-		SettingsJSON: `{}`,
-	}
-	require.NoError(t, conn.Create(defaultPolicy).Error)
-	node := &model.OpenFlareNode{
+	policies, _, err := cpperf.ListPolicies(t.Context())
+	require.NoError(t, err)
+	defaultIndex := slices.IndexFunc(policies, cpperf.Policy.IsDefault)
+	require.NotEqual(t, -1, defaultIndex)
+	defaultPolicy := policies[defaultIndex]
+	node := &fixtures.OpenFlareNode{
 		NodeID:   "edge-1",
 		Name:     "Edge 1",
 		Status:   "online",
@@ -95,8 +78,13 @@ func TestPerformanceHandlersLifecycleAndValidation(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, rec.Code, msg)
 
-	var customPolicy model.OpenFlarePerformancePolicy
-	require.NoError(t, conn.Where("name = ?", "Custom High Throughput").First(&customPolicy).Error)
+	policies, _, err = cpperf.ListPolicies(t.Context())
+	require.NoError(t, err)
+	customIndex := slices.IndexFunc(policies, func(policy cpperf.Policy) bool {
+		return policy.Name == "Custom High Throughput"
+	})
+	require.NotEqual(t, -1, customIndex)
+	customPolicy := policies[customIndex]
 
 	// Invalid ID rejects via httpx.IDParam.
 	rec, _ = doPerfJSON(t, router, http.MethodPost, "/d/performance-policies/0/delete", nil)
@@ -116,7 +104,7 @@ func TestPerformanceHandlersLifecycleAndValidation(t *testing.T) {
 	rec, msg = doPerfJSON(t, router, http.MethodPost, fmt.Sprintf("/d/performance-policies/%d/delete", customPolicy.ID), nil)
 	require.Equal(t, http.StatusOK, rec.Code, msg)
 
-	var refreshed model.OpenFlareNode
+	var refreshed fixtures.OpenFlareNode
 	require.NoError(t, conn.Where("node_id = ?", node.NodeID).First(&refreshed).Error)
 	assert.Nil(t, refreshed.PerformancePolicyID)
 

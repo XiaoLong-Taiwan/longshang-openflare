@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package bootstrap
 
@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -25,7 +25,7 @@ func initLogDatabase(ctx context.Context) {
 
 	// Inject config reader into logstore to avoid logstore <-> repository import cycle.
 	logstore.SetConfigReader(func(ctx context.Context, key string) (string, error) {
-		cfg, err := repository.GetSystemConfigByKey(ctx, key)
+		cfg, err := settings.GetSystemConfigByKey(ctx, key)
 		if err != nil {
 			return "", err
 		}
@@ -37,7 +37,7 @@ func initLogDatabase(ctx context.Context) {
 // validateAndSeedLogDatabase checks consistency between persisted log_database marker and startup config,
 // seeding the marker on first startup.
 func validateAndSeedLogDatabase(ctx context.Context) error {
-	cfg, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyLogDatabase)
+	cfg, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyLogDatabase)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("failed to read log database configuration: %w", err)
 	}
@@ -50,7 +50,7 @@ func validateAndSeedLogDatabase(ctx context.Context) error {
 		if config.Config.ClickHouse.Enabled {
 			current = "clickhouse"
 		}
-		if err := repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyLogDatabase, current); err != nil {
+		if err := settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyLogDatabase, current); err != nil {
 			return fmt.Errorf("failed to initialize log database configuration: %w", err)
 		}
 		return nil

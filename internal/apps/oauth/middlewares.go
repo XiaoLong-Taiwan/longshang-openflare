@@ -1,19 +1,22 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 
-	otel_trace "github.com/Rain-kl/Wavelet/pkg/trace"
+	"github.com/Rain-kl/OpenFlare/internal/shared"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+
+	otel_trace "github.com/Rain-kl/OpenFlare/pkg/trace"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
@@ -29,32 +32,21 @@ type loginRequiredAuditLog struct {
 	Referer    string `json:"referer"`
 }
 
-func getUserByToken(ctx context.Context, tokenStr string) (*model.User, *model.AccessToken, error) {
-	tokenHash := model.HashToken(tokenStr)
-	tokenRecord, err := GetCachedToken(ctx, tokenHash)
+func getUserByToken(ctx context.Context, tokenStr string) (*identity.User, *identity.AccessToken, error) {
+	tokenHash := identity.HashToken(tokenStr)
+	tokenRecord, err := identity.GetAccessTokenByHash(ctx, tokenHash)
 	if err != nil {
-		dbToken, err := repository.GetAccessTokenByHash(ctx, tokenHash)
-		if err != nil {
-			return nil, nil, err
-		}
-		tokenRecord = &dbToken
-		SetCachedToken(ctx, tokenHash, tokenRecord)
+		return nil, nil, err
 	}
-
-	user, err := GetCachedUser(ctx, tokenRecord.UserID)
-	if err != nil || !user.IsActive {
-		dbUser, err := repository.GetActiveUserByID(ctx, tokenRecord.UserID)
-		if err != nil {
-			return nil, nil, err
-		}
-		user = &dbUser
-		SetCachedUser(ctx, tokenRecord.UserID, user)
+	user, err := identity.GetActiveUserByID(db.WithPrimaryReads(ctx), tokenRecord.UserID)
+	if err != nil {
+		return nil, nil, err
 	}
-	return user, tokenRecord, nil
+	return &user, &tokenRecord, nil
 }
 
 // GetUserFromRequest 校验 Access Token 或 Session 并返回用户对象，如果未登录或用户失效则返回 error
-func GetUserFromRequest(c *gin.Context) (*model.User, error) {
+func GetUserFromRequest(c *gin.Context) (*identity.User, error) {
 	ctx := c.Request.Context()
 
 	// check token in headers
@@ -70,7 +62,7 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 	if tokenStr != "" {
 		if user, tokenRecord, err := getUserByToken(ctx, tokenStr); err == nil {
 			// 强行阻止 system 用户任何会话/Token 鉴权通过
-			if user.Username == "system" {
+			if user.Username == systemUsername {
 				return nil, errors.New("system user is not allowed to login")
 			}
 			SetToContext(c, TokenAuthKey, true)
@@ -79,16 +71,27 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 		}
 	}
 
-	// 降级使用 Session 鉴权
-	userID := GetUserIDFromContext(c)
-	if userID <= 0 {
+	user, err := getSessionUser(ctx, sessions.Default(c))
+	if err != nil {
+		return nil, err
+	}
+	SetToContext(c, TokenAuthKey, false)
+	SetToContext(c, TokenAdminKey, false)
+	return user, nil
+}
+
+func getSessionUser(ctx context.Context, session sessions.Session) (*identity.User, error) {
+	userID := GetUserIDFromSession(session)
+	storedMAC, _ := session.Get(sessionStateField).(string)
+	secret := config.Config.App.SessionSecret
+	if userID == 0 || storedMAC == "" || secret == "" {
 		return nil, errors.New("unauthorized")
 	}
 
 	user, err := GetCachedUser(ctx, userID)
 	if err != nil || !user.IsActive {
 		// load user from db to make sure is active
-		dbUser, loadErr := repository.GetActiveUserByID(ctx, userID)
+		dbUser, loadErr := identity.GetActiveUserByID(ctx, userID)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -96,21 +99,13 @@ func GetUserFromRequest(c *gin.Context) (*model.User, error) {
 		SetCachedUser(ctx, userID, user)
 	}
 
-	// 密码哈希校验：当用户存在本地密码时，要求 Session 中的密码哈希必须与当前数据库中一致
-	if user.Password != "" {
-		session := sessions.Default(c)
-		sessionHash, _ := session.Get(PasswordHashKey).(string)
-		if sessionHash != user.Password {
-			return nil, errors.New("session expired due to password change")
-		}
+	// Even accounts without a local password must have a current session MAC.
+	if !hmac.Equal([]byte(storedMAC), []byte(sessionCredentialMAC(secret, user))) {
+		return nil, errors.New("session credential no longer valid")
 	}
 
-	// set keys in context for session auth
-	SetToContext(c, TokenAuthKey, false)
-	SetToContext(c, TokenAdminKey, false)
-
 	// 强行阻止 system 用户任何会话/Token 鉴权通过
-	if user.Username == "system" {
+	if user.Username == systemUsername {
 		return nil, errors.New("system user is not allowed to login")
 	}
 

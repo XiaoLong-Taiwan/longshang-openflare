@@ -3,7 +3,7 @@ name: Test OpenFlare DNS
 on:
   pull_request:
     paths:
-      - dns/**
+      - components/dns/**
       - scripts/*-openflare-dns.sh
       - docker/Dockerfile.dns
       - docker/entrypoints/dns-entrypoint.sh
@@ -12,7 +12,7 @@ on:
     branches: [main, canary]
     tags: ["dns-v*"]
     paths:
-      - dns/**
+      - components/dns/**
       - scripts/*-openflare-dns.sh
       - docker/Dockerfile.dns
       - docker/entrypoints/dns-entrypoint.sh
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_MANIFEST: dns/Cargo.toml
+  CARGO_MANIFEST: components/dns/Cargo.toml
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -47,7 +47,7 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -58,14 +58,14 @@ jobs:
           done
           sh -n docker/entrypoints/dns-entrypoint.sh
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache test dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: dns
+          workspaces: components/dns
           shared-key: openflare-dns-test-${{ matrix.target }}
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
@@ -75,13 +75,14 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo test --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
 
-      - name: Build and smoke-test binary
+      - name: Build and smoke-test release binary
         env:
           TARGET: ${{ matrix.target }}
           OPENFLARE_DNS_VERSION: "0.0.0-ci"
         run: |
-          cargo build --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
-          binary="dns/target/${TARGET}/debug/openflare-dns"
+          # Benchmark the same optimized profile used for published binaries.
+          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
+          binary="components/dns/target/${TARGET}/release/openflare-dns"
           actual_version="$("$binary" --version)"
           [[ "$actual_version" == "openflare-dns 0.0.0-ci" ]] || {
             echo "unexpected binary version: $actual_version" >&2

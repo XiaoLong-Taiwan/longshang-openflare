@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -8,11 +8,11 @@ import (
 	"net"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
 
-	ofgeoip "github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
+	ofgeoip "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
 )
 
 type fakeGeoIPProvider struct {
@@ -51,7 +51,7 @@ func TestApplyGeoInfoFromIP(t *testing.T) {
 		Longitude: geoipFloat(longitude),
 	})
 
-	node := &model.OpenFlareNode{IP: "203.0.113.10"}
+	node := &cpnode.OpenFlareNode{IP: "203.0.113.10"}
 	ofgeoip.ApplyNodeGeoFromIP(context.Background(), node, node.IP)
 
 	if node.GeoName != "Shanghai" {
@@ -68,7 +68,7 @@ func TestApplyGeoInfoFromIP(t *testing.T) {
 func TestApplyGeoInfoFromIPSkipsInvalidIP(t *testing.T) {
 	withFakeGeoIPProvider(t, &pkggeoip.GeoInfo{Name: "Should Not Apply"})
 
-	node := &model.OpenFlareNode{
+	node := &cpnode.OpenFlareNode{
 		IP:           "203.0.113.10",
 		GeoName:      "Existing",
 		GeoLatitude:  geoipFloat(1),
@@ -88,7 +88,7 @@ func TestApplyNodeRuntimeRespectsGeoManualOverride(t *testing.T) {
 		Longitude: geoipFloat(121.4737),
 	})
 
-	node := &model.OpenFlareNode{
+	node := &cpnode.OpenFlareNode{
 		GeoManualOverride: true,
 		GeoName:           "Manual",
 		GeoLatitude:       geoipFloat(10),
@@ -104,33 +104,6 @@ func TestApplyNodeRuntimeRespectsGeoManualOverride(t *testing.T) {
 	}
 	if node.GeoLatitude == nil || *node.GeoLatitude != 10 {
 		t.Fatalf("expected manual geo_latitude to be preserved, got %+v", node.GeoLatitude)
-	}
-}
-
-func TestCollectHeartbeatChangesTracksGeoFields(t *testing.T) {
-	before := &model.OpenFlareNode{
-		IP:      "10.0.0.1",
-		GeoName: "Old Region",
-	}
-	after := &model.OpenFlareNode{
-		IP:           "203.0.113.10",
-		GeoName:      "New Region",
-		GeoLatitude:  geoipFloat(31.2304),
-		GeoLongitude: geoipFloat(121.4737),
-	}
-
-	changes := collectHeartbeatChanges(before, after)
-	if changes["ip"] != after.IP {
-		t.Fatalf("expected ip change, got %+v", changes)
-	}
-	if changes["geo_name"] != after.GeoName {
-		t.Fatalf("expected geo_name change, got %+v", changes)
-	}
-	if changes["geo_latitude"] != after.GeoLatitude {
-		t.Fatalf("expected geo_latitude change, got %+v", changes)
-	}
-	if changes["geo_longitude"] != after.GeoLongitude {
-		t.Fatalf("expected geo_longitude change, got %+v", changes)
 	}
 }
 
@@ -189,7 +162,7 @@ func TestResolveReportedNodeIP(t *testing.T) {
 }
 
 func TestApplyNodeRuntimeUpdatesOpenrestyConnections(t *testing.T) {
-	node := &model.OpenFlareNode{OpenrestyConnections: 15}
+	node := &cpnode.OpenFlareNode{OpenrestyConnections: 15}
 
 	// EdgeHealth nil preserves existing OpenrestyConnections.
 	applyNodeRuntime(context.Background(), node, protocol.NodePayload{
@@ -218,15 +191,5 @@ func TestApplyNodeRuntimeUpdatesOpenrestyConnections(t *testing.T) {
 	}, true)
 	if node.OpenrestyConnections != 0 {
 		t.Fatalf("expected negative connections to clamp to 0, got %d", node.OpenrestyConnections)
-	}
-}
-
-func TestCollectHeartbeatChangesTracksOpenrestyConnections(t *testing.T) {
-	before := &model.OpenFlareNode{OpenrestyConnections: 10}
-	after := &model.OpenFlareNode{OpenrestyConnections: 25}
-
-	changes := collectHeartbeatChanges(before, after)
-	if changes["openresty_connections"] != int64(25) {
-		t.Fatalf("expected openresty_connections change to 25, got %+v", changes)
 	}
 }

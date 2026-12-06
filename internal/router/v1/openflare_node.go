@@ -1,14 +1,14 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package v1
 
 import (
-	ofexec "github.com/Rain-kl/Wavelet/internal/apps/openflare/exec"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/node"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/performance"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/ping"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
+	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/node"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/performance"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/ping"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,6 +31,7 @@ func registerOpenFlareNodeRoutes(apiGroup *gin.RouterGroup) {
 		httpx.RegisterCollection(nodeRoute, "POST", node.CreateNodeHandler)
 		nodeRoute.GET("/:id/agent-release", node.GetAgentReleaseHandler)
 		nodeRoute.POST("/:id/update", node.UpdateNodeHandler)
+		nodeRoute.PUT("/:id/tunnel-ingress", node.SetTunnelIngressPortHandler)
 		nodeRoute.POST("/:id/delete", node.DeleteNodeHandler)
 		nodeRoute.POST("/:id/agent-update", node.RequestAgentUpdateHandler)
 		nodeRoute.POST("/:id/edge-restart", node.RequestEdgeRestartHandler)

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package response
 
@@ -7,7 +7,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/pkg/i18n"
+	"github.com/Rain-kl/OpenFlare/pkg/i18n"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel/codes"

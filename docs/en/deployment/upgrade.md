@@ -8,7 +8,7 @@ When switching from upstream to longshang-openflare, check release availability 
 
 Install `jq` on Linux hosts first. The updated installers and updaters use it to select a GitHub Release tag and match an asset by its exact component, version, and architecture. Use `--version v4.2.2.1` to pin a unified version. To install or roll back to a legacy version whose matching asset is still available, pass the actual `edge-v*`, `dns-v*`, or `tunnel-v*` tag instead.
 
-- Do not rely on built-in updaters in older Edge, Relay, or OpenFlared versions to switch to unified tags. Upgrade once using the corresponding named updater from `main` below (optionally add `--version v4.2.2.1`), or recreate the container with the new versioned image and keep its existing volume and settings. For older Server versions, pull the new image with Docker Compose or manually replace the executable from the GitHub Release. The console recognizes four-part versions after this upgrade.
+- To switch older Edge and OpenFlared versions to unified tags, use the corresponding named updater from `main` below (optionally add `--version v4.3.2.0`), or recreate the container with the new versioned image and keep its volume and settings. Follow the [standalone relay migration guide](./relay.md) for existing relays. For older Server versions, pull the new image with Docker Compose or replace the executable from the GitHub Release. The console recognizes four-part versions after this upgrade.
 - On SmartDNS hosts with a systemd updater already installed, follow [Enable remote console updates](./openflare-dns.md#enable-remote-console-updates) even if `--repo` is already correct. Download the new `update-openflare-dns.sh`, run `sudo bash update-openflare-dns.sh --enable-remote --repo XiaoLong-Taiwan/longshang-openflare`, and verify that `/opt/openflare-dns/update-openflare-dns.sh` and the `ExecStart` in `openflare-dns-update.service` use the new script before updating from the console. This step does not update the DNS binary.
 
 ## Migrating from v3.6.x to v4.0.0
@@ -82,15 +82,14 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
 - **Docker update**: Pull `:latest` (or `:canary`) and recreate the container keeping the `openflare_dns_data` volume.
 
-## OpenFlare Relay and OpenFlared updates
+## OpenFlared connector updates
 
-- **Console remote update**: On non-root Linux systemd hosts, trigger staged updates or enable 6-hour stable checks (`next -> trial -> active`) from Relay or Tunnel details under **Tunnels**.
+- **Console remote update**: On non-root Linux systemd hosts, trigger staged updates or enable 6-hour stable checks (`next -> trial -> active`) from Tunnel details under **Tunnels**.
 - **Host script update**:
 
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-relay.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
   curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflared.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
-  # Append canary for prereleases; use --version v4.2.2.1 to pin (legacy tunnel-v* tags also work)
+  # Append canary for prereleases or --version v4.3.2.0 to pin. Legacy tunnel-v* tags also work.
   ```
 
 - **Docker update**: Pull the latest image and recreate the container with the existing volume and environment variables.
@@ -102,7 +101,6 @@ If a component fails to start after an update, inspect service logs:
 ```bash
 sudo journalctl -u openflare-edge -n 100 --no-pager
 sudo journalctl -u openflare-dns -n 100 --no-pager
-sudo journalctl -u openflare-relay -n 100 --no-pager
 sudo journalctl -u openflared -n 100 --no-pager
 ```
 

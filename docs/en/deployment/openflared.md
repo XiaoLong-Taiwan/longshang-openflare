@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - **Bootstrap token**: Create a tunnel under **Tunnels** > **Tunnels** and copy its `oftok1_` token or install command.
-- **Outbound connectivity**: No inbound ports are required; the host needs outbound access to OpenFlare Server and pool relays on `7443/tcp` (or `7444/tcp`) and `8443/tcp`.
+- **Outbound connectivity**: No inbound ports are required. The host needs access to OpenFlare Server and the Edge Noise listener in its region (`19944/tcp` by default).
 
 ## Linux host deployment
 
@@ -23,7 +23,7 @@ Run the same command on separate hosts for redundancy, or pass distinct `--state
 - `--server-url URL`: Control plane URL when not using an `oftok1_` token.
 - `--token-file PATH`: Read token from a restricted file.
 - `--connector-id ID`: Explicit persistent connector ID (auto-generated UUID by default).
-- `--version v4.2.2.1` / `--install-dir` / `--state-dir` / `--no-service`: Select a release tag, override directories, or skip systemd setup. `--version` still accepts legacy `tunnel-v*` tags.
+- `--version v4.3.2.0` / `--install-dir` / `--state-dir` / `--no-service`: Select a release tag, override directories, or skip systemd setup. `--version` still accepts legacy `tunnel-v*` tags.
 
 ## Docker container deployment
 

@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package config
 
@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-gonic/gin"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 )
 
 func TestGetPublicConfigUsesVisibility(t *testing.T) {
@@ -87,7 +87,7 @@ func TestGetRobotsTXT(t *testing.T) {
 		Update("value", "false").Error; err != nil {
 		t.Fatalf("disable search indexing failed: %v", err)
 	}
-	_ = repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeySearchEngineIndexingEnabled)
+	_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeySearchEngineIndexingEnabled)
 
 	req := httptest.NewRequest(http.MethodGet, "/robots.txt", nil)
 	w := httptest.NewRecorder()
@@ -102,7 +102,7 @@ func TestGetRobotsTXT(t *testing.T) {
 		Update("value", "true").Error; err != nil {
 		t.Fatalf("enable search indexing failed: %v", err)
 	}
-	_ = repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeySearchEngineIndexingEnabled)
+	_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeySearchEngineIndexingEnabled)
 
 	wEnabled := httptest.NewRecorder()
 	router.ServeHTTP(wEnabled, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))

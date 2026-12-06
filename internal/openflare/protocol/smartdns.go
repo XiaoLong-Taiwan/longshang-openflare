@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package protocol
 
@@ -110,7 +110,6 @@ type DNSSnapshotNode struct {
 	IPv6                  string           `json:"ipv6,omitempty"`
 	Status                string           `json:"status"`
 	Quarantined           bool             `json:"quarantined"`
-	NetworkGroup          string           `json:"network_group,omitempty"`
 	ASN                   uint32           `json:"asn"`
 	Country               string           `json:"country,omitempty"`
 	GeoLatitude           *float64         `json:"geo_latitude,omitempty"`

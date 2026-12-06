@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -7,10 +7,11 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/objectstore"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 // ErrUploadRangeUnsupported indicates that the active upload store cannot serve range reads.
@@ -68,6 +69,18 @@ func OpenStoredUploadRange(ctx context.Context, record model.Upload, offset, len
 	}, nil
 }
 
+// PresignStoredUploadRead delegates delivery of one verified immutable upload.
+func PresignStoredUploadRead(ctx context.Context, record model.Upload, ttl time.Duration) (string, error) {
+	if record.ID == 0 || strings.TrimSpace(record.FilePath) == "" || ttl <= 0 {
+		return "", errors.New("invalid upload read grant")
+	}
+	_, backend, err := objectstore.Active(ctx)
+	if err != nil {
+		return "", err
+	}
+	return objectstore.PresignRead(ctx, backend, record.FilePath, ttl)
+}
+
 func readOnly(ctx context.Context) bool {
 	state := loadMigrationAccessState(ctx)
 	if state.LoadErr != nil {
@@ -84,6 +97,9 @@ func openStoredObject(ctx context.Context, upload *model.Upload) (*objectstore.O
 	_, backend, err := objectstore.Active(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if upload.Type == model.DatabaseBackupUploadType {
+		return objectstore.GetFromOrigin(ctx, backend, upload.FilePath)
 	}
 	return backend.Get(ctx, upload.FilePath)
 }

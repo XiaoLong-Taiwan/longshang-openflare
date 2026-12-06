@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package exec
 
@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -26,9 +26,9 @@ func setupExecTestDB(t *testing.T) context.Context {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	if err := conn.AutoMigrate(
-		&model.OpenFlareNode{},
-		&model.OpenFlareExecTask{},
-		&model.OpenFlareExecTaskResult{},
+		&fixtures.OpenFlareNode{},
+		&fixtures.OpenFlareExecTask{},
+		&fixtures.OpenFlareExecTaskResult{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
@@ -42,7 +42,7 @@ func setupExecTestDB(t *testing.T) context.Context {
 func TestExecRunRecordAndList(t *testing.T) {
 	ctx := setupExecTestDB(t)
 
-	offlineNode := &model.OpenFlareNode{
+	offlineNode := &fixtures.OpenFlareNode{
 		NodeID:      "node-offline",
 		Name:        "Offline Node",
 		AccessToken: "tok-offline",

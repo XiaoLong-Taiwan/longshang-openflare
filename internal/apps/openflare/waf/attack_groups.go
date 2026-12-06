@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -14,8 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
 )
 
 const (
@@ -31,7 +30,10 @@ var attackCategories = map[string]struct{}{
 	"csrf": {}, "malformed_http": {},
 }
 
-// AttackGroupInput defines a group's name, category levels, and per-rule overrides.
+// AttackGroupView defines a group's name, category levels, and per-rule overrides.
+type AttackGroupView = cpsecurity.AttackGroup // @name model.OpenFlareAttackGroup
+
+// AttackGroupInput is the request shape for an attack protection group.
 type AttackGroupInput struct {
 	// Display name for the attack protection group.
 	Name string `json:"name" binding:"required" minLength:"1" maxLength:"100"`
@@ -42,12 +44,12 @@ type AttackGroupInput struct {
 }
 
 // ListAttackGroups returns all selectable attack protection groups.
-func ListAttackGroups(ctx context.Context) ([]model.OpenFlareAttackGroup, error) {
-	return repository.ListOpenFlareAttackGroups(ctx, nil)
+func ListAttackGroups(ctx context.Context) ([]AttackGroupView, error) {
+	return cpsecurity.ListAttackGroups(ctx, nil)
 }
 
 // SaveAttackGroup creates or updates an attack protection group.
-func SaveAttackGroup(ctx context.Context, id uint, input AttackGroupInput) (*model.OpenFlareAttackGroup, error) {
+func SaveAttackGroup(ctx context.Context, id uint, input AttackGroupInput) (*AttackGroupView, error) {
 	name := strings.TrimSpace(input.Name)
 	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsRune(name, '\x00') {
 		return nil, &RuleValidationError{Err: errors.New(errAttackGroupName)}
@@ -69,8 +71,8 @@ func SaveAttackGroup(ctx context.Context, id uint, input AttackGroupInput) (*mod
 			return nil, &RuleValidationError{Err: fmt.Errorf(errAttackRuleOverride, key)}
 		}
 	}
-	group := &model.OpenFlareAttackGroup{ID: id, Name: name, Levels: input.Levels, RuleOverrides: input.RuleOverrides}
-	if err := repository.SaveOpenFlareAttackGroup(ctx, group); err != nil {
+	group := &cpsecurity.AttackGroup{ID: id, Name: name, Levels: input.Levels, RuleOverrides: input.RuleOverrides}
+	if err := cpsecurity.SaveAttackGroup(ctx, group); err != nil {
 		return nil, err
 	}
 	return group, nil
@@ -87,7 +89,7 @@ func validAttackLevel(level string) bool {
 
 // DeleteAttackGroup removes a group only if no stored flow references it.
 func DeleteAttackGroup(ctx context.Context, id uint) error {
-	return repository.DeleteOpenFlareAttackGroup(ctx, id, func(raw string) (bool, error) {
+	return cpsecurity.DeleteAttackGroup(ctx, id, func(raw string) (bool, error) {
 		if strings.TrimSpace(raw) == "" {
 			return false, nil
 		}
@@ -111,7 +113,7 @@ func DeleteAttackGroup(ctx context.Context, id uint) error {
 	})
 }
 
-func loadAttackGroupReferences(ctx context.Context, graphs ...RuntimeRuleGraph) (map[uint]model.OpenFlareAttackGroup, error) {
+func loadAttackGroupReferences(ctx context.Context, graphs ...RuntimeRuleGraph) (map[uint]cpsecurity.AttackGroup, error) {
 	var ids []uint
 	for _, graph := range graphs {
 		for _, node := range graph.Nodes {
@@ -123,11 +125,11 @@ func loadAttackGroupReferences(ctx context.Context, graphs ...RuntimeRuleGraph) 
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	groups, err := repository.ListOpenFlareAttackGroups(ctx, sortedUnique(ids))
+	groups, err := cpsecurity.ListAttackGroups(ctx, sortedUnique(ids))
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[uint]model.OpenFlareAttackGroup, len(groups))
+	byID := make(map[uint]cpsecurity.AttackGroup, len(groups))
 	for _, group := range groups {
 		byID[group.ID] = group
 	}

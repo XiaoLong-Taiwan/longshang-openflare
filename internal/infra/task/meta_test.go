@@ -1,12 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package task_test
 
 import (
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 func TestDuplicateTaskMeta(t *testing.T) {

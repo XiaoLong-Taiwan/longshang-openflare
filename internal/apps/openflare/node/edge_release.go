@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -13,9 +13,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/integration/githubrelease"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 
 var githubRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$`)
 
-func isPingoraNode(node *model.OpenFlareNode) bool {
+func isPingoraNode(node *cpnode.OpenFlareNode) bool {
 	return node.Engine == enginePingora
 }
 

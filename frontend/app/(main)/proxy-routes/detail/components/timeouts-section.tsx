@@ -53,14 +53,17 @@ export function TimeoutsSection({
 }) {
   const t = useTranslations('proxyRoutes');
   const { saving, save } = useRouteSectionSave(route, onRouteUpdate);
-  const seconds = z.string().trim().refine(
-    (value) =>
-      value === '' ||
-      (/^\d+$/.test(value) &&
-        Number(value) >= 1 &&
-        Number(value) <= maxTimeoutSeconds),
-    t('originTimeouts.invalidSeconds', { max: maxTimeoutSeconds }),
-  );
+  const seconds = z
+    .string()
+    .trim()
+    .refine(
+      (value) =>
+        value === '' ||
+        (/^\d+$/.test(value) &&
+          Number(value) >= 1 &&
+          Number(value) <= maxTimeoutSeconds),
+      t('originTimeouts.invalidSeconds', { max: maxTimeoutSeconds }),
+    );
   const schema = z
     .object({
       connect_seconds: seconds,
@@ -106,7 +109,8 @@ export function TimeoutsSection({
         onSubmit={handleSubmit(async (values) => {
           const origin_timeouts: ProxyRouteOriginTimeouts = {};
           for (const name of timeoutFields) {
-            if (values[name] !== '') origin_timeouts[name] = Number(values[name]);
+            if (values[name] !== '')
+              origin_timeouts[name] = Number(values[name]);
           }
           await save({ origin_timeouts }, t('originTimeouts.saved'));
         })}

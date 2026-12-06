@@ -1,11 +1,11 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package v1
 
 import (
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/tls"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,6 +38,7 @@ func registerOpenFlareTLSRoutes(apiGroup *gin.RouterGroup) {
 	{
 		httpx.RegisterCollection(dnsAccountRoute, "GET", tls.GetDNSAccounts)
 		httpx.RegisterCollection(dnsAccountRoute, "POST", tls.CreateDNSAccountHandler)
+		dnsAccountRoute.GET("/:id/domains", tls.ListDNSAccountDomainsHandler)
 		dnsAccountRoute.POST("/:id/update", tls.UpdateDNSAccountHandler)
 		dnsAccountRoute.POST("/:id/refresh", tls.RefreshDNSAccountHandler)
 		dnsAccountRoute.POST("/:id/delete", tls.DeleteDNSAccountHandler)

@@ -30,6 +30,24 @@ export class NetworkToolsService extends OpenFlareBaseService {
   protected static override readonly basePath: string =
     '/api/v1/d/network-tools';
 
+  static openTopology(): EventSource {
+    return this.openEvents('/topology/events');
+  }
+
+  static openProbe(taskId: string): EventSource {
+    return this.openEvents(`/tasks/${encodeURIComponent(taskId)}/events`);
+  }
+
+  static async diagnoseCompute(
+    edgeId: number,
+    executorId: number,
+  ): Promise<NetToolsProbeTaskState> {
+    return this.post<NetToolsProbeTaskState>('/compute-probes', {
+      edge_id: edgeId,
+      executor_id: executorId,
+    });
+  }
+
   static async dispatchPing(
     payload: NetToolsPingPayload,
   ): Promise<NetToolsProbeTaskState> {

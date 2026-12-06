@@ -1,4 +1,3 @@
-import type { TunnelInput } from '@/lib/services/openflare';
 import { getErrorMessage } from '@/lib/utils';
 
 export { getErrorMessage };
@@ -42,35 +41,6 @@ function quoteShellArg(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function buildRelayInstallScriptCommand(
-  serverUrl: string,
-  bootstrapToken: string,
-) {
-  const tokenArg = bootstrapToken.startsWith('oftok1_')
-    ? `--token ${quoteShellArg(bootstrapToken)}`
-    : `--server-url ${quoteShellArg(normalizeServerUrl(serverUrl))} --token ${quoteShellArg(bootstrapToken)}`;
-  return [
-    'curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/install-openflare-relay.sh -o install-openflare-relay.sh && \\',
-    `sudo bash install-openflare-relay.sh ${tokenArg}`,
-  ].join('\n');
-}
-
-export function buildRelayDockerCommand(
-  serverUrl: string,
-  bootstrapToken: string,
-) {
-  const image = 'ghcr.io/xiaolong-taiwan/longshang-openflare-relay:latest';
-  return [
-    `docker pull ${image}`,
-    'docker rm -f openflare-relay 2>/dev/null || true',
-    'docker run -d --name openflare-relay --net host --restart unless-stopped \\',
-    '  -v openflare-relay-data:/var/lib/openflare-relay \\',
-    `  -e OPENFLARE_SERVER_URL=${quoteShellArg(normalizeServerUrl(serverUrl))} \\`,
-    `  -e OPENFLARE_RELAY_TOKEN=${quoteShellArg(bootstrapToken)} \\`,
-    `  ${image}`,
-  ].join('\n');
-}
-
 export function buildConnectorInstallScriptCommand(
   serverUrl: string,
   bootstrapToken: string,
@@ -98,19 +68,4 @@ export function buildConnectorDockerCommand(
     `  -e OPENFLARE_TUNNEL_TOKEN=${quoteShellArg(bootstrapToken)} \\`,
     `  ${image}`,
   ].join('\n');
-}
-
-export function buildDefaultTunnelInput(): TunnelInput {
-  return {
-    name: '',
-    description: '',
-    ha_relay_count: 2,
-    preferred_transport: 'auto',
-    fallback_transports: ['noise', 'websocket', 'tcp'],
-    allowed_target_cidrs: [],
-    blocked_target_cidrs: ['169.254.169.254/32'],
-    max_connectors: 4,
-    enabled: true,
-    auto_update_enabled: false,
-  };
 }

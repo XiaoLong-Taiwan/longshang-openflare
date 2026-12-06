@@ -77,7 +77,8 @@ export function InfoTab() {
     normalizeVersion(update.current_version) ===
       normalizeVersion(attempt.target);
   if (attempt && (awaitingUpgrade || unconfirmed)) {
-    const freshStatus = dataUpdatedAt > attempt.acceptedAt && !upgradeInProgress;
+    const freshStatus =
+      dataUpdatedAt > attempt.acceptedAt && !upgradeInProgress;
     if (freshStatus && targetActive) {
       setAttempt({ ...attempt, state: 'completed' });
     } else if (freshStatus && update?.upgrade_error) {

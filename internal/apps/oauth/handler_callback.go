@@ -1,14 +1,15 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
 import (
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
@@ -34,7 +35,10 @@ func Callback(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	session := sessions.Default(c)
-	currentUserID := GetUserIDFromSession(session)
+	var currentUserID uint64
+	if user, err := getSessionUser(ctx, session); err == nil {
+		currentUserID = user.ID
+	}
 	sessionToken, _ := session.Get(SessionTokenKey).(string)
 
 	outcome, err := processOAuthCallback(ctx, req, currentUserID, sessionToken)
@@ -53,7 +57,7 @@ func Callback(c *gin.Context) {
 		SetCachedUser(ctx, user.ID, user)
 		logger.InfoF(ctx, "[LoginAudit] successful OAuth login via source: %s, external ID: %s, user: %s, ID: %d, IP: %s",
 			outcome.SourceName, outcome.ExternalSub, user.Username, user.ID, c.ClientIP())
-		listener.EmitAdminLoggedIn(ctx, user, c.ClientIP())
+		listener.EmitAdminLoggedIn(ctx, identity.AdminRef(user), c.ClientIP())
 	}
 
 	c.JSON(http.StatusOK, response.OK(outcome.Result))

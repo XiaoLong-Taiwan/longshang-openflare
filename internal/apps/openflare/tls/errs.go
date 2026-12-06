@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package tls defines shared error messages and HTTP error mapping for certificate management.
 package tls
@@ -8,8 +8,10 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -31,10 +33,8 @@ const (
 	errCertificateFilesRequired     = "certificate file and key file cannot be empty"
 	errCertificatePEMInvalid        = "invalid certificate PEM content"
 
-	errDNSAccountNameRequired = "DNS account name is required"
-	errDNSAccountTypeChange   = "DNS account provider cannot be changed"
-	errDNSAccountUsedByDNS    = "this DNS account is used by DNS resolution and cannot be deleted"
-	errDNSAccountInUse        = "this DNS account is used by certificates and cannot be deleted"
+	errDNSAccountUsedByDNS = "this DNS account is used by DNS resolution and cannot be deleted"
+	errDNSAccountInUse     = "this DNS account is used by certificates and cannot be deleted"
 )
 
 type apiError struct {
@@ -83,6 +83,11 @@ func handleLogicError(c *gin.Context, err error) bool {
 }
 
 func handleDNSAccountError(c *gin.Context, err error) bool {
+	var invalid dnsaccount.InvalidInput
+	if errors.As(err, &invalid) {
+		response.AbortBadRequest(c, invalid.Error())
+		return true
+	}
 	return abortTLSError(c, err, errDNSAccountNotFound, errDNSAccountOperation)
 }
 

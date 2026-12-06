@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package migrator
 
@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 	"golang.org/x/net/idna"
 )
 

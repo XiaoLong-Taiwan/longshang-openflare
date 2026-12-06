@@ -412,6 +412,9 @@
       "back": "返回列表",
       "notFound": "Pages 项目不存在或已被删除。",
       "deploymentCount": "{count} 个部署",
+      "ofpdReady": "主控交付包已生成",
+      "ofpdPrevious": "OFPD 待更新，主控提供部署 #{id}",
+      "ofpdPending": "等待生成 OFPD",
       "tabDeployments": "部署",
       "tabSettings": "设置"
     },
@@ -543,8 +546,12 @@
       "manual": "手动部署",
       "manualHint": "保留现有部署与当前生产版本，后续通过“上传部署包”创建新部署。",
       "urlHint": "填写可直接下载的部署包 HTTP(S) 地址。",
-      "allowInsecure": "允许不安全的连接",
-      "allowInsecureDesc": "默认允许公网与内网地址；开启后跳过 TLS 证书校验，适用于自签名或私有 CA。",
+      "networkPolicy": "网络",
+      "publicOnly": "仅限公网",
+      "trustedInternal": "信任内网来源",
+      "trustedInternalDesc": "允许此来源及其重定向访问内网地址。仅为可信的产物服务器启用。",
+      "allowInsecure": "跳过 TLS 证书校验",
+      "allowInsecureDesc": "默认验证 HTTPS 证书。仅在信任产物服务器且确有需要时跳过校验。",
       "switchManualTitle": "切换回手动部署",
       "switchManualDesc": "当前来源配置将被删除，但已有部署与当前生产版本会保留。",
       "githubUrl": "GitHub 仓库 URL",
@@ -1049,6 +1056,13 @@
       "querying": "查询中...",
       "query": "查询归属",
       "country": "国家/地区"
+    },
+    "networkQuality": {
+      "title": "网络质量分析与情报数据集",
+      "description": "控制网络质量矩阵聚合、本地情报数据库（GeoIP / ASN / bgp.tools / CAIDA）加载及 SmartDNS 延迟预测。",
+      "enabled": "启用网络质量分析与情报数据集",
+      "enabledDesc": "开启后将常驻加载网络情报数据集，并运行被动采集、矩阵聚合与主动探测，控制面内存占用会上升。",
+      "hint": "关闭状态下将不加载情报数据集且不执行质量聚合，SmartDNS 仅依据节点负载与地理位置调度；多点 Ping、路由追踪、ASN 情报查询和 DNS 诊断查询仍可正常使用。"
     },
     "pages": {
       "title": "Pages 静态托管",

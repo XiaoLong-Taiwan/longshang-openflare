@@ -26,20 +26,13 @@ import { copyTextToClipboard } from '@/lib/utils';
 import type { NodeItem } from '@/lib/services/openflare';
 
 import {
+  buildComputeInstallCommand,
   buildEdgeDockerInstallCommand,
   buildEdgeInstallCommand,
   getServerUrl,
 } from './node-utils';
 
-type InstallVariant = 'edge';
-
-export function InstallCommand({
-  node,
-  variant = 'edge',
-}: {
-  node: NodeItem;
-  variant?: InstallVariant;
-}) {
+export function InstallCommand({ node }: { node: NodeItem }) {
   const t = useTranslations('nodes.install');
   const tn = useTranslations('nodes');
   const [serverUrl, setServerUrl] = useState('');
@@ -47,13 +40,7 @@ export function InstallCommand({
     'stable' | 'development'
   >('stable');
   const [showSecrets, setShowSecrets] = useState(false);
-  const meta = {
-    title: t('edgeTitle'),
-    description: t('edgeDesc'),
-    tokenLabel: t('agentToken'),
-    scriptLabel: t('edgeScriptLabel'),
-    dockerLabel: t('dockerLabel'),
-  };
+  const isCompute = node.node_type === 'compute_node';
 
   useEffect(() => {
     if (typeof window !== 'undefined' && !serverUrl) {
@@ -66,19 +53,44 @@ export function InstallCommand({
     if (!normalizedServerUrl || !node.access_token) {
       return '';
     }
-    return buildEdgeInstallCommand(normalizedServerUrl, node.access_token);
-  }, [normalizedServerUrl, node.access_token]);
+    return isCompute
+      ? buildComputeInstallCommand(
+          normalizedServerUrl,
+          node.access_token,
+          deploymentVersion === 'development',
+        )
+      : buildEdgeInstallCommand(
+          normalizedServerUrl,
+          node.access_token,
+          node.ofc_peer_listen_port,
+        );
+  }, [
+    isCompute,
+    normalizedServerUrl,
+    node.access_token,
+    node.ofc_peer_listen_port,
+    deploymentVersion,
+  ]);
 
   const dockerCommand = useMemo(() => {
-    if (!normalizedServerUrl || !node.access_token) {
+    if (isCompute || !normalizedServerUrl || !node.access_token) {
       return '';
     }
     return buildEdgeDockerInstallCommand(
       normalizedServerUrl,
       node.access_token,
       deploymentVersion,
+      node.ofc_peer_listen_port,
+      node.tunnel_ingress_port,
     );
-  }, [normalizedServerUrl, node.access_token, deploymentVersion]);
+  }, [
+    isCompute,
+    normalizedServerUrl,
+    node.access_token,
+    node.ofc_peer_listen_port,
+    node.tunnel_ingress_port,
+    deploymentVersion,
+  ]);
 
   const handleCopy = async (value: string, message: string) => {
     const ok = await copyTextToClipboard(value);
@@ -91,12 +103,14 @@ export function InstallCommand({
 
   return (
     <Card className='border-dashed shadow-none'>
-      <CardHeader className='flex-row items-start justify-between space-y-0 gap-4'>
-        <div>
+      <CardHeader className='flex flex-wrap items-start justify-between gap-4 pb-3'>
+        <div className='flex min-w-0 flex-col gap-1'>
           <CardTitle className='text-base font-semibold'>
-            {meta.title}
+            {t(isCompute ? 'computeTitle' : 'edgeTitle')}
           </CardTitle>
-          <CardDescription>{meta.description}</CardDescription>
+          <CardDescription>
+            {t(isCompute ? 'computeDesc' : 'edgeDesc')}
+          </CardDescription>
         </div>
         <div className='flex flex-wrap gap-2'>
           {scriptCommand ? (
@@ -106,7 +120,7 @@ export function InstallCommand({
               className='h-7 text-xs'
               onClick={() => void handleCopy(scriptCommand, t('copiedScript'))}
             >
-              <Copy className='size-3.5 mr-1' />
+              <Copy data-icon='inline-start' />
               {t('copyScript')}
             </Button>
           ) : null}
@@ -117,21 +131,25 @@ export function InstallCommand({
               className='h-7 text-xs'
               onClick={() => void handleCopy(dockerCommand, t('copiedDocker'))}
             >
-              <Copy className='size-3.5 mr-1' />
+              <Copy data-icon='inline-start' />
               {t('copyDocker')}
             </Button>
           ) : null}
         </div>
       </CardHeader>
-      <CardContent className='space-y-4'>
-        <div className='grid gap-4 md:grid-cols-2'>
-          <div className='rounded-lg border px-3 py-3'>
-            <p className='text-xs text-muted-foreground'>{t('nodeId')}</p>
-            <p className='mt-1 text-sm break-all font-medium'>{node.node_id}</p>
+      <CardContent className='flex flex-col gap-4'>
+        <dl className='grid gap-4 border-b border-dashed pb-4 sm:grid-cols-2'>
+          <div className='min-w-0'>
+            <dt className='flex h-8 items-center text-xs text-muted-foreground'>
+              {t('nodeId')}
+            </dt>
+            <dd className='mt-1 text-sm font-medium wrap-anywhere'>
+              {node.node_id}
+            </dd>
           </div>
-          <div className='rounded-lg border px-3 py-3'>
-            <div className='flex items-center justify-between gap-2'>
-              <p className='text-xs text-muted-foreground'>{meta.tokenLabel}</p>
+          <div className='min-w-0'>
+            <dt className='flex items-center gap-2 text-xs text-muted-foreground'>
+              {t(isCompute ? 'computeToken' : 'agentToken')}
               <Button
                 type='button'
                 variant='ghost'
@@ -142,47 +160,49 @@ export function InstallCommand({
               >
                 {showSecrets ? <EyeOff /> : <Eye />}
               </Button>
-            </div>
-            <p
-              className={`mt-1 text-sm break-all font-medium transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
+            </dt>
+            <dd
+              className={`mt-1 text-sm font-medium wrap-anywhere transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
             >
               {node.access_token || tn('na')}
+            </dd>
+          </div>
+        </dl>
+
+        <div className='grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]'>
+          <div className='flex min-w-0 flex-col gap-2'>
+            <Label htmlFor='node-install-server-url'>{t('serverUrl')}</Label>
+            <Input
+              id='node-install-server-url'
+              value={serverUrl}
+              onChange={(event) => setServerUrl(event.target.value)}
+              placeholder='https://openflare.example.com'
+            />
+            <p className='text-xs text-muted-foreground'>
+              {t('serverUrlHint')}
             </p>
           </div>
-        </div>
-
-        <div className='space-y-2'>
-          <Label htmlFor={`server-url-${variant}`}>{t('serverUrl')}</Label>
-          <Input
-            id={`server-url-${variant}`}
-            value={serverUrl}
-            onChange={(event) => setServerUrl(event.target.value)}
-            placeholder='https://openflare.example.com'
-          />
-          <p className='text-xs text-muted-foreground'>{t('serverUrlHint')}</p>
-          {variant === 'edge' ? (
-            <div className='flex flex-col gap-2 pt-1'>
-              <Label htmlFor='edge-deployment-version'>
-                {t('deploymentVersion')}
-              </Label>
-              <Select
-                value={deploymentVersion}
-                onValueChange={(value) =>
-                  setDeploymentVersion(value as 'stable' | 'development')
-                }
-              >
-                <SelectTrigger id='edge-deployment-version' className='w-full'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='stable'>{t('stableVersion')}</SelectItem>
-                  <SelectItem value='development'>
-                    {t('developmentVersion')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          ) : null}
+          <div className='flex min-w-0 flex-col gap-2'>
+            <Label htmlFor='node-install-version'>
+              {t('deploymentVersion')}
+            </Label>
+            <Select
+              value={deploymentVersion}
+              onValueChange={(value) =>
+                setDeploymentVersion(value as 'stable' | 'development')
+              }
+            >
+              <SelectTrigger id='node-install-version' className='w-full'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='stable'>{t('stableVersion')}</SelectItem>
+                <SelectItem value='development'>
+                  {t(isCompute ? 'canaryVersion' : 'developmentVersion')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         {!node.access_token ? (
@@ -191,31 +211,29 @@ export function InstallCommand({
           <p className='text-sm text-muted-foreground'>{t('needServerUrl')}</p>
         ) : (
           <>
-            {scriptCommand && meta.scriptLabel ? (
-              <div className='space-y-2'>
-                <p className='text-sm font-medium'>{meta.scriptLabel}</p>
-                {variant === 'edge' ? (
-                  <p className='text-xs text-muted-foreground'>
-                    {t('edgeScriptHint')}
-                  </p>
-                ) : null}
+            {scriptCommand ? (
+              <div className='flex min-w-0 flex-col gap-2'>
+                <p className='text-sm font-medium'>
+                  {t(isCompute ? 'computeScriptLabel' : 'edgeScriptLabel')}
+                </p>
+                <p className='text-xs text-muted-foreground'>
+                  {t(isCompute ? 'computeScriptHint' : 'edgeScriptHint')}
+                </p>
                 <pre
-                  className={`overflow-x-auto rounded-lg border bg-muted/40 p-3 text-xs whitespace-pre-wrap transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
+                  className={`overflow-x-auto rounded-lg border border-dashed bg-muted/20 p-3 text-xs whitespace-pre-wrap transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
                 >
                   {scriptCommand}
                 </pre>
               </div>
             ) : null}
-            {dockerCommand && meta.dockerLabel ? (
-              <div className='flex flex-col gap-2'>
-                <p className='text-sm font-medium'>{meta.dockerLabel}</p>
-                {variant === 'edge' ? (
-                  <p className='text-xs text-muted-foreground'>
-                    {t('edgeDockerHint')}
-                  </p>
-                ) : null}
+            {dockerCommand ? (
+              <div className='flex min-w-0 flex-col gap-2'>
+                <p className='text-sm font-medium'>{t('dockerLabel')}</p>
+                <p className='text-xs text-muted-foreground'>
+                  {t('edgeDockerHint')}
+                </p>
                 <pre
-                  className={`overflow-x-auto rounded-lg border bg-muted/40 p-3 text-xs whitespace-pre-wrap transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
+                  className={`overflow-x-auto rounded-lg border border-dashed bg-muted/20 p-3 text-xs whitespace-pre-wrap transition-[filter] ${showSecrets ? '' : 'blur-sm select-none'}`}
                 >
                   {dockerCommand}
                 </pre>

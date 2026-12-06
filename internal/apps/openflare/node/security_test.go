@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -12,21 +12,23 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"math/big"
 	"sync"
 	"testing"
 	"time"
 
-	cf "github.com/Rain-kl/Wavelet/internal/apps/openflare/cloudflare"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/credential"
-	oftls "github.com/Rain-kl/Wavelet/internal/apps/openflare/tls"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cf "github.com/Rain-kl/OpenFlare/internal/apps/openflare/cloudflare"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/credential"
+	oftls "github.com/Rain-kl/OpenFlare/internal/apps/openflare/tls"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/assert"
@@ -89,7 +91,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 
 	now := time.Now().UTC()
 	oldToken := "old-node-token-1234567890abcdef01"
-	primary := model.OpenFlareNode{
+	primary := fixtures.OpenFlareNode{
 		NodeID:      "edge-primary-sec",
 		Name:        "Primary Edge",
 		AccessToken: oldToken,
@@ -99,7 +101,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 		IP:          "198.51.100.10",
 		LastSeenAt:  &now,
 	}
-	backup := model.OpenFlareNode{
+	backup := fixtures.OpenFlareNode{
 		NodeID:      "edge-backup-sec",
 		Name:        "Backup Edge",
 		AccessToken: "backup-token-1234567890abcdef012",
@@ -112,10 +114,10 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	require.NoError(t, conn.Create(&primary).Error)
 	require.NoError(t, conn.Create(&backup).Error)
 
-	group := model.CFPointingGroup{
+	group := fixtures.CFPointingGroup{
 		Name:          "prod-dns-group",
 		Enabled:       true,
-		TargetMode:    model.CFPointingTargetModeNode,
+		TargetMode:    fixtures.CFPointingTargetModeNode,
 		PrimaryNodeID: primary.ID,
 		BackupNodeID:  &backup.ID,
 		ActiveNodeID:  primary.ID,
@@ -125,7 +127,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	acmeCertPEM, acmeKeyPEM := generateSecurityTestCertPEM(t, "acme.example.com")
 	acmeSealed, err := credential.Seal(acmeKeyPEM)
 	require.NoError(t, err)
-	acmeCert := model.TLSCertificate{
+	acmeCert := fixtures.TLSCertificate{
 		Name:          "ACME Exposed Cert",
 		Provider:      "acme",
 		PrimaryDomain: "acme.example.com",
@@ -138,7 +140,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	uploadCertPEM, uploadKeyPEM := generateSecurityTestCertPEM(t, "upload.example.com")
 	uploadSealed, err := credential.Seal(uploadKeyPEM)
 	require.NoError(t, err)
-	uploadCert := model.TLSCertificate{
+	uploadCert := fixtures.TLSCertificate{
 		Name:          "Upload Exposed Cert",
 		Provider:      "upload",
 		PrimaryDomain: "upload.example.com",
@@ -148,7 +150,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	}
 	require.NoError(t, conn.Create(&uploadCert).Error)
 
-	require.NoError(t, repository.UpsertNodeCertDeliveries(ctx, []model.OpenFlareNodeCertDelivery{
+	require.NoError(t, cpcert.UpsertNodeCertDeliveries(ctx, []cpcert.Delivery{
 		{
 			NodeID:           primary.NodeID,
 			CertificateID:    acmeCert.ID,
@@ -190,7 +192,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	assert.Equal(t, "ssh compromise", result.Node.QuarantineReason)
 	assert.Empty(t, result.Node.AccessToken)
 
-	storedPrimary, err := repository.GetOpenFlareNodeByID(ctx, primary.ID)
+	storedPrimary, err := cpnode.GetNodeByID(ctx, primary.ID)
 	require.NoError(t, err)
 	assert.True(t, storedPrimary.IsQuarantined())
 	assert.NotEqual(t, oldToken, storedPrimary.AccessToken)
@@ -206,7 +208,7 @@ func TestQuarantineAndUnquarantineNode(t *testing.T) {
 	assert.Equal(t, []string{"prod-dns-group"}, result.DNSSwitchedGroups)
 	assert.Equal(t, []uint{group.ID}, dispatchedCFGroups)
 
-	var updatedGroup model.CFPointingGroup
+	var updatedGroup fixtures.CFPointingGroup
 	require.NoError(t, conn.First(&updatedGroup, group.ID).Error)
 	assert.Equal(t, backup.ID, updatedGroup.ActiveNodeID)
 

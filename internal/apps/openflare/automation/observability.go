@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -9,11 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/node"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/observability"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/routeidentity"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/model/analytics"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/node"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/observability"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 )
 
 const automationTopStatusCodes = 10
@@ -31,7 +34,7 @@ type TrafficMetrics struct {
 // NodeMetrics combines a safe node summary with system profile and operational metrics.
 type NodeMetrics struct {
 	Node      NodeSummary                             `json:"node"`
-	Profile   *model.OpenFlareNodeSystemProfile       `json:"profile,omitempty"`
+	Profile   *cpnode.SystemProfile                   `json:"profile,omitempty"`
 	Snapshots []*observability.NodeMetricSnapshotView `json:"metric_snapshots"`
 	Analytics observability.NodeAnalytics             `json:"analytics"`
 	Trends    observability.NodeTrends                `json:"trends"`
@@ -141,12 +144,12 @@ func automationTrafficWindow(input map[string]string, until time.Time) (model.Op
 	return model.OpenFlareAccessLogQuery{NodeID: input["node_id"], Since: until.Add(-time.Duration(hours) * time.Hour), Until: until}, hours
 }
 
-func readTrafficTotals(ctx context.Context, query model.OpenFlareAccessLogQuery) (model.OpenFlareAccessLogTrafficSummary, []observability.DistributionItem, error) {
-	totals, err := repository.TrafficSummaryOpenFlareAccessLogs(ctx, query)
+func readTrafficTotals(ctx context.Context, query model.OpenFlareAccessLogQuery) (analytics.OpenFlareAccessLogTrafficSummary, []observability.DistributionItem, error) {
+	totals, err := cpobs.TrafficSummaryAccessLogs(ctx, query)
 	if err != nil {
 		return totals, nil, err
 	}
-	rows, err := repository.ValueCountsOpenFlareAccessLogs(ctx, query, "status_code", automationTopStatusCodes)
+	rows, err := cpobs.ValueCountsAccessLogs(ctx, query, "status_code", automationTopStatusCodes)
 	if err != nil {
 		return totals, nil, err
 	}
@@ -158,7 +161,7 @@ func readTrafficTotals(ctx context.Context, query model.OpenFlareAccessLogQuery)
 }
 
 func readHourlyTraffic(ctx context.Context, query model.OpenFlareAccessLogQuery, hours int) (*observability.AccessLogOverviewTrends, error) {
-	rows, err := repository.ListOpenFlareAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
+	rows, err := cpobs.ListAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
 		NodeID: query.NodeID, Hosts: query.Hosts, Since: query.Since, Until: query.Until, FoldMinutes: 60,
 	})
 	if err != nil {

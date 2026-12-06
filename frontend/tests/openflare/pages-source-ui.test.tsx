@@ -532,16 +532,24 @@ describe('Pages source UI', () => {
       expect(PagesService.updateSource).toHaveBeenCalledWith(9, {
         source_type: 'remote_url',
         remote_url: 'https://new.example.com/site.zip?token=new',
+        remote_network_policy: 'public',
         allow_insecure: false,
       });
     });
   });
 
-  it('saves the allow-insecure connection switch for remote sources', async () => {
+  it.each([
+    ['信任内网来源', 'trusted_internal', false],
+    ['跳过 TLS 证书校验', 'public', true],
+  ] as const)('saves %s independently', async (name, policy, skipTLS) => {
     const user = userEvent.setup();
     vi.mocked(PagesService.getSource).mockResolvedValue(remoteSource);
     vi.mocked(PagesService.updateSource).mockResolvedValue({
-      source: { ...remoteSource, allow_insecure: true },
+      source: {
+        ...remoteSource,
+        remote_network_policy: policy,
+        allow_insecure: skipTLS,
+      },
       check_task: null,
       warning: '',
     });
@@ -549,17 +557,23 @@ describe('Pages source UI', () => {
     renderWithQuery(<PagesSourceCard projectId={9} />);
 
     await user.click(await screen.findByRole('button', { name: '配置' }));
-    expect(
-      screen.getByRole('switch', { name: '允许不安全的连接' }),
-    ).not.toBeChecked();
-    await user.click(screen.getByRole('switch', { name: '允许不安全的连接' }));
+    const trustedInternal = screen.getByRole('switch', {
+      name: '信任内网来源',
+    });
+    const skipVerification = screen.getByRole('switch', {
+      name: '跳过 TLS 证书校验',
+    });
+    expect(trustedInternal).not.toBeChecked();
+    expect(skipVerification).not.toBeChecked();
+    await user.click(screen.getByRole('switch', { name }));
     await user.click(screen.getByRole('button', { name: '保存 Remote 来源' }));
 
     await waitFor(() => {
       expect(PagesService.updateSource).toHaveBeenCalledWith(9, {
         source_type: 'remote_url',
         remote_url: 'https://artifacts.example.com/site.zip?token=secret',
-        allow_insecure: true,
+        remote_network_policy: policy,
+        allow_insecure: skipTLS,
       });
     });
   });

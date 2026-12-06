@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package migrator
 
@@ -7,17 +7,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/openflare/performance"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpperf "github.com/Rain-kl/OpenFlare/internal/controlplane/performance"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	infrasettings "github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/performance"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	"github.com/pressly/goose/v3"
@@ -25,14 +38,9 @@ import (
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
-
-// expectedMigratedSystemConfigCount 为全新库执行全部迁移后 w_system_configs 的行数
-// （初始系统配置 + 各期配置迁移/新增 seed：of_options 迁移、文件白名单、磁盘缓存、
-// 登录会话 TTL、升级源、存储、Pages、OpenResty 限流、单 IP 限频、
-// 错误页、SW 离线、日志保留期、指标保留期、新隧道默认配置等）；新增配置 seed 迁移时需同步更新本常量。
-const expectedMigratedSystemConfigCount = 81
 
 func TestTrustedProxyCIDRMigrationDefaultsMatchRenderer(t *testing.T) {
 	want := edgeconfig.DefaultTrustedProxyCIDRs()
@@ -90,7 +98,7 @@ func TestGooseMigrationVersionsAreUniquePerDialect(t *testing.T) {
 }
 
 func TestProxyRouteOriginTimeoutMigration(t *testing.T) {
-	const filename = "202612010001_add_proxy_route_origin_timeouts.sql"
+	const filename = "202612060002_add_proxy_route_origin_timeouts.sql"
 	pgSQL, err := fs.ReadFile(migrationFS, "goose/postgres/"+filename)
 	require.NoError(t, err)
 	sqliteSQL, err := fs.ReadFile(migrationFS, "goose/sqlite/"+filename)
@@ -108,20 +116,107 @@ func TestProxyRouteOriginTimeoutMigration(t *testing.T) {
 	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, gooseFS)
 	require.NoError(t, err)
 	ctx := context.Background()
-	const previous = 202611290001
-	const current = 202612010001
+	const previous = forkReleaseSources
+	const current = forkOriginTimeouts
 	_, err = provider.UpTo(ctx, previous)
 	require.NoError(t, err)
 	require.NoError(t, database.Exec(`INSERT INTO of_proxy_routes (site_name, origin_url, created_at, updated_at) VALUES ('old-route', 'http://example.com', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`).Error)
 	_, err = provider.UpTo(ctx, current)
 	require.NoError(t, err)
-	var route model.ProxyRoute
+	var route fixtures.ProxyRoute
 	require.NoError(t, database.Where("site_name = ?", "old-route").First(&route).Error)
 	assert.Equal(t, "{}", route.OriginTimeoutsJSON)
 	assert.Error(t, database.Exec(`UPDATE of_proxy_routes SET origin_timeouts_json = NULL WHERE id = ?`, route.ID).Error)
 	_, err = provider.DownTo(ctx, previous)
 	require.NoError(t, err)
-	assert.False(t, database.Migrator().HasColumn(&model.ProxyRoute{}, "origin_timeouts_json"))
+	assert.False(t, database.Migrator().HasColumn(&fixtures.ProxyRoute{}, "origin_timeouts_json"))
+}
+
+func TestAdoptForkRelationalMigrationHistory(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		testAdoptForkRelationalMigrationHistory(t, sqlite.Open(":memory:"), goose.DialectSQLite3, "goose/sqlite")
+	})
+	t.Run("postgres", func(t *testing.T) {
+		dsn := strings.TrimSpace(os.Getenv("OPENFLARE_TEST_POSTGRES_DSN"))
+		if dsn == "" {
+			t.Skip("OPENFLARE_TEST_POSTGRES_DSN is not set")
+		}
+		testAdoptForkRelationalMigrationHistory(t, postgres.Open(dsn), goose.DialectPostgres, "goose/postgres")
+	})
+}
+
+func testAdoptForkRelationalMigrationHistory(t *testing.T, dialector gorm.Dialector, dialect goose.Dialect, dir string) {
+	t.Helper()
+	database, err := gorm.Open(dialector, &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := database.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	if dialect == goose.DialectPostgres {
+		schema := fmt.Sprintf("fork_migration_%d", time.Now().UnixNano())
+		require.NoError(t, database.Exec("CREATE SCHEMA "+schema).Error)
+		t.Cleanup(func() { assert.NoError(t, database.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+		require.NoError(t, database.Exec("SET search_path TO "+schema).Error)
+	}
+	goose.SetBaseFS(migrationFS)
+	require.NoError(t, goose.SetDialect(string(dialect)))
+	require.NoError(t, goose.UpTo(conn, dir, 202611280004))
+
+	// Install the fork DDL and reproduce the released database's original version IDs.
+	files, err := fs.Sub(migrationFS, dir)
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(dialect, conn, files)
+	require.NoError(t, err)
+	ctx := t.Context()
+	for _, versions := range [][2]int64{
+		{forkReleaseSources, legacyForkReleaseSources},
+		{forkOriginTimeouts, legacyForkOriginTimeouts},
+		{forkLogArchive, legacyForkLogArchive},
+	} {
+		_, err = provider.ApplyVersion(ctx, versions[0], true)
+		require.NoError(t, err)
+		require.NoError(t, database.Exec("UPDATE goose_db_version SET version_id = ? WHERE version_id = ?", versions[1], versions[0]).Error)
+	}
+	const timeout = `{"read_seconds":19}`
+	require.NoError(t, database.Exec(`INSERT INTO of_proxy_routes (site_name, origin_url, origin_timeouts_json, created_at, updated_at)
+		VALUES ('fork-site', 'http://example.com', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, timeout).Error)
+	require.NoError(t, database.Exec(`INSERT INTO of_node_access_log_daily_summaries
+		(day_start, node_id, remote_addr, host, status_code, region, cache_status, last_logged_at, request_count, bytes_sent, request_length)
+		VALUES (1, 'node', '', 'example.com', 200, '', '', CURRENT_TIMESTAMP, 7, 20, 30)`).Error)
+
+	// Seed a source from the previous schema with authorization to skip only TLS verification.
+	require.NoError(t, database.Exec(`INSERT INTO of_pages_project_sources
+		(project_id, source_type, remote_url, allow_insecure) VALUES (77, 'remote_url', 'https://example.com/site.zip', TRUE)`).Error)
+
+	// Simulate a restart after the history was adopted but before the upstream SQL ran.
+	pending, err := adoptForkMigrationHistory(database, legacyForkLogArchive)
+	require.NoError(t, err)
+	require.True(t, pending)
+	report, err := runRelationalMigrations(database, string(dialect), string(dialect), dir)
+	require.NoError(t, err)
+	require.True(t, report.Applied)
+	require.True(t, database.Migrator().HasColumn("of_pages_deployments", "ofpd_build_token"))
+	var source struct {
+		RemoteNetworkPolicy string
+		AllowInsecure       bool
+	}
+	require.NoError(t, database.Table("of_pages_project_sources").Where("project_id = ?", 77).Take(&source).Error)
+	assert.Equal(t, "public", source.RemoteNetworkPolicy)
+	assert.True(t, source.AllowInsecure)
+	migratedVersion := report.Version
+	require.True(t, database.Migrator().HasColumn("of_nodes", "host_fingerprint"))
+	require.False(t, database.Migrator().HasColumn("of_tunnels", "compute_call_seed"))
+	var saved string
+	require.NoError(t, database.Raw(`SELECT origin_timeouts_json FROM of_proxy_routes WHERE site_name = 'fork-site'`).Scan(&saved).Error)
+	assert.Equal(t, timeout, saved)
+	var requests int
+	require.NoError(t, database.Raw(`SELECT request_count FROM of_node_access_log_daily_summaries`).Scan(&requests).Error)
+	assert.Equal(t, 7, requests)
+	report, err = runRelationalMigrations(database, string(dialect), string(dialect), dir)
+	require.NoError(t, err)
+	require.Equal(t, migratedVersion, report.Version)
+	require.False(t, report.Applied)
 }
 
 func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
@@ -156,16 +251,14 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	Migrate()
 	assertScheduleLogDefaults(t)
 
-	var systemConfigCount int64
-	if err := sqliteDB.Table("w_system_configs").Count(&systemConfigCount).Error; err != nil {
-		t.Fatalf("Migrate() count w_system_configs error = %v", err)
-	}
-	if systemConfigCount != expectedMigratedSystemConfigCount {
-		t.Errorf("Migrate() w_system_configs count = %d, want %d", systemConfigCount, expectedMigratedSystemConfigCount)
-	}
 	ctx := context.Background()
+	ofcPolicy, err := infrasettings.GetAdminSystemConfigByKey(ctx, model.ConfigKeyOFCPolicy)
+	require.NoError(t, err)
+	require.Equal(t, "system", ofcPolicy.Type)
+	require.Zero(t, ofcPolicy.Visibility)
+	require.JSONEq(t, "{}", ofcPolicy.Value)
 	assertWAFWhitelistTriggers(t, ctx)
-	policies, _, err := repository.ListPerformancePolicies(ctx)
+	policies, _, err := cpperf.ListPolicies(ctx)
 	if err != nil || len(policies) != 4 {
 		t.Fatalf("performance policy seeds: %v, %v", policies, err)
 	}
@@ -180,32 +273,32 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	if err != nil || !defaultPolicy.IsDefault() || resolved["threads_auto"] != true {
 		t.Fatalf("invalid default performance policy: %v, %v", defaultPolicy, err)
 	}
-	for _, node := range []model.OpenFlareNode{
+	for _, node := range []cpnode.OpenFlareNode{
 		{NodeID: "test-pingora", Name: "Pingora", Engine: "pingora"},
 		{NodeID: "test-openresty", Name: "OpenResty", Engine: "openresty"},
 	} {
-		if err := repository.CreateOpenFlareNode(ctx, &node); err != nil {
+		if err := cpnode.CreateNode(ctx, &node); err != nil {
 			t.Fatal(err)
 		}
 	}
 	id := policies[0].ID
-	if err := repository.AssignPerformancePolicy(ctx, id, []string{"test-pingora"}); err != nil {
+	if err := cpperf.AssignPolicy(ctx, id, []string{"test-pingora"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.AssignPerformancePolicy(ctx, id, []string{"test-openresty"}); !errors.Is(err, repository.ErrInvalidPerformancePolicyNodes) {
+	if err := cpperf.AssignPolicy(ctx, id, []string{"test-openresty"}); !errors.Is(err, cpperf.ErrInvalidPerformancePolicyNodes) {
 		t.Fatalf("expected invalid node assignment, got %v", err)
 	}
-	if _, err := repository.GetNodePerformancePolicy(ctx, "test-pingora"); err != nil {
+	if _, err := cpperf.GetNodePolicy(ctx, "test-pingora"); err != nil {
 		t.Fatalf("rejected bulk assignment removed a valid assignment: %v", err)
 	}
-	if err := repository.DeletePerformancePolicy(ctx, id); err != nil {
+	if err := cpperf.DeletePolicy(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	settings, err := repository.GetNodePerformancePolicy(ctx, "test-pingora")
+	settings, err := cpperf.GetNodePolicy(ctx, "test-pingora")
 	if err != nil || settings != defaultPolicy.SettingsJSON {
 		t.Fatalf("expected node to inherit the default policy, got %q, %v", settings, err)
 	}
-	if _, err := repository.GetNodePerformancePolicy(ctx, "test-openresty"); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := cpperf.GetNodePolicy(ctx, "test-openresty"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("non-Pingora node was eligible for a performance policy: %v", err)
 	}
 
@@ -227,6 +320,14 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	}
 	if logMigrationConfig.Value != "" || logMigrationConfig.Type != "system" || logMigrationConfig.Visibility != model.ConfigVisibilityHidden {
 		t.Errorf("Migrate() log migration config = %+v, want an empty hidden system config", logMigrationConfig)
+	}
+
+	var networkQualityConfig model.SystemConfig
+	if err := sqliteDB.Where("key = ?", model.ConfigKeyNetworkQualityEnabled).First(&networkQualityConfig).Error; err != nil {
+		t.Fatalf("Migrate() network quality config error = %v", err)
+	}
+	if networkQualityConfig.Value != "false" || networkQualityConfig.Type != "business" || networkQualityConfig.Visibility != model.ConfigVisibilityVisible {
+		t.Errorf("Migrate() network quality config = %+v, want default false visible business config", networkQualityConfig)
 	}
 
 	var adminCount int64
@@ -265,10 +366,13 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 			t.Errorf("Migrate() did not create %s", table)
 		}
 	}
-	for _, col := range []string{"geo_source", "network_group", "openresty_connections", "capacity_bandwidth_mbps", "capacity_connections", "capacity_weight"} {
+	for _, col := range []string{"geo_source", "owner_user_id", "openresty_connections", "capacity_bandwidth_mbps", "capacity_connections", "capacity_weight", "ofc_peer_port", "ofc_peer_certificate"} {
 		if !sqliteDB.Migrator().HasColumn("of_nodes", col) {
 			t.Errorf("Migrate() did not create of_nodes.%s", col)
 		}
+	}
+	if sqliteDB.Migrator().HasColumn("of_nodes", "network_group") {
+		t.Error("Migrate() should have dropped of_nodes.network_group")
 	}
 	for _, table := range []string{
 		"of_node_tags",
@@ -287,12 +391,12 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 		}
 	}
 	var seededTagCount int64
-	require.NoError(t, sqliteDB.Model(&model.OpenFlareNodeTag{}).Count(&seededTagCount).Error)
-	if seededTagCount < 3 {
-		t.Errorf("seeded node tag count = %d, want >= 3", seededTagCount)
+	require.NoError(t, sqliteDB.Model(&fixtures.OpenFlareNodeTag{}).Count(&seededTagCount).Error)
+	if seededTagCount != 0 {
+		t.Errorf("legacy seeded node tag count = %d, want 0 after cleanup", seededTagCount)
 	}
 	var seededPolicyCount int64
-	require.NoError(t, sqliteDB.Model(&model.OpenFlareDNSPolicy{}).Count(&seededPolicyCount).Error)
+	require.NoError(t, sqliteDB.Table("of_dns_policies").Count(&seededPolicyCount).Error)
 	if seededPolicyCount < 2 {
 		t.Errorf("seeded smartdns policy count = %d, want >= 2", seededPolicyCount)
 	}
@@ -321,23 +425,23 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 			t.Errorf("Migrate() did not create of_network_quality_matrix.%s", col)
 		}
 	}
-	if !sqliteDB.Migrator().HasIndex(&model.OpenFlareNetworkQualityMatrix{}, "uidx_of_nq_matrix_node_asn_geo_v2") {
+	if !sqliteDB.Migrator().HasIndex(&fixtures.OpenFlareNetworkQualityMatrix{}, "uidx_of_nq_matrix_node_asn_geo_v2") {
 		t.Error("Migrate() did not create uidx_of_nq_matrix_node_asn_geo_v2")
 	}
-	if !sqliteDB.Migrator().HasTable(&model.OpenFlareProbeTarget{}) {
+	if !sqliteDB.Migrator().HasTable(&fixtures.OpenFlareProbeTarget{}) {
 		t.Error("Migrate() did not create of_probe_targets")
 	}
-	if !sqliteDB.Migrator().HasTable(&model.OpenFlareProbeTargetState{}) {
+	if !sqliteDB.Migrator().HasTable(&fixtures.OpenFlareProbeTargetState{}) {
 		t.Error("Migrate() did not create of_probe_target_states")
 	}
-	if !sqliteDB.Migrator().HasIndex(&model.OpenFlareProbeTarget{}, "uidx_of_probe_targets_ip_proto_port") {
+	if !sqliteDB.Migrator().HasIndex(&fixtures.OpenFlareProbeTarget{}, "uidx_of_probe_targets_ip_proto_port") {
 		t.Error("Migrate() did not create uidx_of_probe_targets_ip_proto_port")
 	}
-	if !sqliteDB.Migrator().HasIndex(&model.OpenFlareProbeTargetState{}, "uidx_of_probe_target_states_node_target") {
+	if !sqliteDB.Migrator().HasIndex(&fixtures.OpenFlareProbeTargetState{}, "uidx_of_probe_target_states_node_target") {
 		t.Error("Migrate() did not create uidx_of_probe_target_states_node_target")
 	}
 	var anchorCount int64
-	require.NoError(t, sqliteDB.Model(&model.OpenFlareProbeTarget{}).Where("target_type = ? AND anycast_status = ?", model.ProbeTargetTypeAnchor, "confirmed").Count(&anchorCount).Error)
+	require.NoError(t, sqliteDB.Model(&fixtures.OpenFlareProbeTarget{}).Where("target_type = ? AND anycast_status = ?", networkquality.ProbeTargetTypeAnchor, "confirmed").Count(&anchorCount).Error)
 	if anchorCount < 4 {
 		t.Errorf("seeded confirmed anchor probe target count = %d, want >= 4", anchorCount)
 	}
@@ -347,35 +451,35 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	if sqliteDB.Migrator().HasTable("of_managed_domains") {
 		t.Error("Migrate() should drop of_managed_domains after phase-2 cleanup")
 	}
-	if sqliteDB.Migrator().HasColumn(&model.ProxyRoute{}, "domain") {
+	if sqliteDB.Migrator().HasColumn(&fixtures.ProxyRoute{}, "domain") {
 		t.Error("Migrate() should drop of_proxy_routes.domain after phase-2 cleanup")
 	}
-	if sqliteDB.Migrator().HasColumn(&model.ProxyRoute{}, "domains") {
+	if sqliteDB.Migrator().HasColumn(&fixtures.ProxyRoute{}, "domains") {
 		t.Error("Migrate() should drop of_proxy_routes.domains after phase-2 cleanup")
 	}
-	if sqliteDB.Migrator().HasColumn(&model.ProxyRoute{}, "cert_id") {
+	if sqliteDB.Migrator().HasColumn(&fixtures.ProxyRoute{}, "cert_id") {
 		t.Error("Migrate() should drop of_proxy_routes.cert_id after phase-2 cleanup")
 	}
-	if sqliteDB.Migrator().HasColumn(&model.ProxyRoute{}, "cert_ids") {
+	if sqliteDB.Migrator().HasColumn(&fixtures.ProxyRoute{}, "cert_ids") {
 		t.Error("Migrate() should drop of_proxy_routes.cert_ids after phase-2 cleanup")
 	}
-	if sqliteDB.Migrator().HasColumn(&model.ProxyRoute{}, "domain_cert_ids") {
+	if sqliteDB.Migrator().HasColumn(&fixtures.ProxyRoute{}, "domain_cert_ids") {
 		t.Error("Migrate() should drop of_proxy_routes.domain_cert_ids after phase-2 cleanup")
 	}
 
-	zone := model.Zone{Domain: "example.com"}
+	zone := fixtures.Zone{Domain: "example.com"}
 	if err := sqliteDB.Create(&zone).Error; err != nil {
 		t.Fatalf("Migrate() create Zone error = %v", err)
 	}
-	if err := sqliteDB.Create(&model.Zone{Domain: zone.Domain}).Error; err == nil {
+	if err := sqliteDB.Create(&fixtures.Zone{Domain: zone.Domain}).Error; err == nil {
 		t.Error("Migrate() allowed duplicate of_zones.domain")
 	}
 
-	domain := model.ZoneDomain{ZoneID: zone.ID, Domain: "api.example.com"}
+	domain := fixtures.ZoneDomain{ZoneID: zone.ID, Domain: "api.example.com"}
 	if err := sqliteDB.Create(&domain).Error; err != nil {
 		t.Fatalf("Migrate() create ZoneDomain error = %v", err)
 	}
-	if err := sqliteDB.Create(&model.ZoneDomain{ZoneID: zone.ID, Domain: domain.Domain}).Error; err == nil {
+	if err := sqliteDB.Create(&fixtures.ZoneDomain{ZoneID: zone.ID, Domain: domain.Domain}).Error; err == nil {
 		t.Error("Migrate() allowed duplicate of_zone_domains.domain")
 	}
 
@@ -393,7 +497,7 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 
 func assertScheduleLogDefaults(t *testing.T) {
 	t.Helper()
-	schedules, err := repository.ListSchedules(t.Context())
+	schedules, err := task.ListSchedules(t.Context())
 	require.NoError(t, err)
 	var failureOnlyTypes []string
 	for _, schedule := range schedules {
@@ -408,6 +512,8 @@ func assertScheduleLogDefaults(t *testing.T) {
 		"of_netquality_rollup",
 		"of_netquality_probe",
 		"of_dns_account_refresh",
+		"of_automation_cleanup",
+		"of_pages_ofpd_backfill",
 	}, failureOnlyTypes)
 }
 
@@ -424,8 +530,8 @@ func TestCloudflarePointingPostgresMigrationQuotesAuthorizationColumn(t *testing
 func TestReleaseSourceDefaultsMigrationSQLite(t *testing.T) {
 	const (
 		dir              = "goose/sqlite"
-		previousVersion  = 202611280004
-		migrationVersion = 202611290001
+		previousVersion  = upstreamMergeVersion
+		migrationVersion = forkReleaseSources
 		forkRepo         = "XiaoLong-Taiwan/longshang-openflare"
 		customTunnelRepo = "https://github.com/Rain-kl/OpenFlare"
 	)
@@ -499,13 +605,13 @@ func TestMigrateClearsStaleSystemConfigCache(t *testing.T) {
 		Value: "true",
 		Type:  "system",
 	}
-	if err := db.HSetJSON(context.Background(), repository.SystemConfigRedisHashKey, model.ConfigKeyEmailLoginVerificationEnabled, &staleConfig); err != nil {
+	if err := db.HSetJSON(context.Background(), infrasettings.SystemConfigRedisHashKey, model.ConfigKeyEmailLoginVerificationEnabled, &staleConfig); err != nil {
 		t.Fatalf("HSetJSON() error = %v", err)
 	}
 
 	Migrate()
 
-	exists, err := db.Redis.Exists(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey)).Result()
+	exists, err := db.Redis.Exists(context.Background(), db.PrefixedKey(infrasettings.SystemConfigRedisHashKey)).Result()
 	if err != nil {
 		t.Fatalf("Redis.Exists() error = %v", err)
 	}
@@ -513,7 +619,7 @@ func TestMigrateClearsStaleSystemConfigCache(t *testing.T) {
 		t.Fatalf("system config cache exists = %d, want 0", exists)
 	}
 
-	enabled, err := repository.GetBoolByKey(context.Background(), model.ConfigKeyEmailLoginVerificationEnabled)
+	enabled, err := infrasettings.GetBoolByKey(context.Background(), model.ConfigKeyEmailLoginVerificationEnabled)
 	if err != nil {
 		t.Fatalf("GetBoolByKey(%s) error = %v", model.ConfigKeyEmailLoginVerificationEnabled, err)
 	}
@@ -543,11 +649,11 @@ func TestNodeQuarantineAndCertDeliveryMigrations(t *testing.T) {
 	result := Migrate()
 	require.True(t, result.Applied)
 
-	assert.True(t, sqliteDB.Migrator().HasColumn(&model.OpenFlareNode{}, "quarantined_at"))
-	assert.True(t, sqliteDB.Migrator().HasColumn(&model.OpenFlareNode{}, "quarantine_reason"))
-	assert.True(t, sqliteDB.Migrator().HasIndex(&model.OpenFlareNode{}, "idx_of_nodes_quarantined_at"))
-	assert.True(t, sqliteDB.Migrator().HasTable(&model.OpenFlareNodeCertDelivery{}))
-	assert.True(t, sqliteDB.Migrator().HasIndex(&model.OpenFlareNodeCertDelivery{}, "idx_of_node_cert_deliveries_unique"))
+	assert.True(t, sqliteDB.Migrator().HasColumn(&fixtures.OpenFlareNode{}, "quarantined_at"))
+	assert.True(t, sqliteDB.Migrator().HasColumn(&fixtures.OpenFlareNode{}, "quarantine_reason"))
+	assert.True(t, sqliteDB.Migrator().HasIndex(&fixtures.OpenFlareNode{}, "idx_of_nodes_quarantined_at"))
+	assert.True(t, sqliteDB.Migrator().HasTable("of_node_cert_deliveries"))
+	assert.True(t, sqliteDB.Migrator().HasIndex("of_node_cert_deliveries", "idx_of_node_cert_deliveries_unique"))
 
 	scrubDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
@@ -570,7 +676,7 @@ func TestNodeQuarantineAndCertDeliveryMigrations(t *testing.T) {
 	var beforeRevision int64
 	require.NoError(t, scrubDB.Raw("SELECT source_revision FROM of_edge_snapshot_state WHERE id = 1").Scan(&beforeRevision).Error)
 
-	dirty := model.ConfigVersion{
+	dirty := fixtures.ConfigVersion{
 		Version:          "legacy-v3",
 		SnapshotJSON:     `{"snapshot":{}}`,
 		SupportFilesJSON: `[{"path":"1.key","content":"-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n"}]`,
@@ -582,7 +688,7 @@ func TestNodeQuarantineAndCertDeliveryMigrations(t *testing.T) {
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)
 
-	var scrubbed model.ConfigVersion
+	var scrubbed fixtures.ConfigVersion
 	require.NoError(t, scrubDB.Where("version = ?", dirty.Version).First(&scrubbed).Error)
 	assert.Equal(t, "[]", scrubbed.SupportFilesJSON)
 	assert.Empty(t, scrubbed.PayloadChecksum)
@@ -594,14 +700,14 @@ func TestNodeQuarantineAndCertDeliveryMigrations(t *testing.T) {
 
 func assertWAFWhitelistTriggers(t *testing.T, ctx context.Context) {
 	t.Helper()
-	before, err := repository.GetEdgeSnapshotState(ctx)
+	before, _, err := publication.SiteRevisions(ctx)
 	require.NoError(t, err)
-	entry := &model.OpenFlareWAFWhitelistEntry{Domain: "example.test", PathMatch: "prefix", Path: "/public/"}
-	require.NoError(t, repository.SaveOpenFlareWAFWhitelistEntry(ctx, entry))
+	entry := &cpsecurity.WAFWhitelistEntry{Domain: "example.test", PathMatch: "prefix", Path: "/public/"}
+	require.NoError(t, cpsecurity.SaveWAFWhitelistEntry(ctx, entry))
 	entry.Path = "/webhooks/"
-	require.NoError(t, repository.SaveOpenFlareWAFWhitelistEntry(ctx, entry))
-	require.NoError(t, repository.DeleteOpenFlareWAFWhitelistEntry(ctx, entry.ID))
-	after, err := repository.GetEdgeSnapshotState(ctx)
+	require.NoError(t, cpsecurity.SaveWAFWhitelistEntry(ctx, entry))
+	require.NoError(t, cpsecurity.DeleteWAFWhitelistEntry(ctx, entry.ID))
+	after, _, err := publication.SiteRevisions(ctx)
 	require.NoError(t, err)
-	require.Equal(t, before.SourceRevision+3, after.SourceRevision)
+	require.Equal(t, before+3, after)
 }

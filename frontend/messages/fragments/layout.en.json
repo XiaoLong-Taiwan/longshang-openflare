@@ -8,6 +8,7 @@
       "storage": "Storage",
       "database": "Database",
       "push": "Notifications",
+      "securityAudit": "Security audit",
       "messageGateway": "Messaging",
       "logs": "System Logs",
       "system": "System Config",
@@ -16,7 +17,7 @@
       "apiDocs": "API Docs",
       "usageDocs": "User Guide",
       "dashboard": "Dashboard",
-      "nodes": "Nodes",
+      "nodes": "Edge nodes",
       "nodeList": "Node List",
       "nodePing": "Latency Monitoring",
       "nodeExec": "Remote Execution",
@@ -25,6 +26,7 @@
       "netToolsAsn": "ASN Lookup",
       "netToolsDns": "DNS Diagnostics",
       "netToolsQuality": "Quality Matrix",
+      "networkTopology": "Network topology",
       "tunnels": "Tunnels",
       "proxyRoutes": "Proxy Routes",
       "websites": "Domains",
@@ -41,6 +43,9 @@
       "ipGroups": "IP Groups",
       "securitySettings": "Global Settings",
       "pages": "Pages",
+      "compute": "Compute",
+      "computeInstances": "Instances",
+      "computeApplications": "Applications",
       "accessLogs": "Access Logs",
       "performance": "Performance policies",
       "applyLogs": "Apply Logs"
@@ -48,7 +53,8 @@
     "groups": {
       "admin": "Admin",
       "docs": "Docs",
-      "nodes": "Nodes",
+      "nodes": "Edge nodes",
+      "compute": "Edge compute",
       "networkTools": "Network Tools",
       "security": "Security",
       "websites": "Websites",
@@ -142,6 +148,7 @@
         "storageDesc": "Browse, search, and clean files in object storage (admin only)",
         "databaseDesc": "Monitor table size, browse physical tables, and run interactive SQL (admin only)",
         "pushDesc": "Configure email, Lark, and Telegram notification channels (admin only)",
+        "securityAuditDesc": "Review CLI and MCP writes, failed requests, and idempotent replays.",
         "logsDesc": "View system logs and background task execution logs (admin only)"
       }
     },

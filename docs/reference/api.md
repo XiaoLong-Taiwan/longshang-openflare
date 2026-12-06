@@ -55,17 +55,16 @@ Accept: application/json
 
 适用于控制台前端交互与用户网页端操作。
 
-- **认证流程**：通过 `POST /api/v1/oauth/login` 提交用户名与密码，或通过 OIDC (SSO) 第三方免密流程完成登录。
+- **认证流程**：通过 `POST /api/v1/user/login` 提交用户名与密码，或通过 OIDC (SSO) 第三方免密流程完成登录。
 - **Cookie 结构**：登录成功后，服务端会在响应头中签发 Set-Cookie。Cookie 键名由配置项 `app.session_cookie_name`（默认 `openflare_session_id`）决定。
 - **有效期**：由 `app.session_age`（默认 86400 秒）或系统配置 `login_session_ttl_hours` 约束。
 
 ### 3. 边缘与数据面协议凭证 (Node & Daemon Protocols)
 
-`openflare-edge`、`openflare-dns`、`openflare-relay` 与 `openflared` 通过独立令牌和专有请求头与控制面通信：
+`openflare-edge`、`openflare-dns` 与 `openflared` 通过独立令牌和专有请求头与控制面通信：
 
 - **Edge 节点凭证（`X-Agent-Token`）**：`POST /api/v1/agent/nodes/register` 在首次接入时接受全局发现令牌（系统配置 `agent_discovery_token`），已有节点传专属 Node Token；后续上报、配置拉取与 WebSocket 均携带专属 Node Token。
 - **SmartDNS 凭证（`X-DNS-Discovery-Token` / `X-DNS-Token`）**：`openflare-dns` 注册时携带 `X-DNS-Discovery-Token`，注册完成后通过 `X-DNS-Token` 拉取快照与心跳。
-- **Relay 凭证（`X-Relay-Bootstrap-Token` / `X-Relay-Token`）**：`openflare-relay` 注册时携带 `X-Relay-Bootstrap-Token`，运行期使用下发的 `X-Relay-Token`。
 - **Tunnel 凭证（`X-Tunnel-Token`）**：`openflared` 通过控制台签发的隧道引导/认证令牌连接并维护附着状态。
 
 ---
@@ -179,7 +178,7 @@ OpenFlare 控制面路由按功能模块进行清晰分层：
 | 性能策略 | `/api/v1/d/performance/policies` | 边缘节点运行时、回源连接池、HTTP/2 及缓存策略模板 |
 | 多云 DNS 与指向 | `/api/v1/d/dns-accounts`、`/api/v1/d/cloudflare` | Cloudflare / 阿里云 / 腾讯云 DNS 账号及自动指向与故障切换 |
 | SmartDNS | `/api/v1/d/smartdns` | 权威委派域、实例状态与解析调度策略 |
-| 内网穿透 | `/api/v1/d/tunnels` | 中继池、Relay 节点、隧道连接器与 L4 服务 |
+| 内网穿透 | `/api/v1/d/tunnels` | 隧道、Edge 附着、连接器与 L4 服务 |
 | 网络质量 | `/api/v1/d/network-tools` | GeoIP 检索、主动探测任务、延迟矩阵与网络组 |
 | WAF 防护 | `/api/v1/d/waf` | WAF 规则流、攻击防护组（CRS）与 IP 组 |
 | 人机验证 (PoW) | `/api/v1/d/pow` | PoW 难度配置与挑战页策略 |
@@ -195,8 +194,6 @@ OpenFlare 控制面路由按功能模块进行清晰分层：
 | `/api/v1/agent/ws` | WebSocket | `X-Agent-Token` | 实时配置快照推送与控制指令通道 |
 | `/api/v1/dns-agent/register` | HTTP POST | `X-DNS-Discovery-Token` | 独立 SmartDNS 实例注册 |
 | `/api/v1/dns-agent/heartbeat`、`/snapshot`、`/ws` | HTTP / WS | `X-DNS-Token` | SmartDNS 心跳上报与二进制快照同步 |
-| `/api/v1/relay/register` | HTTP POST | `X-Relay-Bootstrap-Token` | 中继节点注册并领取长期凭证 |
-| `/api/v1/relay/heartbeat`、`/config`、`/ws` | HTTP / WS | `X-Relay-Token` | 中继状态上报、配置拉取与控制通道 |
 | `/api/v1/tunnel/heartbeat`、`/config`、`/attachments`、`/ws` | HTTP / WS | `X-Tunnel-Token` | 连接器心跳、隧道配置与附着关系同步 |
 
 ---

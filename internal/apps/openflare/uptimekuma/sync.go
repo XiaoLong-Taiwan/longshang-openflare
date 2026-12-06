@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package uptimekuma
 
@@ -11,8 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 const uptimeKumaTagOpenFlare = "OpenFlare"
@@ -34,22 +35,22 @@ type kumaConfig struct {
 
 // loadKumaConfig 从 SystemConfig 加载 UptimeKuma 配置
 func loadKumaConfig(ctx context.Context) *kumaConfig {
-	url, _ := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaURL)
-	username, _ := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaUsername)
-	password, _ := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaPassword)
-	scope, _ := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaMonitorScope)
-	selected, _ := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaSelectedSites)
+	url, _ := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaURL)
+	username, _ := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaUsername)
+	password, _ := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaPassword)
+	scope, _ := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaMonitorScope)
+	selected, _ := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUptimeKumaSelectedSites)
 
-	interval, _ := repository.GetIntByKey(ctx, model.ConfigKeyUptimeKumaInterval)
+	interval, _ := settings.GetIntByKey(ctx, model.ConfigKeyUptimeKumaInterval)
 	if interval <= 0 {
 		interval = 60
 	}
-	retry, _ := repository.GetIntByKey(ctx, model.ConfigKeyUptimeKumaRetry)
-	retryInterval, _ := repository.GetIntByKey(ctx, model.ConfigKeyUptimeKumaRetryInterval)
+	retry, _ := settings.GetIntByKey(ctx, model.ConfigKeyUptimeKumaRetry)
+	retryInterval, _ := settings.GetIntByKey(ctx, model.ConfigKeyUptimeKumaRetryInterval)
 	if retryInterval <= 0 {
 		retryInterval = 60
 	}
-	timeout, _ := repository.GetIntByKey(ctx, model.ConfigKeyUptimeKumaTimeout)
+	timeout, _ := settings.GetIntByKey(ctx, model.ConfigKeyUptimeKumaTimeout)
 	if timeout <= 0 {
 		timeout = 48
 	}
@@ -74,7 +75,7 @@ func loadKumaConfig(ctx context.Context) *kumaConfig {
 // SyncToUptimeKuma synchronizes enabled proxy routes to Uptime Kuma monitors.
 func SyncToUptimeKuma(ctx context.Context) error {
 	// 检查是否启用
-	enabled, _ := repository.GetBoolByKey(ctx, model.ConfigKeyUptimeKumaEnabled)
+	enabled, _ := settings.GetBoolByKey(ctx, model.ConfigKeyUptimeKumaEnabled)
 	if !enabled {
 		return errors.New("uptime Kuma integration is disabled")
 	}
@@ -98,7 +99,7 @@ func SyncToUptimeKuma(ctx context.Context) error {
 		"scope", config.MonitorScope,
 	)
 
-	allRoutes, err := repository.ListProxyRoutes(ctx)
+	allRoutes, err := cpsite.ListProxyRoutes(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to list local proxy routes: %w", err)
 	}
@@ -123,7 +124,7 @@ func SyncToUptimeKuma(ctx context.Context) error {
 	return nil
 }
 
-func filterExpectedRoutes(allRoutes []*model.ProxyRoute, config *kumaConfig) []*model.ProxyRoute {
+func filterExpectedRoutes(allRoutes []*cpsite.ProxyRoute, config *kumaConfig) []*cpsite.ProxyRoute {
 	scope := config.MonitorScope
 	if scope == "selected" {
 		selectedList := strings.Split(config.SelectedSites, ",")
@@ -134,7 +135,7 @@ func filterExpectedRoutes(allRoutes []*model.ProxyRoute, config *kumaConfig) []*
 				selectedMap[trimmedName] = true
 			}
 		}
-		var expectedRoutes []*model.ProxyRoute
+		var expectedRoutes []*cpsite.ProxyRoute
 		for _, route := range allRoutes {
 			if route.Enabled && selectedMap[route.SiteName] {
 				expectedRoutes = append(expectedRoutes, route)
@@ -143,7 +144,7 @@ func filterExpectedRoutes(allRoutes []*model.ProxyRoute, config *kumaConfig) []*
 		return expectedRoutes
 	}
 
-	var expectedRoutes []*model.ProxyRoute
+	var expectedRoutes []*cpsite.ProxyRoute
 	for _, route := range allRoutes {
 		if route.Enabled {
 			expectedRoutes = append(expectedRoutes, route)
@@ -218,11 +219,11 @@ func filterOpenFlareMonitors(monitors map[string]Monitor, openFlareTagID int) ma
 	return existingOpenFlareMonitors
 }
 
-func routeMonitorURL(ctx context.Context, route *model.ProxyRoute) (string, error) {
+func routeMonitorURL(ctx context.Context, route *cpsite.ProxyRoute) (string, error) {
 	if route == nil {
 		return "", errors.New("proxy route is nil")
 	}
-	domains, err := repository.ListZoneDomainsByRouteID(ctx, route.ID)
+	domains, err := cpsite.ListZoneDomainsByRouteID(ctx, route.ID)
 	if err != nil {
 		return "", err
 	}

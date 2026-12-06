@@ -1,152 +1,75 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package user
 
 import (
 	"context"
 	"testing"
-	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/stretchr/testify/require"
 )
 
-func TestProcessLoginEmailVerificationSMTPFallback(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
-	defer cleanup()
+func TestLoginEmailScopeUsesSessionSecret(t *testing.T) {
+	originalSecret := config.Config.App.SessionSecret
+	t.Cleanup(func() { config.Config.App.SessionSecret = originalSecret })
+	account := identity.User{ID: 224, Email: "codeduser@example.com", Password: "fixture-password-state"}
 
-	const email = "smtpuser@example.com"
-	now := time.Now()
-	user := model.User{
-		ID:          222,
-		Username:    "smtpuser",
-		Nickname:    "SMTP User",
-		Email:       email,
-		IsActive:    true,
-		LastLoginAt: now,
-	}
-	if err := user.SetEncryptedPassword("newpassword123"); err != nil {
-		t.Fatalf("set encrypted password failed: %v", err)
-	}
-	if err := dbConn.Create(&user).Error; err != nil {
-		t.Fatalf("create test user failed: %v", err)
-	}
+	config.Config.App.SessionSecret = "login-scope-fixture-key-before-rotation"
+	scope := loginEmailScope(&account)
+	require.Regexp(t, `^\{224\}:[0-9a-f]{64}$`, scope)
+	require.Equal(t, scope, loginEmailScope(&account))
 
-	if err := dbConn.Model(&model.SystemConfig{}).
-		Where("key = ?", model.ConfigKeySMTPHost).
-		Update("value", "").Error; err != nil {
-		t.Fatalf("clear SMTP host failed: %v", err)
-	}
-	if err := db.Redis.Del(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey)).Err(); err != nil {
-		t.Fatalf("invalidate system config cache failed: %v", err)
-	}
+	config.Config.App.SessionSecret = "login-scope-fixture-key-after-rotation"
+	require.NotEqual(t, scope, loginEmailScope(&account))
 
-	ctx := context.Background()
-	result, err := processLoginEmailVerification(ctx, "", &user)
-	if err != nil {
-		t.Fatalf("processLoginEmailVerification() error = %v, want nil", err)
-	}
-	expected := errSMTPInvalidUseTempCodePrefix + errSMTPInvalidUseTempCode
-	if result.Status != LoginEmailVerificationRejected || result.Message != expected {
-		t.Fatalf("processLoginEmailVerification() = %+v, want rejected with %q", result, expected)
-	}
-
-	codeKey := getEmailCodeKey("login", email)
-	var storedCode string
-	if err := db.GetJSON(ctx, codeKey, &storedCode); err != nil {
-		t.Fatalf("get stored verification code failed: %v", err)
-	}
-	if storedCode != "888888" {
-		t.Errorf("stored verification code = %q, want %q", storedCode, "888888")
-	}
-
-	passed, err := processLoginEmailVerification(ctx, "888888", &user)
-	if err != nil {
-		t.Fatalf("processLoginEmailVerification(valid code) error = %v, want nil", err)
-	}
-	if passed.Status != LoginEmailVerificationPassed {
-		t.Fatalf("processLoginEmailVerification(valid code) status = %v, want passed", passed.Status)
-	}
+	config.Config.App.SessionSecret = ""
+	require.Empty(t, loginEmailScope(&account))
 }
 
-func TestProcessLoginEmailVerificationEmptyEmailFallback(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+func TestLoginEmailCodeIsScopedAndConsumed(t *testing.T) {
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
-
-	now := time.Now()
-	user := model.User{
-		ID:          223,
-		Username:    "emptyemailuser",
-		Nickname:    "Empty Email User",
-		Email:       "",
-		IsActive:    true,
-		LastLoginAt: now,
-	}
-	if err := user.SetEncryptedPassword("newpassword123"); err != nil {
-		t.Fatalf("set encrypted password failed: %v", err)
-	}
-	if err := dbConn.Create(&user).Error; err != nil {
-		t.Fatalf("create test user failed: %v", err)
-	}
-
-	for _, cfg := range []struct {
-		key   string
-		value string
-	}{
-		{model.ConfigKeySMTPHost, "smtp.example.com"},
-		{model.ConfigKeySMTPPort, "587"},
-		{model.ConfigKeySMTPUsername, "smtpuser"},
-		{model.ConfigKeySMTPPassword, "smtppassword"},
-	} {
-		if err := dbConn.Model(&model.SystemConfig{}).Where("key = ?", cfg.key).Update("value", cfg.value).Error; err != nil {
-			t.Fatalf("set %s failed: %v", cfg.key, err)
-		}
-	}
-	if err := db.Redis.Del(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey)).Err(); err != nil {
-		t.Fatalf("invalidate system config cache failed: %v", err)
-	}
-
 	ctx := context.Background()
-	result, err := processLoginEmailVerification(ctx, "", &user)
-	if err != nil {
-		t.Fatalf("processLoginEmailVerification() error = %v, want nil", err)
+	account := identity.User{ID: 224, Email: "codeduser@example.com", Password: "fixture-password-state"}
+	otherAccount, changedEmail, changedPassword := account, account, account
+	otherAccount.ID++
+	changedEmail.Email = "updated@example.com"
+	changedPassword.Password = "updated-fixture-password-state"
+	const code = "123456"
+
+	require.NoError(t, db.SetJSON(ctx, getEmailCodeKey("login", loginEmailScope(&account)), code, emailCodeExpiry))
+	for _, candidate := range []identity.User{otherAccount, changedEmail, changedPassword} {
+		require.EqualError(t, processLoginEmailVerification(ctx, code, &candidate), errEmailCodeInvalidOrExpired)
 	}
-	expected := errSMTPInvalidUseTempCodePrefix + "This account has no email address; use a temporary code to sign in"
-	if result.Status != LoginEmailVerificationRejected || result.Message != expected {
-		t.Fatalf("processLoginEmailVerification() = %+v, want rejected with %q", result, expected)
-	}
+	require.NoError(t, processLoginEmailVerification(ctx, code, &account))
+	require.EqualError(t, processLoginEmailVerification(ctx, code, &account), errEmailCodeInvalidOrExpired)
 }
 
-func TestProcessLoginEmailVerificationInvalidCode(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+func TestLoginEmailAttemptLimitSurvivesNewChallenge(t *testing.T) {
+	_, redisServer, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
-
-	const email = "codeduser@example.com"
-	now := time.Now()
-	user := model.User{
-		ID:          224,
-		Username:    "codeduser",
-		Email:       email,
-		IsActive:    true,
-		LastLoginAt: now,
-	}
-	if err := dbConn.Create(&user).Error; err != nil {
-		t.Fatalf("create test user failed: %v", err)
-	}
-
 	ctx := context.Background()
-	if err := db.SetJSON(ctx, getEmailCodeKey("login", email), "123456", emailCodeExpiry); err != nil {
-		t.Fatalf("seed verification code failed: %v", err)
-	}
+	account := identity.User{ID: 224, Email: "codeduser@example.com"}
+	scope := loginEmailScope(&account)
+	key := getEmailCodeKey("login", scope)
+	require.NoError(t, db.SetJSON(ctx, key, "222222", emailCodeExpiry))
+	require.NoError(t, db.SetJSON(ctx, getEmailCooldownKey("login", scope), "1", emailCodeCooldown))
 
-	result, err := processLoginEmailVerification(ctx, "000000", &user)
-	if err != nil {
-		t.Fatalf("processLoginEmailVerification() error = %v, want nil", err)
+	for range maxLoginEmailAttempts {
+		require.EqualError(t, processLoginEmailVerification(ctx, "111111", &account), errEmailCodeInvalidOrExpired)
 	}
-	if result.Status != LoginEmailVerificationRejected || result.Message != errEmailCodeInvalidOrExpired {
-		t.Fatalf("processLoginEmailVerification() = %+v, want rejected invalid code", result)
-	}
+	require.True(t, redisServer.Exists(db.PrefixedKey("email_code:login_attempts:{224}")))
+	require.ErrorContains(t, processLoginEmailVerification(ctx, "", &account), errNeedEmailCodePrefix)
+
+	redisServer.FastForward(emailCodeCooldown)
+	// Store a replacement code as a resend would, without dispatching an email.
+	require.NoError(t, db.SetJSON(ctx, key, "333333", emailCodeExpiry))
+	require.EqualError(t, processLoginEmailVerification(ctx, "333333", &account), errLoginRateLimited)
+	redisServer.FastForward(emailCodeExpiry - emailCodeCooldown)
+	require.NoError(t, processLoginEmailVerification(ctx, "333333", &account))
 }

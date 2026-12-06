@@ -412,6 +412,9 @@
       "back": "Back to list",
       "notFound": "This Pages project does not exist or has been deleted.",
       "deploymentCount": "{count} deployments",
+      "ofpdReady": "Controller package built",
+      "ofpdPrevious": "OFPD pending (controller offers deployment #{id})",
+      "ofpdPending": "OFPD build pending",
       "tabDeployments": "Deployments",
       "tabSettings": "Settings"
     },
@@ -543,8 +546,12 @@
       "manual": "Manual deploy",
       "manualHint": "Keep existing deployments and the current production version. Create new deployments with “Upload package”.",
       "urlHint": "Enter an HTTP(S) URL that downloads a deployment package directly.",
-      "allowInsecure": "Allow insecure connections",
-      "allowInsecureDesc": "Public and private addresses are allowed by default. Enabling this skips TLS certificate verification for self-signed or private CAs.",
+      "networkPolicy": "Network",
+      "publicOnly": "Public addresses only",
+      "trustedInternal": "Trusted internal source",
+      "trustedInternalDesc": "Allow private addresses for this source and its redirects. Enable only for artifact servers you trust.",
+      "allowInsecure": "Skip TLS certificate verification",
+      "allowInsecureDesc": "HTTPS certificates are verified by default. Skip verification only when necessary for a trusted server.",
       "switchManualTitle": "Switch back to manual deploy",
       "switchManualDesc": "The current source configuration will be deleted. Existing deployments and the current production version are kept.",
       "githubUrl": "GitHub repository URL",
@@ -1049,6 +1056,13 @@
       "querying": "Looking up...",
       "query": "Look up",
       "country": "Country / region"
+    },
+    "networkQuality": {
+      "title": "Network Quality & Intelligence Datasets",
+      "description": "Controls network quality matrix aggregation, local intelligence dataset loading (GeoIP, ASN, bgp.tools, CAIDA), and SmartDNS latency scoring.",
+      "enabled": "Enable network quality analysis and intelligence datasets",
+      "enabledDesc": "Loads intelligence datasets into controller memory and runs passive collection, matrix rollups, and automated probing.",
+      "hint": "When disabled, no intelligence datasets are loaded into memory and SmartDNS routes using only node load and geolocation. Multi-location Ping, Traceroute, ASN Lookup, and DNS Diagnostics remain available."
     },
     "pages": {
       "title": "Pages static hosting",

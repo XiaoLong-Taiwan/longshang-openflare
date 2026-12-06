@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package updater
 
@@ -25,12 +25,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/integration/githubrelease"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/platform/buildinfo"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/integration/githubrelease"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -253,7 +253,7 @@ func (m *manager) fetchRelease(ctx context.Context, repo string, stableOnly bool
 }
 
 func loadRepository(ctx context.Context) (string, error) {
-	cfg, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyUpdateUpstreamRepository)
+	cfg, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyUpdateUpstreamRepository)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", newBadRequestError(errInvalidRepository)

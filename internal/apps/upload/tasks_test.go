@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package upload
 
@@ -17,12 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/diskcache"
-	"github.com/Rain-kl/Wavelet/internal/infra/objectstore"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/diskcache"
+	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,7 +105,7 @@ func TestSystemCleanupHandler_Execute(t *testing.T) {
 		Status: model.TaskExecutionStatusSucceeded, CreatedAt: now.AddDate(0, 0, -31),
 		UpdatedAt: now.AddDate(0, 0, -31), TriggeredBy: "system",
 	}
-	require.NoError(t, repository.CreateTaskExecution(ctx, oldTaskLog))
+	require.NoError(t, task.CreateTaskExecution(ctx, oldTaskLog))
 
 	handler := &SystemCleanupHandler{}
 	result, err := handler.Execute(ctx, nil)
@@ -149,6 +150,43 @@ func TestSystemCleanupHandler_Execute(t *testing.T) {
 	var taskLogCount int64
 	require.NoError(t, db.DB(ctx).Model(&model.TaskExecution{}).Where("task_id = ?", "old_low_frequency_task_log").Count(&taskLogCount).Error)
 	assert.Equal(t, int64(0), taskLogCount)
+}
+
+func TestSystemCleanupRunsRetiredPackageCleanersBeforeObjectSweep(t *testing.T) {
+	conn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	t.Cleanup(cleanup)
+	require.NoError(t, conn.AutoMigrate(&model.PushHistory{}))
+	ctx := t.Context()
+
+	rec := model.Upload{
+		UserID: 21, FilePath: "compute/hook-target", Status: model.UploadStatusUsed,
+		Type: ReservedComputeDeploymentType, FileSize: 10,
+	}
+	require.NoError(t, conn.Create(&rec).Error)
+
+	var events []string
+	t.Cleanup(objectstore.MockStorage(nil, nil, func(_ context.Context, key string) error {
+		events = append(events, "sweep:"+key)
+		return nil
+	}))
+	previous := objectstore.IsEnabledFunc
+	objectstore.IsEnabledFunc = func() bool { return true }
+	objectstore.ResetCache()
+	t.Cleanup(func() {
+		objectstore.IsEnabledFunc = previous
+		objectstore.ResetCache()
+	})
+
+	RegisterRetiredPackageCleaner("z-compute-test", func(hookCtx context.Context, _ time.Time) error {
+		events = append(events, "cleaner")
+		_, err := RemoveReservedUpload(hookCtx, rec.ID, ReservedComputeDeploymentType)
+		return err
+	})
+	t.Cleanup(func() { RegisterRetiredPackageCleaner("z-compute-test", nil) })
+
+	_, err := (&SystemCleanupHandler{}).Execute(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"cleaner", "sweep:compute/hook-target"}, events)
 }
 
 func TestWarmImageCacheHandlerValidatePayload(t *testing.T) {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package push
 
@@ -13,12 +13,15 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
-	pkgpush "github.com/Rain-kl/Wavelet/pkg/push"
+	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push/internal/store"
+
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+	pkgpush "github.com/Rain-kl/OpenFlare/pkg/push"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/hibiken/asynq"
@@ -70,10 +73,10 @@ func setupPushTest(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func()) {
 
 	dbConn, mr, cleanup := testhelper.SetupTestEnvironment(t)
 
-	err := dbConn.AutoMigrate(&model.PushEvent{}, &model.PushHistory{}, &model.User{}, &model.PushChannel{}, &model.SystemConfig{})
+	err := dbConn.AutoMigrate(&model.PushEvent{}, &model.PushHistory{}, &fixtures.User{}, &model.PushChannel{}, &model.SystemConfig{})
 	require.NoError(t, err)
 
-	sysUser := &model.User{
+	sysUser := &fixtures.User{
 		ID:       999,
 		Username: "system",
 		Nickname: "系统",
@@ -100,7 +103,7 @@ func setupPushTest(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func()) {
 	}
 }
 
-func setupTestRouter(authUser *model.User) *gin.Engine {
+func setupTestRouter(authUser *identity.User) *gin.Engine {
 	r := testhelper.NewTestGinEngine()
 	adminGroup := r.Group("/api/v1/admin/push")
 
@@ -187,7 +190,7 @@ func TestEventTrigger(t *testing.T) {
 		event.Channels = []string{"mock_channel"}
 		event.Targets = []string{"admin_user"}
 		require.NoError(t, dbConn.Save(&event).Error)
-		repository.DeleteActivePushEventCache(context.Background(), "admin_login")
+		store.DeleteActivePushEventCache(context.Background(), "admin_login")
 
 		body := map[string]any{
 			"user": map[string]any{
@@ -233,7 +236,7 @@ func TestEventTrigger(t *testing.T) {
 		event.Channels = []string{"mock_channel"}
 		event.Targets = []string{"user.username"}
 		require.NoError(t, dbConn.Save(&event).Error)
-		repository.DeleteActivePushEventCache(context.Background(), "admin_login")
+		store.DeleteActivePushEventCache(context.Background(), "admin_login")
 
 		DefaultTrigger.Trigger(context.Background(), adminLoginEvent, nil)
 		DefaultTrigger.Wait()
@@ -306,7 +309,7 @@ func TestPushRouters(t *testing.T) {
 	dbConn, _, cleanup := setupPushTest(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1001, Username: "admin", IsAdmin: true}
+	adminUser := &identity.User{ID: 1001, Username: "admin", IsAdmin: true}
 	r := setupTestRouter(adminUser)
 
 	require.NoError(t, SyncEvents(context.Background()))
@@ -348,7 +351,7 @@ func TestPushRouters(t *testing.T) {
 
 		event.Channels = []string{"email"}
 		require.NoError(t, dbConn.Save(&event).Error)
-		repository.DeleteActivePushEventCache(context.Background(), event.EventKey)
+		store.DeleteActivePushEventCache(context.Background(), event.EventKey)
 
 		req2, _ := http.NewRequest("POST", "/api/v1/admin/push/events/"+strconv.FormatUint(event.ID, 10)+"/toggle", nil)
 		w2 := httptest.NewRecorder()
@@ -498,7 +501,7 @@ func TestResolveTarget(t *testing.T) {
 	dbConn, _, cleanup := setupPushTest(t)
 	defer cleanup()
 
-	testUser := &model.User{
+	testUser := &fixtures.User{
 		ID:       9999,
 		Username: "target_user",
 		Email:    "target@test.com",
@@ -506,7 +509,7 @@ func TestResolveTarget(t *testing.T) {
 	}
 	require.NoError(t, dbConn.Create(testUser).Error)
 
-	adminUser := &model.User{
+	adminUser := &fixtures.User{
 		ID:       8888,
 		Username: "admin_user",
 		Email:    "admin@test.com",
@@ -523,7 +526,7 @@ func TestResolveTarget(t *testing.T) {
 
 	for index, username := range []string{"System", "Система"} {
 		t.Run("translated system label is an ordinary username/"+username, func(t *testing.T) {
-			user := model.User{
+			user := fixtures.User{
 				ID:       uint64(20000 + index),
 				Username: username,
 				Email:    "ordinary_" + strconv.Itoa(index) + "@example.invalid",

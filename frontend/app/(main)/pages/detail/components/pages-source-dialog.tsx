@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog';
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldGroup,
   FieldLabel,
@@ -27,6 +28,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import {
+  type PagesRemoteNetworkPolicy,
   type PagesSource,
   type PagesSourceActionReceipt,
   type PagesSourceUpdatePayload,
@@ -91,6 +93,8 @@ export function PagesSourceDialog({
   const tCommon = useTranslations('common');
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<PagesSourceMode>('manual');
+  const [networkPolicy, setNetworkPolicy] =
+    useState<PagesRemoteNetworkPolicy>('public');
   const [allowInsecure, setAllowInsecure] = useState(false);
   const [remoteURL, setRemoteURL] = useState('');
   const [urlError, setURLError] = useState('');
@@ -118,6 +122,11 @@ export function PagesSourceDialog({
     initializedForOpen.current = true;
     const nextMode = initialMode ?? source.source_type;
     setMode(nextMode);
+    setNetworkPolicy(
+      source.source_type === 'remote_url'
+        ? (source.remote_network_policy ?? 'public')
+        : 'public',
+    );
     setAllowInsecure(
       source.source_type === 'remote_url' && Boolean(source.allow_insecure),
     );
@@ -206,6 +215,7 @@ export function PagesSourceDialog({
   const remotePayload = (): PagesSourceUpdatePayload => ({
     source_type: 'remote_url',
     remote_url: remoteURL.trim(),
+    remote_network_policy: networkPolicy,
     allow_insecure: allowInsecure,
   });
 
@@ -392,19 +402,46 @@ export function PagesSourceDialog({
                   </FieldDescription>
                 </Field>
 
-                <div className='flex items-center justify-between rounded-lg border border-dashed px-4 py-3'>
-                  <div className='space-y-1 pr-4'>
-                    <p className='text-sm font-medium'>{t('allowInsecure')}</p>
-                    <p className='text-xs text-muted-foreground'>
-                      {t('allowInsecureDesc')}
-                    </p>
-                  </div>
-                  <Switch
-                    checked={allowInsecure}
-                    onCheckedChange={setAllowInsecure}
-                    aria-label={t('allowInsecure')}
-                  />
-                </div>
+                <FieldGroup className='rounded-lg border border-dashed px-4 py-3'>
+                  <Field orientation='horizontal' data-disabled={isPending}>
+                    <FieldContent>
+                      <FieldLabel htmlFor='pages-trusted-internal'>
+                        {t('trustedInternal')}
+                      </FieldLabel>
+                      <FieldDescription id='pages-trusted-internal-desc'>
+                        {t('trustedInternalDesc')}
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      id='pages-trusted-internal'
+                      aria-describedby='pages-trusted-internal-desc'
+                      checked={networkPolicy === 'trusted_internal'}
+                      onCheckedChange={(checked) =>
+                        setNetworkPolicy(
+                          checked ? 'trusted_internal' : 'public',
+                        )
+                      }
+                      disabled={isPending}
+                    />
+                  </Field>
+                  <Field orientation='horizontal' data-disabled={isPending}>
+                    <FieldContent>
+                      <FieldLabel htmlFor='pages-skip-tls-verification'>
+                        {t('allowInsecure')}
+                      </FieldLabel>
+                      <FieldDescription id='pages-skip-tls-verification-desc'>
+                        {t('allowInsecureDesc')}
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      id='pages-skip-tls-verification'
+                      aria-describedby='pages-skip-tls-verification-desc'
+                      checked={allowInsecure}
+                      onCheckedChange={setAllowInsecure}
+                      disabled={isPending}
+                    />
+                  </Field>
+                </FieldGroup>
               </>
             ) : (
               <PagesSourceGitHubFields

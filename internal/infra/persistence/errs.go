@@ -1,7 +1,12 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package db
+
+import "errors"
+
+// ErrDatabaseNotInitialized indicates the primary relational DB handle is nil.
+var ErrDatabaseNotInitialized = errors.New("database is not initialized")
 
 const (
 	errRedisHashSetFailed    = "failed to set redis hash: %w"

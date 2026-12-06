@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package option
 
@@ -10,9 +10,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,11 +56,11 @@ func TestOptionHandlersValidationAndDBSanitization(t *testing.T) {
 	cleanup := setupOptionTestDB(t)
 	defer cleanup()
 	ctx := t.Context()
-	require.NoError(t, db.DB(ctx).AutoMigrate(&model.AuthSource{}))
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.AuthSource{}))
 	router := setupOptionRouter()
 
 	// Protected configuration keys map to 400 Bad Request.
-	rec, msg := doOptionJSON(t, router, http.MethodPost, "/d/option/update", model.OpenFlareOption{
+	rec, msg := doOptionJSON(t, router, http.MethodPost, "/d/option/update", OpenFlareOption{
 		Key:   model.ConfigKeyLogDatabase,
 		Value: "postgres",
 	})
@@ -72,7 +73,7 @@ func TestOptionHandlersValidationAndDBSanitization(t *testing.T) {
 
 	// Uptime Kuma batch uses existing DB secret password and validates retry nonnegative integer.
 	rec, msg = doOptionJSON(t, router, http.MethodPost, "/d/option/update-batch", optionBatchPayload{
-		Options: []model.OpenFlareOption{
+		Options: []OpenFlareOption{
 			{Key: model.ConfigKeyUptimeKumaURL, Value: "https://status.example.com"},
 			{Key: model.ConfigKeyUptimeKumaUsername, Value: "admin"},
 			{Key: model.ConfigKeyUptimeKumaRetry, Value: "-1"},
@@ -82,7 +83,7 @@ func TestOptionHandlersValidationAndDBSanitization(t *testing.T) {
 	assert.Contains(t, msg, model.ConfigKeyUptimeKumaRetry)
 
 	rec, msg = doOptionJSON(t, router, http.MethodPost, "/d/option/update-batch", optionBatchPayload{
-		Options: []model.OpenFlareOption{
+		Options: []OpenFlareOption{
 			{Key: model.ConfigKeyUptimeKumaURL, Value: "https://status.example.com"},
 			{Key: model.ConfigKeyUptimeKumaUsername, Value: "admin"},
 			{Key: model.ConfigKeyUptimeKumaRetry, Value: "2"},

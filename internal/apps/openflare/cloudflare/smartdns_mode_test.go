@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -7,17 +7,21 @@ import (
 	"context"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/listener"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/listener"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 	ctx, existingMemberID := setupCloudflareLogicDB(t)
-	require.NoError(t, db.DB(ctx).AutoMigrate(&model.SystemConfig{}, &model.OpenFlareDNSPolicy{}))
+	require.NoError(t, db.DB(ctx).AutoMigrate(&model.SystemConfig{}, &fixtures.SmartDNSPolicy{}))
 
 	dirtyEvents := 0
 	listener.OnSmartDNSSnapshotDirty(func(_ context.Context, _ listener.SmartDNSSnapshotDirty) {
@@ -29,7 +33,7 @@ func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 	})
 	t.Cleanup(restoreDispatch)
 
-	policy := &model.OpenFlareDNSPolicy{
+	policy := &fixtures.SmartDNSPolicy{
 		Name:             "Smart Route",
 		ScopeType:        model.DNSPolicyScopeAll,
 		StrategyType:     model.DNSPolicyStrategySmart,
@@ -42,12 +46,12 @@ func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 		ConfigJSON:       "{}",
 		JDMJSON:          `{"nodes":[{"id":"in","name":"In","type":"inputNode"},{"id":"out","name":"Out","type":"outputNode"}],"edges":[{"id":"e1","sourceId":"in","targetId":"out"}]}`,
 	}
-	require.NoError(t, repository.CreateDNSPolicy(ctx, policy))
+	require.NoError(t, db.DB(ctx).Create(policy).Error)
 
 	// Fails without delegation domain.
 	_, err := CreateGroup(ctx, GroupInput{
 		Name:             "Web Group",
-		TargetMode:       model.CFPointingTargetModeSmartDNS,
+		TargetMode:       pointing.CFPointingTargetModeSmartDNS,
 		SmartDNSPolicyID: &policy.ID,
 		DefaultProxied:   true,
 		Enabled:          true,
@@ -55,12 +59,12 @@ func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, errSmartDNSDelegationUnset, err.Error())
 
-	require.NoError(t, repository.SaveOrUpdateSystemConfig(ctx, model.ConfigKeySmartDNSDelegationDomain, "edge.example.com"))
+	require.NoError(t, settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeySmartDNSDelegationDomain, "edge.example.com"))
 
 	// Rejects target host outside delegation domain.
 	_, err = CreateGroup(ctx, GroupInput{
 		Name:               "Bad Host",
-		TargetMode:         model.CFPointingTargetModeSmartDNS,
+		TargetMode:         pointing.CFPointingTargetModeSmartDNS,
 		SmartDNSPolicyID:   &policy.ID,
 		SmartDNSTargetHost: "outside.other.com",
 		Enabled:            true,
@@ -71,21 +75,21 @@ func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 	// Valid creation forces CNAME + DefaultProxied=false even when DefaultProxied=true is supplied.
 	created, err := CreateGroup(ctx, GroupInput{
 		Name:               "Global Edge",
-		TargetMode:         model.CFPointingTargetModeSmartDNS,
+		TargetMode:         pointing.CFPointingTargetModeSmartDNS,
 		SmartDNSPolicyID:   &policy.ID,
 		SmartDNSTargetHost: "app.edge.example.com",
 		DefaultProxied:     true,
 		Enabled:            true,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, model.CFPointingTargetModeSmartDNS, created.TargetMode)
+	assert.Equal(t, pointing.CFPointingTargetModeSmartDNS, created.TargetMode)
 	assert.Equal(t, "CNAME", created.RecordType)
 	assert.Equal(t, "app.edge.example.com", created.RecordContent)
 	assert.Equal(t, "app.edge.example.com", created.SmartDNSTargetHost)
 	assert.False(t, created.DefaultProxied)
 	assert.GreaterOrEqual(t, dirtyEvents, 1)
 
-	domain := model.ZoneDomain{ZoneID: 1, Domain: "www.example.com"}
+	domain := fixtures.ZoneDomain{ZoneID: 1, Domain: "www.example.com"}
 	require.NoError(t, db.DB(ctx).Create(&domain).Error)
 
 	// CreateMember forces proxied=false even if input asks for proxied=true.
@@ -118,7 +122,7 @@ func TestSmartDNSTargetModeForcedNonProxiedCNAMEAndReconcile(t *testing.T) {
 	assert.False(t, fake.created.Proxied)
 
 	// Moving a proxied node-group member into a SmartDNS group clears proxied=false.
-	existingMem, err := repository.GetCFPointingMemberByID(ctx, existingMemberID)
+	existingMem, err := pointing.GetCFPointingMemberByID(ctx, existingMemberID)
 	require.NoError(t, err)
 	moved, err := MoveMember(ctx, existingMem.GroupID, existingMem.ID, created.ID)
 	require.NoError(t, err)

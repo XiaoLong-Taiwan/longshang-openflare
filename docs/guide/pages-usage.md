@@ -1,6 +1,6 @@
 # Pages 静态托管
 
-部署预构建静态产物包至边缘节点，支持 SPA 路由回退、同域 API 反代与秒级版本回滚（不包含源码构建）。
+上传预构建的静态产物包，由 Edge 提供静态托管、SPA 路由回退、同域 API 反代和版本回滚。
 
 ## 1. 创建项目
 
@@ -15,8 +15,12 @@
 | 来源 | 支持方式与限制 |
 | :--- | :--- |
 | 手动上传 | 上传 `zip`、`tar.gz`/`tgz`、`tar.xz`/`txz`、`tar.bz2`/`tbz2`、`tar` 或 `7z` 产物包生成不可变候选版本，并在历史记录中激活上线 |
-| Remote URL | 配置 HTTP(S) 下载地址并选择安全策略：`public`（默认拦截内网/回环/重绑定/自签 TLS）或 `trusted_internal`（需风险确认）；仅支持手动 **同步并发布** |
+| Remote URL | 配置 HTTP(S) 下载地址，手动 **同步并发布**。默认只访问公网地址，并验证 HTTPS 证书。 |
 | GitHub Release | 仅支持公开仓库，指定仓库 URL、资产文件名（区分大小写，默认 `dist.zip`）及模式：`Latest Release` 支持 `5–1440` 分钟定时检测（默认关闭自动更新）；`Fixed Tag` 仅支持手动检查与发布；已有 Tag 替换产物后会进入 **待确认** 状态 |
+
+公网限制适用于初始地址及每次重定向。已有内网来源需在部署源设置中打开 **信任内网来源**（`remote_network_policy: trusted_internal`），然后重新同步。**跳过 TLS 证书校验**（`allow_insecure`）只影响 HTTPS 证书校验，可独立设置。
+
+已弃用的一次性 URL 导入也使用相同默认值。依赖内网导入的脚本需将 `remote_network_policy` 设为 `trusted_internal`。仅在确需跳过证书校验时传入 `allow_insecure: true`。
 
 ![配置 Pages GitHub Release 部署来源](../assets/images/pages-deployment-source.png)
 
@@ -35,5 +39,9 @@
 2. 回滚时在 **部署列表** 中激活任意历史版本即可切换；手动回滚会自动关闭来源的自动更新，避免被后续 `latest` 轮询覆盖。
 
 ![Pages 生产环境当前版本与历史部署列表](../assets/images/pages-deployments.png)
+
+激活部署会排队生成 OFPD。「主控交付包已生成」表示主控已发布交付包。各 Edge 按站点快照批量同步交付目录，校验新包索引、入口首块和静态目录后再应用。新版转换时继续使用现有交付包。主控发布新包后，旧包保留 15 分钟，仍在预检的 Edge 可在此期间使用旧包及其静态目录。到期且新包仍不可用时，相关入口的静态请求返回 `503`。
+
+S3 兼容存储支持按对象签发短期读取地址，Edge 可直接向存储请求缺少的区间。存储不可直达或区间响应不符合要求时，Edge 通过主控代理读取。区间按 OFPD 索引核对摘要。同一项目绑定的域名共用已验证的 64 KiB 块。Edge 切换后逐步释放旧解包目录，可在 [性能策略](./performance-policies.md#pages-ofc-缓存) 中设置本机缓存容量。
 
 状态机与原子切换实现参见 [Pages 静态托管设计](../design/pages-design.md)。

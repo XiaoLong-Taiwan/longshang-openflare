@@ -1,16 +1,17 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tls
 
 import (
 	"context"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpcert "github.com/Rain-kl/OpenFlare/internal/controlplane/certificate"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +25,7 @@ func TestSplitAcmeDomains(t *testing.T) {
 
 func TestCertificatesDueForRenewal(t *testing.T) {
 	now := time.Date(2026, 6, 18, 12, 0, 0, 0, time.UTC)
-	certificates := []model.TLSCertificate{
+	certificates := []cpcert.TLSCertificate{
 		{ID: 1, Provider: "acme", AutoRenew: true, ApplyStatus: "ready", PrimaryDomain: "due.example.com", NotAfter: now.Add(3 * 24 * time.Hour)},
 		{ID: 2, Provider: "acme", AutoRenew: true, ApplyStatus: "ready", PrimaryDomain: "fresh.example.com", NotAfter: now.Add(30 * 24 * time.Hour)},
 		{ID: 3, Provider: "upload", AutoRenew: true, ApplyStatus: "ready", PrimaryDomain: "upload.example.com", NotAfter: now.Add(24 * time.Hour)},
@@ -43,15 +44,15 @@ func TestApplyCertificateReturnsApplying(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	dnsAccount := &model.DNSAccount{
+	dnsAccount := &fixtures.DNSAccount{
 		Name:          "Test Cloudflare",
 		Type:          "cloudflare",
 		Authorization: `{"api_token": "dummy_token"}`,
 	}
-	require.NoError(t, repository.CreateDNSAccountRecord(ctx, dnsAccount))
+	require.NoError(t, db.DB(ctx).Create(dnsAccount).Error)
 
 	obtainDone := make(chan struct{})
-	restore := SetObtainCertificateFuncForTest(func(ctx context.Context, cert *model.TLSCertificate) error {
+	restore := SetObtainCertificateFuncForTest(func(ctx context.Context, cert *cpcert.TLSCertificate) error {
 		defer close(obtainDone)
 		return updateCertError(ctx, cert, "dns challenge failed")
 	})
@@ -82,7 +83,7 @@ func TestRenewCertificateSetsApplying(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	cert := &model.TLSCertificate{
+	cert := &cpcert.TLSCertificate{
 		Name:          "renew-cert",
 		Provider:      "acme",
 		AutoRenew:     true,
@@ -91,9 +92,9 @@ func TestRenewCertificateSetsApplying(t *testing.T) {
 		CertPEM:       " ",
 		KeyPEM:        " ",
 	}
-	require.NoError(t, repository.CreateTLSCertificateRecord(ctx, cert))
+	require.NoError(t, cpcert.CreateCertificate(ctx, cert))
 
-	restore := SetObtainCertificateFuncForTest(func(ctx context.Context, c *model.TLSCertificate) error {
+	restore := SetObtainCertificateFuncForTest(func(ctx context.Context, c *cpcert.TLSCertificate) error {
 		return nil
 	})
 	defer restore()
@@ -116,19 +117,19 @@ func TestConvertCertificateToACMEPreservesUploadOnFailure(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	stored, err := repository.GetTLSCertificateByID(ctx, cert.ID)
+	stored, err := cpcert.GetCertificateByID(ctx, cert.ID)
 	require.NoError(t, err)
 	originalStoredCertPEM := stored.CertPEM
 	originalStoredKeyPEM := stored.KeyPEM
 
 	stored.ApplyStatus = "applying"
 	stored.PrimaryDomain = "manual.example.com"
-	require.NoError(t, repository.SaveTLSCertificate(ctx, stored))
+	require.NoError(t, cpcert.SaveCertificate(ctx, stored))
 
 	err = updateCertError(ctx, stored, "dns challenge failed")
 	require.Error(t, err)
 
-	finalCert, err := repository.GetTLSCertificateByID(ctx, cert.ID)
+	finalCert, err := cpcert.GetCertificateByID(ctx, cert.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "upload", finalCert.Provider)
 	assert.Equal(t, "error", finalCert.ApplyStatus)
@@ -151,14 +152,14 @@ func TestConvertCertificateToACMERejectsInvalidStates(t *testing.T) {
 	require.NoError(t, err)
 
 	cert.Provider = "acme"
-	require.NoError(t, repository.SaveTLSCertificate(ctx, cert))
+	require.NoError(t, cpcert.SaveCertificate(ctx, cert))
 	_, err = ConvertCertificateToACME(ctx, cert.ID, ApplyInput{Name: "manual-cert"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "only uploaded")
 
 	cert.Provider = "upload"
 	cert.ApplyStatus = "applying"
-	require.NoError(t, repository.SaveTLSCertificate(ctx, cert))
+	require.NoError(t, cpcert.SaveCertificate(ctx, cert))
 	_, err = ConvertCertificateToACME(ctx, cert.ID, ApplyInput{Name: "manual-cert"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already applying")

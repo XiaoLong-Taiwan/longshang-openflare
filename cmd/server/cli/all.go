@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package cli 提供 Server CLI 命令入口。
 package cli
@@ -9,10 +9,10 @@ import (
 	"log"
 	"sync"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task/scheduler"
-	"github.com/Rain-kl/Wavelet/internal/infra/task/worker"
-	"github.com/Rain-kl/Wavelet/internal/platform/bootstrap"
-	"github.com/Rain-kl/Wavelet/internal/router"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task/scheduler"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task/worker"
+	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
+	"github.com/Rain-kl/OpenFlare/internal/router"
 	"github.com/spf13/cobra"
 )
 
@@ -52,5 +52,6 @@ var allCmd = &cobra.Command{
 		})
 
 		wg.Wait()
+		shutdownBootstrap()
 	},
 }

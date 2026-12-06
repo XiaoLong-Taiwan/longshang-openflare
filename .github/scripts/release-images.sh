@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-readonly -a images=(longshang-openflare openflare-edge openflare-dns longshang-openflare-relay longshang-openflared)
+readonly -a images=(longshang-openflare openflare-edge openflare-dns openflare-compute longshang-openflared)
 readonly -a arches=(amd64 arm64)
 readonly digest_pattern='^sha256:[0-9a-f]{64}$'
 readonly version_pattern='^v[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'

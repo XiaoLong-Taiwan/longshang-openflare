@@ -1,19 +1,19 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package smartdns
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/dnsaccount"
-	"github.com/Rain-kl/Wavelet/internal/openflare/dnsprovider"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/dnsprovider"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -52,28 +52,27 @@ func ApplyDelegation(ctx context.Context, input DelegationApplyInput) (*Delegati
 	if input.Domain != settings.DelegationDomain || !slices.Equal(input.Hosts, settings.NSHosts) {
 		return nil, newLogicError(http.StatusConflict, errDelegationSettingsChanged)
 	}
-	accounts, err := repository.ListDNSAccounts(ctx)
-	if err != nil {
+	route, err := dnsaccount.Resolve(ctx, settings.DelegationDomain, true)
+	if err != nil && !errors.Is(err, dnsaccount.ErrAmbiguousScope) {
 		return nil, err
 	}
-	route, err := dnsaccount.Resolve(accounts, settings.DelegationDomain, true)
 	if err != nil || route == nil {
 		return nil, newLogicError(http.StatusBadRequest, errDelegationScope)
 	}
-	if !dnsprovider.SupportsDelegation(route.Account.Type) {
+	if !dnsprovider.SupportsDelegation(route.Provider) {
 		return nil, newLogicError(http.StatusBadRequest, errDelegationUnsupported)
 	}
 	client, err := route.Open()
 	if err != nil {
-		logger.WarnF(ctx, "SmartDNS delegation account unavailable: account_id=%d error=%v", route.Account.ID, err)
+		logger.WarnF(ctx, "SmartDNS delegation account unavailable: account_id=%d error=%v", route.AccountID, err)
 		return nil, newLogicError(http.StatusBadRequest, errDelegationWriteFailed)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, delegationWriteTimeout)
 	defer cancel()
 	changes, err := dnsprovider.ReconcileDelegation(writeCtx, client, route.Zone, settings.DelegationDomain, settings.NSHosts, delegationRecordTTL)
 	if err != nil {
-		logger.WarnF(ctx, "SmartDNS delegation failed: account_id=%d domain=%s created=%d removed=%d error=%v", route.Account.ID, settings.DelegationDomain, changes.Created, changes.Removed, err)
+		logger.WarnF(ctx, "SmartDNS delegation failed: account_id=%d domain=%s created=%d removed=%d error=%v", route.AccountID, settings.DelegationDomain, changes.Created, changes.Removed, err)
 		return nil, newLogicError(http.StatusInternalServerError, errDelegationWriteFailed)
 	}
-	return &DelegationApplyResult{Provider: route.Account.Type, Zone: route.Zone.Name, DelegationChanges: changes}, nil
+	return &DelegationApplyResult{Provider: route.Provider, Zone: route.Zone.Name, DelegationChanges: changes}, nil
 }

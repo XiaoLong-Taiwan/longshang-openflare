@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package smartdns
 
@@ -13,9 +13,15 @@ import (
 )
 
 // TestAntiCorruptionBoundary verifies that smartdns never couples directly to netquality
-// or raw matrix/topology models, consuming network quality strictly via qualityapi.Provider.
+// or raw node, metric, matrix and topology models.
 func TestAntiCorruptionBoundary(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	checkAntiCorruptionBoundary(t, ".")
+	checkAntiCorruptionBoundary(t, "../../../controlplane/dns/smartdns")
+}
+
+func checkAntiCorruptionBoundary(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read smartdns dir: %v", err)
 	}
@@ -24,6 +30,10 @@ func TestAntiCorruptionBoundary(t *testing.T) {
 		"OpenFlareASTopologyEdge",
 		"LoadLivePredictor",
 		"ComputeQualityScore",
+		"OpenFlareNode",
+		"NodeTagSummary",
+		"TagSummary",
+		"model.OpenFlareMetricSnapshot",
 	}
 
 	fset := token.NewFileSet()
@@ -32,7 +42,7 @@ func TestAntiCorruptionBoundary(t *testing.T) {
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		path := filepath.Clean(name)
+		path := filepath.Join(dir, name)
 		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("parse imports of %s: %v", path, err)
@@ -50,7 +60,7 @@ func TestAntiCorruptionBoundary(t *testing.T) {
 		src := string(raw)
 		for _, sym := range forbiddenSymbols {
 			if strings.Contains(src, sym) {
-				t.Fatalf("forbidden netquality internal symbol %q referenced in %s", sym, path)
+				t.Fatalf("forbidden internal symbol %q referenced in %s", sym, path)
 			}
 		}
 	}

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package objectstore
 
@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -47,6 +47,18 @@ type Backend interface {
 	Test(ctx context.Context) error
 }
 
+// GetFromOrigin reads an object without using the backend's configured CDN.
+func GetFromOrigin(ctx context.Context, backend Backend, key string) (*Object, error) {
+	switch backend := backend.(type) {
+	case *s3Backend:
+		return backend.getFromOrigin(ctx, key)
+	case *ossBackend:
+		return backend.getFromOrigin(ctx, key)
+	default:
+		return backend.Get(ctx, key)
+	}
+}
+
 var (
 	// IsEnabledFunc preserves the legacy S3 test hook while tests migrate to backend injection.
 	IsEnabledFunc = func() bool { return false }
@@ -62,7 +74,13 @@ var (
 // ConfigInvalidationChannel is the Redis pub/sub channel used to evict storage caches cluster-wide.
 const ConfigInvalidationChannel = "storage:config_invalidation"
 
-var pubSubOnce sync.Once
+var storagePubSubListener = db.NewPubSubListener(
+	[]string{ConfigInvalidationChannel},
+	0,
+	func(_ context.Context, _ *redis.Message) {
+		ResetCache()
+	},
+)
 
 // ResetCache clears the local cache for storage configuration and client singletons.
 func ResetCache() {
@@ -76,27 +94,17 @@ func ResetCache() {
 
 // PublishCacheInvalidation broadcasts cache eviction to all nodes in the cluster via Redis.
 func PublishCacheInvalidation(ctx context.Context) {
-	if db.Redis != nil {
-		_ = db.Redis.Publish(ctx, ConfigInvalidationChannel, "reset").Err()
-	}
+	_ = db.PublishInvalidation(ctx, ConfigInvalidationChannel, "reset")
 }
 
-// startPubSubListener starts the background subscriber for cache invalidations.
-func startPubSubListener() {
-	if db.Redis == nil {
-		return
-	}
-	util.Go(func() {
-		pubsub := db.Redis.Subscribe(context.Background(), ConfigInvalidationChannel)
-		defer func() {
-			_ = pubsub.Close()
-		}()
+// ensurePubSubListener starts the background subscriber for cache invalidations if Redis is available.
+func ensurePubSubListener(ctx context.Context) {
+	storagePubSubListener.Ensure(ctx)
+}
 
-		ch := pubsub.Channel()
-		for range ch {
-			ResetCache()
-		}
-	})
+// StopPubSubListener stops the Redis Pub/Sub subscription listener and allows re-initialization.
+func StopPubSubListener() {
+	storagePubSubListener.Stop()
 }
 
 func cachedConfigJSON() (string, bool) {
@@ -114,7 +122,7 @@ func Active(ctx context.Context) (Driver, Backend, error) {
 		return DriverS3, mockBackend, nil
 	}
 
-	pubSubOnce.Do(startPubSubListener)
+	ensurePubSubListener(ctx)
 
 	cacheMutex.RLock()
 	if time.Since(lastChecked) < configCacheTTL && activeBackend != nil {
@@ -132,7 +140,7 @@ func Active(ctx context.Context) (Driver, Backend, error) {
 		return activeDriver, activeBackend, nil
 	}
 
-	sc, err := repository.GetSystemConfigByKey(ctx, model.ConfigKeyStorageConfig)
+	sc, err := settings.GetSystemConfigByKey(ctx, model.ConfigKeyStorageConfig)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil, err
 	}

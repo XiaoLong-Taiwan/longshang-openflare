@@ -1,12 +1,15 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package model
 
 import (
 	"time"
 )
+
+// DatabaseExportTask identifies the worker task that creates a temporary database backup.
+const DatabaseExportTask = "database:export"
 
 // TaskExecutionStatus 任务执行状态
 type TaskExecutionStatus string

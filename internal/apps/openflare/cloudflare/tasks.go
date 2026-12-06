@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -12,9 +12,12 @@ import (
 	"io"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
+
 	"gorm.io/gorm"
 )
 
@@ -193,18 +196,18 @@ func (handler *SyncMemberTaskHandler) Execute(ctx context.Context, payload []byt
 		return nil, task.PermanentError(err.Error())
 	}
 
-	state, loadErr := repository.GetCFPointingMemberContext(ctx, input.MemberID)
+	state, loadErr := pointing.GetCFPointingMemberContext(ctx, input.MemberID)
 	if loadErr != nil {
 		task.AppendLog(ctx, "Failed to load member context: member_id=%d error=%v", input.MemberID, loadErr)
 	} else {
-		target := fmt.Sprintf("%s(%s)", state.Node.Name, strings.TrimSpace(state.Node.IP))
-		if state.Group.TargetMode == model.CFPointingTargetModeCustom {
+		target := fmt.Sprintf("%s(%s)", state.TargetNodeName, strings.TrimSpace(state.TargetNodeIP))
+		if state.Group.TargetMode == pointing.CFPointingTargetModeCustom {
 			target = fmt.Sprintf("%s %s", state.Group.RecordType, state.Group.RecordContent)
 		}
 		task.AppendLog(ctx,
 			"Starting domain synchronization: domain=%s zone=%s group=%s(#%d) target=%s proxied=%v member_id=%d",
-			state.Domain.Domain,
-			state.Zone.Domain,
+			state.DomainName,
+			state.ZoneName,
 			state.Group.Name,
 			state.Group.ID,
 			target,
@@ -216,7 +219,7 @@ func (handler *SyncMemberTaskHandler) Execute(ctx context.Context, payload []byt
 	if err = ReconcileMember(ctx, input.MemberID); err != nil {
 		if state != nil {
 			task.AppendLog(ctx, "Domain synchronization failed: domain=%s member_id=%d error=%v",
-				state.Domain.Domain, input.MemberID, err)
+				state.DomainName, input.MemberID, err)
 		} else {
 			task.AppendLog(ctx, "Domain synchronization failed: member_id=%d error=%v", input.MemberID, err)
 		}
@@ -225,15 +228,15 @@ func (handler *SyncMemberTaskHandler) Execute(ctx context.Context, payload []byt
 
 	message := "Cloudflare domain synchronization succeeded"
 	if state != nil {
-		target := strings.TrimSpace(state.Node.IP)
-		if state.Group.TargetMode == model.CFPointingTargetModeCustom {
+		target := strings.TrimSpace(state.TargetNodeIP)
+		if state.Group.TargetMode == pointing.CFPointingTargetModeCustom {
 			target = fmt.Sprintf("%s %s", state.Group.RecordType, state.Group.RecordContent)
 		}
 		message = fmt.Sprintf("Cloudflare domain synchronization succeeded: %s -> %s (proxied=%v)",
-			state.Domain.Domain, target, state.Member.Proxied)
+			state.DomainName, target, state.Member.Proxied)
 		task.AppendLog(ctx,
 			"Domain synchronization succeeded: domain=%s desired_target=%s proxied=%v group=%s target_mode=%s",
-			state.Domain.Domain, target, state.Member.Proxied, state.Group.Name, state.Group.TargetMode,
+			state.DomainName, target, state.Member.Proxied, state.Group.Name, state.Group.TargetMode,
 		)
 	} else {
 		task.AppendLog(ctx, "Domain synchronization succeeded: member_id=%d", input.MemberID)
@@ -267,7 +270,7 @@ func (handler *SyncGroupTaskHandler) Execute(ctx context.Context, payload []byte
 
 	scopeName := fmt.Sprintf("#%d", input.GroupID)
 	activeNode := ""
-	if group, groupErr := repository.GetCFPointingGroup(ctx, input.GroupID); groupErr != nil {
+	if group, groupErr := pointing.GetCFPointingGroup(ctx, input.GroupID); groupErr != nil {
 		task.AppendLog(ctx, "Failed to load group: group_id=%d error=%v", input.GroupID, groupErr)
 	} else {
 		scopeName = group.Name
@@ -278,15 +281,15 @@ func (handler *SyncGroupTaskHandler) Execute(ctx context.Context, payload []byte
 		)
 	}
 
-	members, err := repository.ListCFPointingMembersByGroupID(ctx, input.GroupID)
+	members, err := pointing.ListCFPointingMembersByGroupID(ctx, input.GroupID)
 	return executeBatchSync(ctx, members, err, "group", scopeName, input.GroupID, activeNode)
 }
 
-func groupSyncTarget(ctx context.Context, group *model.CFPointingGroup) string {
-	if group.TargetMode == model.CFPointingTargetModeCustom {
+func groupSyncTarget(ctx context.Context, group *pointing.CFPointingGroup) string {
+	if group.TargetMode == pointing.CFPointingTargetModeCustom {
 		return fmt.Sprintf("%s %s", group.RecordType, group.RecordContent)
 	}
-	node, err := repository.GetOpenFlareNodeByID(ctx, group.ActiveNodeID)
+	node, err := cpnode.GetNodeByID(ctx, group.ActiveNodeID)
 	if err != nil {
 		task.AppendLog(ctx, "Failed to load active node: group=%s active_node_id=%d error=%v",
 			group.Name, group.ActiveNodeID, err)
@@ -321,7 +324,7 @@ func (handler *SyncByNodeTaskHandler) Execute(ctx context.Context, payload []byt
 
 	scopeName := fmt.Sprintf("#%d", input.NodeID)
 	activeNode := ""
-	if node, nodeErr := repository.GetOpenFlareNodeByID(ctx, input.NodeID); nodeErr != nil {
+	if node, nodeErr := cpnode.GetNodeByID(ctx, input.NodeID); nodeErr != nil {
 		task.AppendLog(ctx, "Failed to load node: node_id=%d error=%v", input.NodeID, nodeErr)
 	} else {
 		scopeName = node.Name
@@ -330,13 +333,13 @@ func (handler *SyncByNodeTaskHandler) Execute(ctx context.Context, payload []byt
 			node.Name, node.ID, strings.TrimSpace(node.IP))
 	}
 
-	members, err := repository.ListCFPointingMembersByActiveNodeID(ctx, input.NodeID)
+	members, err := pointing.ListCFPointingMembersByActiveNodeID(ctx, input.NodeID)
 	return executeBatchSync(ctx, members, err, "node", scopeName, input.NodeID, activeNode)
 }
 
 func executeBatchSync(
 	ctx context.Context,
-	members []model.CFPointingMember,
+	members []pointing.CFPointingMember,
 	listErr error,
 	scope, scopeName string,
 	scopeID uint,
@@ -359,12 +362,12 @@ func executeBatchSync(
 	syncedCount := 0
 	for index, member := range members {
 		domainName := fmt.Sprintf("zone_domain_id=%d", member.ZoneDomainID)
-		if domain, domainErr := repository.GetZoneDomainByID(ctx, member.ZoneDomainID); domainErr == nil {
+		if domain, domainErr := site.GetZoneDomainByID(ctx, member.ZoneDomainID); domainErr == nil {
 			domainName = domain.Domain
 		} else if errors.Is(domainErr, gorm.ErrRecordNotFound) {
 			task.AppendLog(ctx, "[%d/%d] Domain record no longer exists; removing orphaned member: member_id=%d zone_domain_id=%d",
 				index+1, len(members), member.ID, member.ZoneDomainID)
-			if delErr := repository.DeleteCFPointingMember(ctx, &member); delErr != nil {
+			if delErr := pointing.DeleteCFPointingMember(ctx, &member); delErr != nil {
 				task.AppendLog(ctx, "[%d/%d] Failed to remove orphaned member: member_id=%d error=%v",
 					index+1, len(members), member.ID, delErr)
 			}

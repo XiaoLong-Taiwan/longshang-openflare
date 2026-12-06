@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package oauth
 
@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
@@ -21,7 +21,7 @@ func uniqueUsername(ctx context.Context, base string) (string, error) {
 		base = "user"
 	}
 
-	existingUsernames, err := repository.ListUsernamesMatchingBase(ctx, base)
+	existingUsernames, err := identity.ListUsernamesMatchingBase(ctx, base)
 	if err != nil {
 		return "", err
 	}
@@ -48,18 +48,18 @@ func uniqueUsername(ctx context.Context, base string) (string, error) {
 	return "", errors.New(errUsernameGenerateFailed)
 }
 
-func buildOAuthUserInfo(ctx context.Context, source *model.AuthSource, code string, nonce string, redirectURL string) (*model.OAuthUserInfo, error) {
+func buildOAuthUserInfo(ctx context.Context, source *identity.AuthSource, code, nonce, redirectURL, codeVerifier string) (*identity.OAuthUserInfo, error) {
 	authConfig, verifier, err := buildOAuthConfig(ctx, source, redirectURL)
 	if err != nil {
 		return nil, err
 	}
 
-	token, err := authConfig.Exchange(ctx, code)
+	token, err := authConfig.Exchange(ctx, code, oauth2.VerifierOption(codeVerifier))
 	if err != nil {
 		return nil, err
 	}
 
-	userInfo := &model.OAuthUserInfo{Active: true}
+	userInfo := &identity.OAuthUserInfo{Active: true}
 	if verifier != nil {
 		if verifyErr := verifyIDToken(ctx, verifier, token, nonce, userInfo); verifyErr != nil {
 			return nil, verifyErr
@@ -71,7 +71,7 @@ func buildOAuthUserInfo(ctx context.Context, source *model.AuthSource, code stri
 }
 
 // verifyIDToken 验证 OIDC ID Token 并将 Claims 解析到 userInfo
-func verifyIDToken(ctx context.Context, verifier *oidc.IDTokenVerifier, token *oauth2.Token, nonce string, userInfo *model.OAuthUserInfo) error {
+func verifyIDToken(ctx context.Context, verifier *oidc.IDTokenVerifier, token *oauth2.Token, nonce string, userInfo *identity.OAuthUserInfo) error {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
 		return nil
@@ -89,7 +89,7 @@ func verifyIDToken(ctx context.Context, verifier *oidc.IDTokenVerifier, token *o
 	return nil
 }
 
-func applyUserInfoFallbacks(userInfo *model.OAuthUserInfo) {
+func applyUserInfoFallbacks(userInfo *identity.OAuthUserInfo) {
 	if userInfo.Username == "" && userInfo.PreferredUsername != "" {
 		userInfo.Username = userInfo.PreferredUsername
 	}
@@ -104,7 +104,7 @@ func applyUserInfoFallbacks(userInfo *model.OAuthUserInfo) {
 	}
 }
 
-func normalizeOAuthUserInfo(userInfo *model.OAuthUserInfo) error {
+func normalizeOAuthUserInfo(userInfo *identity.OAuthUserInfo) error {
 	userInfo.Username = strings.TrimSpace(userInfo.Username)
 	userInfo.PreferredUsername = strings.TrimSpace(userInfo.PreferredUsername)
 	userInfo.Email = strings.TrimSpace(userInfo.Email)
@@ -121,7 +121,7 @@ func normalizeOAuthUserInfo(userInfo *model.OAuthUserInfo) error {
 	return nil
 }
 
-func buildCallbackResult(user *model.User, status string) OAuthCallbackResult {
+func buildCallbackResult(user *identity.User, status string) OAuthCallbackResult {
 	result := OAuthCallbackResult{Status: status}
 	if user != nil {
 		info := BuildBasicUserInfo(user, false)

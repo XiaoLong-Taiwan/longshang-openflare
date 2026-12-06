@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package oauth 提供 OAuth/OIDC 认证与会话管理
 package oauth
@@ -9,13 +9,13 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
 
 // LogForAudit 将登录鉴权审计日志写入 Logger
-func LogForAudit(ctx context.Context, user *model.User, c *gin.Context) {
+func LogForAudit(ctx context.Context, user *identity.User, c *gin.Context) {
 	auditLog := loginRequiredAuditLog{
 		UserID:     user.ID,
 		Username:   user.Username,

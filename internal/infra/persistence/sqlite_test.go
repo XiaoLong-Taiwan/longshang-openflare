@@ -1,15 +1,38 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package db
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestMaintainPrimaryStorageSkipsSQLiteWithoutIncrementalAutoVacuum(t *testing.T) {
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := database.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetDB(database)
+	t.Cleanup(func() {
+		SetDB(nil)
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	stats, err := MaintainPrimaryStorage(context.Background())
+	if err != nil || !stats.Skipped || stats.Supported {
+		t.Fatalf("SQLite maintenance = %+v, %v, want skipped", stats, err)
+	}
+}
 
 func TestEnableSQLiteWAL(t *testing.T) {
 	for _, tc := range []struct{ name, path, mode string }{

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package nettools
 
@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netquality"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netquality"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -55,16 +57,17 @@ type EnrichedTracerouteResult struct {
 
 // ProbeNodeResult stores the outcome from a single edge node within an active multi-node probe task.
 type ProbeNodeResult struct {
-	NodeID     string                    `json:"node_id"`
-	NodeName   string                    `json:"node_name"`
-	NodeGeo    string                    `json:"node_geo"`
-	NodeASN    uint32                    `json:"node_asn"`
-	Status     string                    `json:"status"`
-	Ping       *protocol.PingBatchResult `json:"ping,omitempty"`
-	Traceroute *EnrichedTracerouteResult `json:"traceroute,omitempty"`
-	DNS        *protocol.DNSQueryResult  `json:"dns,omitempty"`
-	Error      string                    `json:"error,omitempty"`
-	FinishedAt string                    `json:"finished_at,omitempty"`
+	NodeID     string                               `json:"node_id"`
+	NodeName   string                               `json:"node_name"`
+	NodeGeo    string                               `json:"node_geo"`
+	NodeASN    uint32                               `json:"node_asn"`
+	Status     string                               `json:"status"`
+	Ping       *protocol.PingBatchResult            `json:"ping,omitempty"`
+	Traceroute *EnrichedTracerouteResult            `json:"traceroute,omitempty"`
+	DNS        *protocol.DNSQueryResult             `json:"dns,omitempty"`
+	Compute    []protocol.ComputeConnectivitySample `json:"compute,omitempty"`
+	Error      string                               `json:"error,omitempty"`
+	FinishedAt string                               `json:"finished_at,omitempty"`
 }
 
 // ProbeTaskState tracks execution state and per-node results for one multi-node diagnostic run.
@@ -72,6 +75,7 @@ type ProbeTaskState struct {
 	TaskID         string             `json:"task_id"`
 	Kind           string             `json:"kind"`
 	Target         string             `json:"target"`
+	ExecutorID     uint               `json:"executor_id,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
 	ExpiresAt      time.Time          `json:"expires_at"`
 	TotalNodes     int                `json:"total_nodes"`
@@ -200,7 +204,11 @@ func recomputeTaskCounters(state *ProbeTaskState, now time.Time) {
 	state.TotalNodes = len(state.Nodes)
 	completed := 0
 	finishedOrOffline := 0
-	pendingTimedOut := !state.CreatedAt.IsZero() && now.Sub(state.CreatedAt) > taskPendingTimeout
+	timeout := taskPendingTimeout
+	if state.Kind == computeConnectivityKind {
+		timeout = 12 * time.Second
+	}
+	pendingTimedOut := !state.CreatedAt.IsZero() && now.Sub(state.CreatedAt) > timeout
 	for _, n := range state.Nodes {
 		if n == nil {
 			continue
@@ -252,20 +260,17 @@ func HandleNetProbeResult(ctx context.Context, nodeID string, payload protocol.N
 		return
 	}
 
-	var matched *ProbeNodeResult
-	for _, n := range state.Nodes {
-		if n != nil && n.NodeID == trimmedNode {
-			matched = n
-			break
-		}
-	}
+	matched := matchProbeResult(state, trimmedNode, payload.Kind)
 	if matched == nil {
-		matched = &ProbeNodeResult{NodeID: trimmedNode}
-		state.Nodes = append(state.Nodes, matched)
+		defaultTaskStore.mu.Unlock()
+		return
 	}
 
 	matched.Ping = payload.Ping
 	matched.DNS = payload.DNS
+	if state.Kind == computeConnectivityKind {
+		matched.Compute = payload.Compute[:min(len(payload.Compute), maxComputeProbeSamples)]
+	}
 	matched.Error = strings.TrimSpace(payload.Error)
 	matched.FinishedAt = strings.TrimSpace(payload.FinishedAt)
 	if matched.FinishedAt == "" {
@@ -297,6 +302,10 @@ func HandleNetProbeResult(ctx context.Context, nodeID string, payload protocol.N
 	storeTaskLocked(snapshot)
 	defaultTaskStore.mu.Unlock()
 
+	if snapshot.Kind == computeConnectivityKind && snapshot.ExecutorID != 0 && len(payload.Compute) > 0 {
+		persistComputeConnectivitySamples(ctx, trimmedNode, snapshot.ExecutorID, payload.Compute)
+	}
+
 	if db.Redis != nil {
 		if encoded, mErr := json.Marshal(snapshot); mErr == nil {
 			key := db.PrefixedKey(taskRedisKeyPrefix + snapshot.TaskID)
@@ -305,6 +314,50 @@ func HandleNetProbeResult(ctx context.Context, nodeID string, payload protocol.N
 			}
 		}
 	}
+}
+
+func persistComputeConnectivitySamples(ctx context.Context, edgeNodeID string, computeNodeID uint, samples []protocol.ComputeConnectivitySample) {
+	edge, err := cpnode.GetNodeByNodeID(ctx, edgeNodeID)
+	if err != nil || edge == nil || edge.ID == 0 || edge.ID == computeNodeID {
+		return
+	}
+	now := time.Now().UTC()
+	reports := make([]protocol.ComputePathObservationReport, 0, len(samples))
+	for _, sample := range samples {
+		reports = append(reports, protocol.ComputePathObservationReport{
+			ComputeNodeID:  computeNodeID,
+			PathKind:       sample.PathKind,
+			RelayID:        sample.RelayID,
+			Source:         "probe",
+			Outcome:        sample.Outcome,
+			DiagnosticCode: sample.DiagnosticCode,
+			RTTMs:          sample.RTTMs,
+			HTTPCode:       sample.HTTPCode,
+			Detail:         sample.Detail,
+			ObservedAtUnix: now.Unix(),
+		})
+	}
+	obsNode := cpobs.EdgeObservationNode{ID: edge.ID, OwnerUserID: edge.OwnerUserID}
+	if err := cpobs.PersistEdgeComputeObservations(ctx, obsNode, reports, now); err != nil {
+		logger.ErrorF(ctx, "[NetTools] persist compute connectivity samples: %v", err)
+	}
+}
+
+func matchProbeResult(state *ProbeTaskState, nodeID, kind string) *ProbeNodeResult {
+	if state.Kind == computeConnectivityKind && kind != state.Kind {
+		return nil
+	}
+	for _, node := range state.Nodes {
+		if node != nil && node.NodeID == nodeID {
+			return node
+		}
+	}
+	if state.Kind == computeConnectivityKind {
+		return nil
+	}
+	result := &ProbeNodeResult{NodeID: nodeID}
+	state.Nodes = append(state.Nodes, result)
+	return result
 }
 
 func loadTaskStateForUpdateLocked(ctx context.Context, probeID string) (*ProbeTaskState, error) {

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package logstore
 
@@ -10,11 +10,15 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/pkg/util"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/pkg/util"
 )
 
-const userAccessLogFilterClauseCapacity = 4
+const (
+	userAccessLogFilterClauseCapacity = 4
+	// Match the admin access-log page size limit at the storage boundary.
+	maxCHUserAccessLogPageSize = 100
+)
 
 // BatchInsert 是 batchwriter flush 目标：CH 原生批量写入；冻结期拒绝写入，空批次直接返回。
 func (s *clickhouseUserAccessLogStore) BatchInsert(ctx context.Context, logs []analyticsmodel.UserAccessLog) error {
@@ -42,6 +46,10 @@ func (s *clickhouseUserAccessLogStore) BatchInsert(ctx context.Context, logs []a
 // DeleteAll 清空全部用户访问日志（TRUNCATE 语义，迁移「覆盖目标库已有日志」幂等前提用）。
 func (s *clickhouseUserAccessLogStore) DeleteAll(ctx context.Context) (int64, error) {
 	return s.chTruncateTable(ctx, analyticsmodel.UserAccessLog{}.TableName())
+}
+
+func (s *clickhouseUserAccessLogStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return s.chDeleteMatching(ctx, analyticsmodel.UserAccessLog{}.TableName(), "created_at < ?", cutoff.UTC())
 }
 
 func (s *clickhouseUserAccessLogStore) Count(ctx context.Context, filter analyticsmodel.AccessLogFilter) (uint64, error) {
@@ -78,12 +86,20 @@ func (s *clickhouseUserAccessLogStore) List(ctx context.Context, filter analytic
 	if err := conn.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count access logs: %w", err)
 	}
-	if total == 0 {
-		return []analyticsmodel.UserAccessLog{}, 0, nil
+	if pageSize <= 0 {
+		pageSize = defaultPageSize
+	} else if pageSize > maxCHUserAccessLogPageSize {
+		pageSize = maxCHUserAccessLogPageSize
 	}
-
-	pageSize = limitOr(pageSize, defaultPageSize)
-	offset := offsetOf(page, pageSize)
+	var pageIndex uint64
+	if page > 1 {
+		pageIndex = uint64(page - 1)
+	}
+	// Compare before multiplying, so an out-of-range page cannot wrap OFFSET.
+	if total == 0 || pageIndex > (total-1)/uint64(pageSize) {
+		return []analyticsmodel.UserAccessLog{}, total, nil
+	}
+	offset := pageIndex * uint64(pageSize)
 
 	listSQL := fmt.Sprintf(`
 SELECT id, user_id, path, method, ip, user_agent, headers, status, latency, created_at
@@ -98,7 +114,7 @@ LIMIT ? OFFSET ?`, tableName, clause)
 	}
 	defer func() { _ = rows.Close() }()
 
-	logs := make([]analyticsmodel.UserAccessLog, 0, pageSize)
+	logs := []analyticsmodel.UserAccessLog{}
 	for rows.Next() {
 		var (
 			item      analyticsmodel.UserAccessLog
@@ -120,6 +136,9 @@ LIMIT ? OFFSET ?`, tableName, clause)
 		}
 		item.CreatedAt = createdAt
 		logs = append(logs, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate access log rows: %w", err)
 	}
 	return logs, total, nil
 }

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package ping
 
@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -27,8 +28,8 @@ func setupPingTestDB(t *testing.T) context.Context {
 	}
 	if err := conn.AutoMigrate(
 		&model.SystemConfig{},
-		&model.OpenFlareNode{},
-		&model.OpenFlarePingTask{},
+		&fixtures.OpenFlareNode{},
+		&fixtures.OpenFlarePingTask{},
 		&analyticsmodel.NodePingRecord{},
 	); err != nil {
 		t.Fatalf("automigrate: %v", err)
@@ -61,7 +62,7 @@ func setupPingTestDB(t *testing.T) context.Context {
 func TestPingTaskCRUDReorderAndStats(t *testing.T) {
 	ctx := setupPingTestDB(t)
 
-	node := &model.OpenFlareNode{
+	node := &fixtures.OpenFlareNode{
 		NodeID:      "node-alpha",
 		Name:        "Alpha",
 		AccessToken: "tok-alpha",

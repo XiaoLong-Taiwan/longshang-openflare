@@ -8,6 +8,7 @@
       "storage": "存储管理",
       "database": "数据管理",
       "push": "通知推送",
+      "securityAudit": "安全审计",
       "messageGateway": "消息通道",
       "logs": "系统日志",
       "system": "系统配置",
@@ -16,7 +17,7 @@
       "apiDocs": "接口文档",
       "usageDocs": "使用文档",
       "dashboard": "数据看板",
-      "nodes": "节点管理",
+      "nodes": "边缘节点",
       "nodeList": "节点列表",
       "nodePing": "延迟检测",
       "nodeExec": "远程执行",
@@ -25,6 +26,7 @@
       "netToolsAsn": "ASN 情报查询",
       "netToolsDns": "DNS 诊断查询",
       "netToolsQuality": "网络质量矩阵",
+      "networkTopology": "网络拓扑",
       "tunnels": "内网穿透",
       "proxyRoutes": "规则管理",
       "websites": "域名列表",
@@ -41,6 +43,9 @@
       "ipGroups": "IP 组",
       "securitySettings": "全局设置",
       "pages": "Pages",
+      "compute": "边缘计算",
+      "computeInstances": "实例管理",
+      "computeApplications": "应用管理",
       "accessLogs": "访问日志",
       "performance": "性能策略",
       "applyLogs": "应用日志"
@@ -48,7 +53,8 @@
     "groups": {
       "admin": "管理",
       "docs": "文档库",
-      "nodes": "节点管理",
+      "nodes": "边缘节点",
+      "compute": "边缘计算",
       "networkTools": "网络工具",
       "security": "安全性",
       "websites": "网站管理",
@@ -142,6 +148,7 @@
         "storageDesc": "查看、检索与清理上传到对象存储中的文件（仅管理员）",
         "databaseDesc": "监控数据库表大小、分页浏览物理表内容并支持交互式 SQL（仅管理员）",
         "pushDesc": "配置与下发邮件、Lark 和 Telegram 渠道通知推送（仅管理员）",
+        "securityAuditDesc": "查看 CLI 与 MCP 的写入、请求失败和幂等重放记录。",
         "logsDesc": "查看系统日志与后台异步任务执行日志（仅管理员）"
       }
     },

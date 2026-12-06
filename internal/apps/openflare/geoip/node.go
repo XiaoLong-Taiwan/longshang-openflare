@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package geoip
 
@@ -8,17 +8,17 @@ import (
 	"net"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/netintel"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
-	"github.com/Rain-kl/Wavelet/pkg/geoip/iputil"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
-	pkgnetintel "github.com/Rain-kl/Wavelet/pkg/netintel"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/netintel"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
+	"github.com/Rain-kl/OpenFlare/pkg/geoip/iputil"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
+	pkgnetintel "github.com/Rain-kl/OpenFlare/pkg/netintel"
 )
 
 // ApplyNodeGeoFromIP resolves geographic metadata for node when geo is not manually locked.
 // City-level coordinates from NetIntel MMDB take precedence and replace legacy country centroids.
-func ApplyNodeGeoFromIP(ctx context.Context, node *model.OpenFlareNode, rawIP string) {
+func ApplyNodeGeoFromIP(ctx context.Context, node *cpnode.OpenFlareNode, rawIP string) {
 	if node == nil {
 		return
 	}
@@ -91,7 +91,7 @@ func formatNodeGeoName(city, countryName, countryISO string) string {
 	return countryISO
 }
 
-func applyCountryCentroid(node *model.OpenFlareNode, isoCode, name string) bool {
+func applyCountryCentroid(node *cpnode.OpenFlareNode, isoCode, name string) bool {
 	if lat, lon, ok := pkggeoip.CountryCentroidByISO(isoCode); ok {
 		node.GeoLatitude = cloneFloat(lat)
 		node.GeoLongitude = cloneFloat(lon)

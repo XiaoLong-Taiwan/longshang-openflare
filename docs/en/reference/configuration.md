@@ -1,6 +1,6 @@
 # Configuration
 
-Supported configuration sources, fields, environment variables, and defaults across OpenFlare Server, frontend build, `openflare-edge`, `openflare-dns`, `openflare-relay`, and `openflared`.
+Supported configuration sources, fields, environment variables, and defaults across OpenFlare Server, frontend build, `openflare-edge`, `openflare-dns`, and `openflared`.
 
 ---
 
@@ -12,7 +12,7 @@ Supported configuration sources, fields, environment variables, and defaults acr
 - **System runtime config**: stored in `w_system_configs` and dynamically hot-reloaded across workers and edge daemons.
 
 ### 2. Data-Plane & Edge Daemon Config Sources
-- **CLI flags & env vars**: `openflare-edge`, `openflare-dns`, `openflare-relay`, and `openflared` are Rust binaries configured exclusively through CLI flags and env vars (no JSON/YAML main config files).
+- **CLI flags & env vars**: `openflare-edge`, `openflare-dns`, and `openflared` are Rust binaries configured exclusively through CLI flags and env vars (no JSON/YAML main config files).
 - **State directories**: runtime identities, snapshots, and readiness markers are managed inside each component's `--state-dir` / `--cache-dir`.
 
 ---
@@ -26,7 +26,6 @@ Supported configuration sources, fields, environment variables, and defaults acr
 | Edge state dir | `/var/lib/openflare-edge` | Set via `--state-dir` / `OPENFLARE_EDGE_STATE_DIR`; stores `identity.json`, `snapshot.json`, `bootstrap-token`, `ready.json` |
 | SmartDNS state dir | `/var/lib/openflare-dns` (container) / `data/smartdns` | Set via `--cache-dir` / `OPENFLARE_DNS_CACHE_DIR`; stores `identity.json`, `last-snapshot.bin`, `ready.json` |
 | SmartDNS GeoIP dir | `/var/lib/openflare-dns/geoip` (container) / `data/netintel` | Set via `--geoip-dir` / `OPENFLARE_DNS_GEOIP_DIR` |
-| Relay state dir | `/var/lib/openflare-relay` | Set via `--state-dir` / `OPENFLARE_RELAY_STATE_DIR`; stores `relay_identity.json` |
 | OpenFlared state dir | `/var/lib/openflared` | Set via `--state-dir` / `OPENFLARE_TUNNEL_STATE_DIR`; stores `connector-id`, `connector_identity.json`, `bootstrap-token` |
 
 ---
@@ -63,10 +62,10 @@ Base settings live in `config.yaml` and accept `UPPER_SNAKE_CASE` env-var overri
 | `app.api_prefix` | `APP_API_PREFIX` | Admin & API route prefix | `/api` |
 | `app.graceful_shutdown_timeout` | `APP_GRACEFUL_SHUTDOWN_TIMEOUT` | Shutdown wait timeout (seconds) | `30` |
 | `app.session_cookie_name` | `APP_SESSION_COOKIE_NAME` | Session cookie name | `openflare_session_id` |
-| `app.session_secret` | `APP_SESSION_SECRET` | Session signing & DB secret encryption key (**production requires long random key; MCP needs >= 32 bytes**) | none (random) |
+| `app.session_secret` | `APP_SESSION_SECRET` | Session signing & DB secret encryption key (**production requires long random key; MCP needs >= 32 bytes**) | unset |
 | `app.session_domain` | `APP_SESSION_DOMAIN` | Cookie scope domain | empty |
 | `app.session_age` | `APP_SESSION_AGE` | Browser session lifetime (seconds) | `86400` (24h) |
-| `app.session_http_only` | `APP_SESSION_HTTP_ONLY` | Enable cookie `HttpOnly` flag | `false` |
+| `app.session_http_only` | `APP_SESSION_HTTP_ONLY` | Enable cookie `HttpOnly` flag | `true` |
 | `app.session_secure` | `APP_SESSION_SECURE` | Enable cookie `Secure` flag (HTTPS) | `false` |
 
 ### 2. Relational DB Config (`database:`)
@@ -195,11 +194,10 @@ Stored in `w_system_configs` and dynamically invalidated across replicas and nod
 | `disk_cache_lru_enabled` | `bool` | Evict oldest entries via LRU when threshold exceeded | `true` |
 | `update_upstream_repository` | `string` | GitHub repository checked for updates | `XiaoLong-Taiwan/longshang-openflare` |
 | `storage_config` | `json` | Local disk or AWS S3-compatible upload storage configuration | local storage |
-| `tunnel_update_repo` | `string` | Release repository checked by `openflare-relay` / `openflared` | `XiaoLong-Taiwan/longshang-openflare` |
-| `tunnel_heartbeat_interval` | `int` | Tunnel connector and relay heartbeat interval (ms) | `5000` |
-| `tunnel_lease_ttl_seconds` | `int` | Relay scheduling lease TTL (seconds) | `30` |
-| `tunnel_default_ha_relays` | `int` | Default HA relay count for new relay pools | `2` |
-| `relay_discovery_token` | `string` | Auto-discovery bootstrap token for `openflare-relay` | `""` |
+| `tunnel_update_repo` | `string` | Release repository checked by `openflared` | `XiaoLong-Taiwan/longshang-openflare` |
+| `tunnel_heartbeat_interval` | `int` | Tunnel connector heartbeat interval (ms) | `5000` |
+| `tunnel_lease_ttl_seconds` | `int` | Edge attachment lease lifetime (seconds) | `30` |
+| `tunnel_default_ha_relays` | `int` | Default number of stable Edge connections per connector | `2` |
 | `search_engine_indexing_enabled` | `bool` | Allow search engine indexing | `false` |
 | `menu_display_config` | `string` | Menu visibility override map (`{url: enabled}`) | `{}` |
 | `pages_max_package_size_mb` | `int` | Pages archive upload limit (`1–2048` MiB) | `100` |
@@ -347,27 +345,6 @@ Applies to reverse-proxy routes only (see [Origin Error Page Design](../design/o
 | `--workers` | `OPENFLARE_DNS_WORKERS` | Worker thread count (`0` = auto) |
 | `--rrl-qps` / `--rrl-burst` | `OPENFLARE_DNS_RRL_QPS` / `OPENFLARE_DNS_RRL_BURST` | Response rate limits (`1000` QPS / `2000` burst) |
 | `--snapshot-interval-secs` | `OPENFLARE_DNS_SNAPSHOT_INTERVAL_SECS` | Snapshot poll interval (`10`s) |
-
----
-
-## Relay Flags & Env Vars
-
-CLI flags and env vars supported by the Rust `openflare-relay` binary:
-
-| CLI Flag | Env Var | Description & Default |
-| --- | --- | --- |
-| `--server-url` | `OPENFLARE_SERVER_URL` | Control-plane URL (required) |
-| `--token` / `--token-file` | `OPENFLARE_RELAY_TOKEN` / `OPENFLARE_RELAY_TOKEN_FILE` | Permanent relay token or file |
-| `--bootstrap-token` | `OPENFLARE_RELAY_BOOTSTRAP_TOKEN` | Bootstrap/discovery registration token |
-| `--state-dir` | `OPENFLARE_RELAY_STATE_DIR` | Persistent state dir (`/var/lib/openflare-relay`) |
-| `--name` | `OPENFLARE_RELAY_NAME` | Relay display name |
-| `--public-addr` (`--endpoint-host`) | `OPENFLARE_RELAY_PUBLIC_ADDR` | Public IP or hostname advertised to connectors |
-| `--gateway-addr` | `OPENFLARE_RELAY_GATEWAY_ADDR` | Gateway address advertised to Edge nodes |
-| `--zone-tag` | `OPENFLARE_RELAY_ZONE_TAG` | Failure-domain zone tag |
-| `--colocated-edge-node-id` | `OPENFLARE_RELAY_COLOCATED_EDGE_NODE_ID` | Co-located OpenFlare Edge node ID |
-| `--transport-port` | `OPENFLARE_RELAY_TRANSPORT_PORT` | Noise/TCP tunnel listener port (`7443`) |
-| `--ws-port` | `OPENFLARE_RELAY_WS_PORT` | WebSocket fallback listener port (`7444`) |
-| `--gateway-port` | `OPENFLARE_RELAY_GATEWAY_PORT` | L7 HTTP/HTTPS relay gateway port (`8443`) |
 
 ---
 

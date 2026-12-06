@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package testdb sets up databases for integration tests that use real migrations.
 package testdb
@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/infra/persistence/migrator"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -37,7 +37,7 @@ func OpenMigratedSQLite(t *testing.T) *gorm.DB {
 	logstore.ResetForTest()
 	t.Cleanup(func() {
 		logstore.ResetForTest()
-		repository.ResetSystemConfigRAMCacheForTest()
+		settings.ResetSystemConfigRAMCacheForTest()
 		config.Config.Database.Enabled = previousEnabled
 		db.SetDB(nil)
 		require.NoError(t, sqlDB.Close())

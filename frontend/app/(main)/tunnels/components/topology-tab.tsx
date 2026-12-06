@@ -28,13 +28,9 @@ export function TopologyTab({ topology }: { topology?: TunnelTopologyView }) {
   const t = useTranslations('tunnels');
   const attachments = topology?.attachments ?? [];
   const connectors = topology?.connectors ?? [];
-  const relays = topology?.relays ?? [];
   const tunnels = topology?.tunnels ?? [];
-  const pools = topology?.pools ?? [];
 
   const stats = [
-    { label: t('topology.pools'), value: pools.length },
-    { label: t('topology.relays'), value: relays.length },
     { label: t('topology.tunnels'), value: tunnels.length },
     { label: t('topology.connectors'), value: connectors.length },
     { label: t('topology.activeLeases'), value: attachments.length },
@@ -42,7 +38,7 @@ export function TopologyTab({ topology }: { topology?: TunnelTopologyView }) {
 
   return (
     <div className='space-y-6'>
-      <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-5'>
+      <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
         {stats.map((item) => (
           <Card key={item.label} className='border-dashed shadow-none'>
             <CardHeader className='pb-2'>
@@ -77,7 +73,7 @@ export function TopologyTab({ topology }: { topology?: TunnelTopologyView }) {
                       {t('topology.connector')}
                     </TableHead>
                     <TableHead className='h-8 py-2'>
-                      {t('topology.relay')}
+                      {t('tunnels.edgeTarget')}
                     </TableHead>
                     <TableHead className='h-8 py-2'>
                       {t('topology.service')}
@@ -100,9 +96,9 @@ export function TopologyTab({ topology }: { topology?: TunnelTopologyView }) {
                         {att.connector_id}
                       </TableCell>
                       <TableCell className='py-2.5 text-sm'>
-                        {att.relay_name ||
-                          att.relay_public_id ||
-                          `#${att.relay_id}`}
+                        {att.edge_name ||
+                          att.edge_public_id ||
+                          `#${att.edge_node_id}`}
                       </TableCell>
                       <TableCell className='py-2.5 font-mono text-xs text-muted-foreground'>
                         {att.service_name}

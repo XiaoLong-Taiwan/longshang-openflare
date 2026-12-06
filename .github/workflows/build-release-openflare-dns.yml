@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_MANIFEST: dns/Cargo.toml
+  CARGO_MANIFEST: components/dns/Cargo.toml
   CARGO_INCREMENTAL: "0"
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       source_sha: ${{ steps.version.outputs.source_sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
@@ -48,8 +48,8 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
             if git diff --quiet "$BEFORE" "$source_sha" -- \
-              dns/Cargo.toml dns/Cargo.lock dns/.cargo \
-              .cargo rust-toolchain rust-toolchain.toml dns/rust-toolchain.toml \
+              components/dns/Cargo.toml components/dns/Cargo.lock components/dns/.cargo \
+              .cargo rust-toolchain rust-toolchain.toml components/dns/rust-toolchain.toml \
               .github/workflows/build-release-openflare-dns.yml; then
               exit 0
             fi
@@ -77,8 +77,8 @@ jobs:
             version="$input_version"
           elif [[ "$GITHUB_REF" == refs/heads/canary ]]; then
             if [[ -n "${BEFORE:-}" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-              if git diff --quiet "$BEFORE" "$source_sha" -- dns/ docker/Dockerfile.dns docker/entrypoints/dns-entrypoint.sh scripts/install-openflare-dns.sh scripts/update-openflare-dns.sh scripts/uninstall-openflare-dns.sh; then
-                echo "No changes under dns/ between $BEFORE and $source_sha; skipping DNS canary build."
+              if git diff --quiet "$BEFORE" "$source_sha" -- components/dns/ docker/Dockerfile.dns docker/entrypoints/dns-entrypoint.sh scripts/install-openflare-dns.sh scripts/update-openflare-dns.sh scripts/uninstall-openflare-dns.sh; then
+                echo "No changes under components/dns/ between $BEFORE and $source_sha; skipping DNS canary build."
                 exit 0
               fi
             fi
@@ -117,7 +117,7 @@ jobs:
 
       - name: Upload publish metadata
         if: steps.version.outputs.publish == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dns-build-info
           path: dns-build.json
@@ -141,20 +141,20 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.source_sha }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache release dependencies
         id: cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: dns
+          workspaces: components/dns
           shared-key: openflare-dns-release-${{ matrix.target }}
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
@@ -170,7 +170,7 @@ jobs:
           version="${VERSION:-dev}"
           export OPENFLARE_DNS_VERSION="${version#dns-v}"
           cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
-          binary="dns/target/${TARGET}/release/openflare-dns"
+          binary="components/dns/target/${TARGET}/release/openflare-dns"
           actual_version="$("$binary" --version)"
           [[ "$actual_version" == "openflare-dns $OPENFLARE_DNS_VERSION" ]] || {
             echo "unexpected binary version: $actual_version" >&2
@@ -180,7 +180,7 @@ jobs:
 
       - name: Upload SmartDNS binary
         if: needs.prepare.outputs.publish == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dns-binary-${{ matrix.arch }}
           path: dist/openflare-dns

@@ -5,7 +5,7 @@ description: "Wavelet 项目专用：当业务需要上传文件、读取已上�
 
 # 存储引擎与文件上传开发规范
 
-本技能是 Wavelet **文件上传与对象存储**的唯一开发指导。开始开发前先阅读仓库根目录 [AGENTS.md](file:///Users/ryan/DEV/Go/Wavelet/AGENTS.md)，遵守项目级核心规则。
+本技能是 Wavelet **文件上传与对象存储**的唯一开发指导。开始开发前先阅读仓库根目录 [AGENTS.md](../../../AGENTS.md)，遵守项目级核心规则。
 
 ---
 
@@ -15,15 +15,15 @@ Wavelet 将「对象存储」与「上传业务」分为两层，**禁止混用�
 
 | 层级 | 包路径 | 职责 | 业务是否直接调用 |
 | :--- | :--- | :--- | :--- |
-| **对象存储引擎** | `internal/infra/objectstore` | `Backend` 接口：`Put` / `Get` / `Delete` / `Test`；按配置切换 Local / S3 / R2 / OSS / WebDAV | **禁止**（仅 upload 域内部使用） |
+| **对象存储引擎** | `internal/infra/objectstore` | `Backend` 接口：`Put` / `Get` / `Delete` / `Test`；按配置切换 Local / S3 / R2 / OSS / WebDAV | **禁止**（仅 `upload` 域内部使用） |
 | **上传域服务** | `internal/apps/upload` | `w_uploads` 记录、权限、秒传、统计、文件服务、`upload.Ingest` | **必须** |
 | **上传 HTTP 入口** | `internal/apps/upload`（`routers.go`） | `POST /api/v1/upload` 等 multipart 接口 | 前端 / 用户侧上传 |
 | **文件访问** | `internal/apps/upload`（`file_server.go` / `access.go`） | `GET /f/:id` 流式响应、访问控制、图片 WebP 压缩 | 展示 / 下载 |
 
 ```text
 业务模块 ──► upload.Ingest / upload.Remove（唯一写入门禁）
-                ├── storage.Backend.Put/Get/Delete
-                ├── repository.CreateUpload（仅 upload 内部）
+                ├── objectstore.Backend.Put/Get/Delete
+                ├── upload/internal/store 写入元数据
                 └── RecordUploadStatsAdd/Remove（ingest 内置，禁止业务直调）
 ```
 
@@ -31,15 +31,14 @@ Wavelet 将「对象存储」与「上传业务」分为两层，**禁止混用�
 
 ## 核心防线（Guardrails）
 
-以下写法**一律禁止**：
+以下写法**一律禁止**（`internal/controlplane` 与 `internal/apps/openflare` 在 `internal/store` 外亦受架构测试禁止直接调用 `db.DB(`）：
 
 ```go
 // ❌ 业务包直接写 blob
-storage.Active(ctx); backend.Put(...)
+objectstore.Active(ctx); backend.Put(...)
 
-// ❌ 旁路写 w_uploads
+// ❌ 旁路写 w_uploads（持久化收口在 upload/internal/store）
 db.DB(ctx).Create(&model.Upload{})
-repository.CreateUpload(ctx, upload)   // 仅 internal/apps/upload 允许
 
 // ❌ 手动维护统计
 upload.ApplyUploadStatsAdd(ctx, upload)  // 已 Deprecated
@@ -83,8 +82,8 @@ invoice.FilePath = "uploads/2026/01/02/123.pdf"
 import (
     "bytes"
 
-    "github.com/Rain-kl/Wavelet/internal/apps/upload"
-    "github.com/Rain-kl/Wavelet/internal/model"
+    "github.com/Rain-kl/OpenFlare/internal/apps/upload"
+    "github.com/Rain-kl/OpenFlare/internal/model"
 )
 
 func ingestMirrorFile(ctx context.Context, userID uint64, data []byte, hash, filename, mime, ext string) (model.Upload, error) {
@@ -142,7 +141,7 @@ _, err := upload.RemoveOwned(ctx, userID, uploadID)
 ### 读取已存储对象（不上传）
 
 ```go
-uploadRec, err := repository.GetActiveUploadByID(ctx, uploadID)
+uploadRec, err := upload.GetUploadByID(ctx, uploadID)
 obj, err := upload.OpenStoredObject(ctx, &uploadRec)
 defer obj.Body.Close()
 ```
@@ -156,7 +155,7 @@ defer obj.Body.Close()
 推荐 **两步流程**（先上传、后提交业务）：
 
 1. 前端 `POST /api/v1/upload` → 获得 `upload.id`
-2. 业务 API 接收 `upload_id`，用 `repository.GetActiveUploadByID` 校验存在且 `status` 为 active
+2. 业务 API 接收 `upload_id`，用 `upload.GetUploadByID` 读取元数据，再按业务规则检查状态、用途与访问权限
 3. （可选）校验 `upload.Type` 是否为预期业务类型
 4. 将 `upload_id` 写入业务表字段（如 `cover_file_id`）
 
@@ -217,7 +216,7 @@ upload.RebuildUploadStats(ctx) // 从 w_uploads 全量重建统计
 - **禁止**在源码目录硬编码 `uploads/test` 路径；本地文件测试用 `t.TempDir()` 或 mock backend
 - 覆盖：三种 Policy、Remove 后统计归零、ReadOnly 拒绝写入
 
-参考：[ingest_test.go](file:///Users/ryan/Code/Go/OpenFlare/internal/apps/upload/ingest_test.go)
+参考：[ingest_test.go](../../../internal/apps/upload/ingest_test.go)
 
 ### Handler 回归
 
@@ -237,7 +236,7 @@ make code-check
 将以下模式：
 
 ```go
-storage.Active(ctx)
+objectstore.Active(ctx)
 backend.Put(ctx, key, reader, size, mime)
 db.DB(ctx).Create(&upload)
 ```
@@ -256,7 +255,7 @@ upload.Ingest(ctx, upload.IngestRequest{ Policy: upload.PolicyResolveExisting, .
 
 完成文件上传相关开发后，确认：
 
-- [ ] 业务模块无 `repository.CreateUpload` / `SoftDeleteUpload` 调用
+- [ ] 上传表和统计的写入均经过上传模块
 - [ ] 业务模块无 `storage.Active` + `Put` 直接写文件
 - [ ] 业务表存 `upload_id`，不存 `file_path`
 - [ ] Worker 摄取使用正确的 `Policy`

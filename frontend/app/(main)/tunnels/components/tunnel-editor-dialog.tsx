@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTranslations } from 'next-intl';
 import { useForm } from 'react-hook-form';
@@ -26,10 +27,11 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import type {
-  TunnelInput,
-  TunnelPoolView,
-  TunnelView,
+import {
+  NodeTagService,
+  nodeTagQueryKey,
+  type TunnelInput,
+  type TunnelView,
 } from '@/lib/services/openflare';
 
 import { splitCommaOrLineList } from './tunnel-utils';
@@ -38,10 +40,8 @@ function buildSchema(t: (key: string) => string) {
   return z.object({
     name: z.string().trim().min(1, t('tunnels.errNameRequired')).max(255),
     description: z.string().trim(),
-    pool_id: z.string(),
+    region_id: z.string(),
     ha_relay_count: z.string().trim(),
-    preferred_transport: z.string(),
-    fallback_transports: z.string().trim(),
     client_proxy_url: z.string().trim(),
     max_connectors: z.string().trim(),
     allowed_target_cidrs: z.string().trim(),
@@ -56,14 +56,12 @@ type TunnelFormValues = z.infer<ReturnType<typeof buildSchema>>;
 export function TunnelEditorDialog({
   open,
   tunnel,
-  pools,
   submitting,
   onClose,
   onSubmit,
 }: {
   open: boolean;
   tunnel: TunnelView | null;
-  pools: TunnelPoolView[];
   submitting: boolean;
   onClose: () => void;
   onSubmit: (payload: TunnelInput) => Promise<void>;
@@ -75,10 +73,8 @@ export function TunnelEditorDialog({
     defaultValues: {
       name: '',
       description: '',
-      pool_id: '',
+      region_id: '0',
       ha_relay_count: '2',
-      preferred_transport: 'auto',
-      fallback_transports: 'noise, websocket, tcp',
       client_proxy_url: '',
       max_connectors: '4',
       allowed_target_cidrs: '',
@@ -94,10 +90,8 @@ export function TunnelEditorDialog({
       form.reset({
         name: tunnel.name,
         description: tunnel.description,
-        pool_id: tunnel.pool_id ? String(tunnel.pool_id) : '',
+        region_id: String(tunnel.region_id ?? 0),
         ha_relay_count: String(tunnel.ha_relay_count || 2),
-        preferred_transport: tunnel.preferred_transport || 'auto',
-        fallback_transports: (tunnel.fallback_transports ?? []).join(', '),
         client_proxy_url: tunnel.client_proxy_url,
         max_connectors: String(tunnel.max_connectors || 4),
         allowed_target_cidrs: (tunnel.allowed_target_cidrs ?? []).join('\n'),
@@ -106,14 +100,11 @@ export function TunnelEditorDialog({
         auto_update_enabled: tunnel.auto_update_enabled,
       });
     } else {
-      const defPool = pools.find((p) => p.is_default) ?? pools[0];
       form.reset({
         name: '',
         description: '',
-        pool_id: defPool ? String(defPool.id) : '',
+        region_id: '0',
         ha_relay_count: '2',
-        preferred_transport: 'auto',
-        fallback_transports: 'noise, websocket, tcp',
         client_proxy_url: '',
         max_connectors: '4',
         allowed_target_cidrs: '',
@@ -122,19 +113,24 @@ export function TunnelEditorDialog({
         auto_update_enabled: false,
       });
     }
-  }, [open, tunnel, pools, form]);
+  }, [open, tunnel, form]);
+
+  const region = form.watch('region_id');
+  const regions = useQuery({
+    queryKey: nodeTagQueryKey,
+    queryFn: () => NodeTagService.list(),
+    enabled: open,
+  });
 
   const handleSubmit = form.handleSubmit(async (values) => {
     await onSubmit({
       name: values.name,
       description: values.description,
-      pool_id: values.pool_id ? Number(values.pool_id) : undefined,
+      region_id: Number(values.region_id),
       ha_relay_count: Math.max(
         1,
-        Math.min(5, Number(values.ha_relay_count) || 2),
+        Math.min(10, Number(values.ha_relay_count) || 2),
       ),
-      preferred_transport: values.preferred_transport,
-      fallback_transports: splitCommaOrLineList(values.fallback_transports),
       client_proxy_url: values.client_proxy_url,
       max_connectors: Math.max(0, Number(values.max_connectors) || 0),
       allowed_target_cidrs: splitCommaOrLineList(values.allowed_target_cidrs),
@@ -174,22 +170,25 @@ export function TunnelEditorDialog({
             </div>
 
             <div className='space-y-2'>
-              <Label>{t('tunnels.pool')}</Label>
+              <Label htmlFor='tunnel-region'>{t('tunnels.region')}</Label>
               <Select
-                value={form.watch('pool_id') || 'default'}
-                onValueChange={(value) =>
-                  form.setValue('pool_id', value === 'default' ? '' : value)
-                }
+                value={region}
+                onValueChange={(value) => form.setValue('region_id', value)}
               >
-                <SelectTrigger>
+                <SelectTrigger id='tunnel-region'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {pools.map((pool) => (
-                    <SelectItem key={pool.id} value={String(pool.id)}>
-                      {pool.name} ({pool.pool_key})
-                    </SelectItem>
-                  ))}
+                  <SelectItem value='0'>
+                    {t('tunnels.primaryRegion')}
+                  </SelectItem>
+                  {regions.data
+                    ?.filter((tag) => tag.kind === 'region')
+                    .map((tag) => (
+                      <SelectItem key={tag.id} value={String(tag.id)}>
+                        {tag.name}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </div>
@@ -200,36 +199,18 @@ export function TunnelEditorDialog({
             <Input id='tunnel-desc' {...form.register('description')} />
           </div>
 
-          <div className='grid gap-3 sm:grid-cols-3'>
+          <div className='grid gap-3 sm:grid-cols-2'>
             <div className='space-y-2'>
-              <Label htmlFor='tunnel-ha'>{t('tunnels.haRelayCount')}</Label>
+              <Label htmlFor='tunnel-ha'>
+                {t('tunnels.stableConnections')}
+              </Label>
               <Input
                 id='tunnel-ha'
                 type='number'
                 min={1}
-                max={5}
+                max={10}
                 {...form.register('ha_relay_count')}
               />
-            </div>
-
-            <div className='space-y-2'>
-              <Label>{t('tunnels.preferredTransport')}</Label>
-              <Select
-                value={form.watch('preferred_transport')}
-                onValueChange={(value) =>
-                  form.setValue('preferred_transport', value)
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='auto'>Auto</SelectItem>
-                  <SelectItem value='noise'>Noise</SelectItem>
-                  <SelectItem value='websocket'>WebSocket</SelectItem>
-                  <SelectItem value='tcp'>TCP</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
 
             <div className='space-y-2'>
@@ -246,17 +227,6 @@ export function TunnelEditorDialog({
           </div>
 
           <div className='grid gap-3 sm:grid-cols-2'>
-            <div className='space-y-2'>
-              <Label htmlFor='tunnel-fallbacks'>
-                {t('tunnels.fallbackTransports')}
-              </Label>
-              <Input
-                id='tunnel-fallbacks'
-                placeholder='noise, websocket, tcp'
-                {...form.register('fallback_transports')}
-              />
-            </div>
-
             <div className='space-y-2'>
               <Label htmlFor='tunnel-proxy'>
                 {t('tunnels.clientProxyUrl')}

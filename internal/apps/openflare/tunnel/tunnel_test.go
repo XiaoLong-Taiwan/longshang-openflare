@@ -1,11 +1,10 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package tunnel
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,10 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	cpcompute "github.com/Rain-kl/OpenFlare/internal/controlplane/compute"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	cptunnel "github.com/Rain-kl/OpenFlare/internal/controlplane/tunnel"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -28,43 +32,262 @@ func setupTunnelTestDB(t *testing.T) (context.Context, *gorm.DB) {
 	gdb, _, cleanup := testhelper.SetupTestEnvironment(t)
 	t.Cleanup(cleanup)
 	require.NoError(t, gdb.AutoMigrate(
-		&model.TunnelRelayPool{},
-		&model.TunnelRelay{},
-		&model.Tunnel{},
-		&model.TunnelConnector{},
-		&model.TunnelAttachment{},
-		&model.TunnelService{},
-		&model.Zone{},
-		&model.ZoneDomain{},
-		&model.ProxyRoute{},
-		&model.OpenFlareNode{},
+		&fixtures.Tunnel{},
+		&fixtures.TunnelConnector{},
+		&fixtures.TunnelAttachment{},
+		&fixtures.TunnelService{},
+		&fixtures.Zone{},
+		&fixtures.ZoneDomain{},
+		&fixtures.ProxyRoute{},
+		&fixtures.OpenFlareNode{},
+		&fixtures.OpenFlareNodeTag{},
+		&fixtures.OpenFlareNodeTagBinding{},
+		&fixtures.ComputeEdgeAttachment{},
 	))
 	ctx := context.Background()
 
-	pool, err := repository.GetDefaultTunnelRelayPool(ctx)
-	if err != nil || pool == nil {
-		require.NoError(t, repository.CreateTunnelRelayPool(ctx, &model.TunnelRelayPool{
-			PoolKey:           "default",
-			Name:              "Default Pool",
-			IsDefault:         true,
-			RoutingPolicyJSON: "{}",
-		}))
-	}
 	return ctx, gdb
 }
 
-func TestGenerateNoiseKeypairAndBootstrapCodec(t *testing.T) {
-	priv, pub, err := GenerateNoiseKeypair()
-	require.NoError(t, err)
-	privBytes, err := base64.StdEncoding.DecodeString(priv)
-	require.NoError(t, err)
-	pubBytes, err := base64.StdEncoding.DecodeString(pub)
-	require.NoError(t, err)
-	assert.Len(t, privBytes, 32)
-	assert.Len(t, pubBytes, 32)
-	assert.NotEqual(t, priv, pub)
+func TestEdgeIngressCandidatesAndVerifiedRoutes(t *testing.T) {
+	testdb.ForEachMigratedDB(t, func(t *testing.T, _ string, db *gorm.DB) {
+		testEdgeIngressCandidatesAndVerifiedRoutes(t, db)
+	})
+}
 
-	wrapped, err := EncodeBootstrapToken("https://ctrl.example.com/", bootstrapKindTunnel, "tun_abc123", "apac")
+func testEdgeIngressCandidatesAndVerifiedRoutes(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	region := fixtures.OpenFlareNodeTag{OwnerUserID: 1, Kind: cpnode.NodeTagRegion, Name: "West", Slug: "west"}
+	require.NoError(t, db.Create(&region).Error)
+	newEdge := func(id string, owner uint64, livePort uint16) cpnode.OpenFlareNode {
+		node := cpnode.OpenFlareNode{
+			NodeID: id, Name: id, OwnerUserID: owner, Engine: "pingora", IP: "198.51.100.7",
+			NodeType: "edge_node", TunnelIngressPort: 19944, TunnelIngressLivePort: livePort,
+			AccessToken: "test-node-token-" + id, CapabilitiesJSON: `["tunnel-ingress-v1"]`, LastSeenAt: &now,
+		}
+		require.NoError(t, cpnode.CreateNode(ctx, &node))
+		return node
+	}
+	west := newEdge("west-edge", 1, 19944)
+	other := newEdge("other-region", 1, 19944)
+	foreign := newEdge("foreign-edge", 2, 19944)
+	newEdge("configured-only", 1, 0)
+	require.NoError(t, db.Create(&fixtures.OpenFlareNodeTagBinding{NodeID: west.NodeID, TagID: region.ID}).Error)
+
+	created, err := CreateTunnel(ctx, TunnelInput{Name: "edge tunnel", ownerID: 1, RegionID: &region.ID})
+	require.NoError(t, err)
+	tun, err := AuthenticateTunnelToken(ctx, created.AccessToken)
+	require.NoError(t, err)
+	config, err := GetConnectorConfig(ctx, tun, "edge-connector", true)
+	require.NoError(t, err)
+	require.True(t, config.EdgeIngress)
+	require.Len(t, config.CandidateRelays, 1)
+	candidate := config.CandidateRelays[0]
+	require.Equal(t, west.NodeID, candidate.RelayID)
+	main := uint(0)
+	tun.RegionID = &main
+	config, err = GetConnectorConfig(ctx, tun, "edge-connector", true)
+	require.NoError(t, err)
+	require.Len(t, config.CandidateRelays, 2)
+	tun.RegionID = &region.ID
+
+	req := protocol.TunnelNegotiateAttachmentsRequest{
+		ConnectorID: "edge-connector", Capabilities: []string{protocol.TunnelIngressCapability},
+		Desired: []protocol.TunnelDesiredAttachment{{RelayID: edgeTunnelTargetBase + foreign.ID, Transport: "noise"}},
+	}
+	_, err = NegotiateConnectorAttachments(ctx, tun, req, "198.51.100.19")
+	require.Error(t, err)
+	req.Desired[0].RelayID = candidate.ID
+	granted, err := NegotiateConnectorAttachments(ctx, tun, req, "198.51.100.19")
+	require.NoError(t, err)
+	require.Len(t, granted.Attachments, 1)
+	grant := granted.Attachments[0]
+	ingress, err := DescribeEdgeTunnelIngress(ctx, &west)
+	require.NoError(t, err)
+	require.Len(t, ingress.Services, 1)
+	require.Equal(t, grant.SessionToken, ingress.Services[0].Token)
+	require.Equal(t, candidate.NoisePublicKey, ingress.NoisePublicKey)
+	_, err = CreateTunnelService(ctx, tun.ID, TunnelServiceInput{
+		Name: "foreign TCP", ServiceType: "tcp", EdgeNodeID: foreign.ID, ListenPort: 22332, TargetAddr: "127.0.0.1:22",
+	})
+	require.Error(t, err)
+	l4, err := CreateTunnelService(ctx, tun.ID, TunnelServiceInput{
+		Name: "regional TCP", ServiceType: "tcp", EdgeNodeID: west.ID, ListenPort: 22332, TargetAddr: "127.0.0.1:22",
+	})
+	require.NoError(t, err)
+	ingress, err = DescribeEdgeTunnelIngress(ctx, &west)
+	require.NoError(t, err)
+	require.Len(t, ingress.Services, 2)
+	require.Equal(t, l4.ListenPort, ingress.Services[1].ListenPort)
+	require.Equal(t, "tcp", ingress.Services[1].ServiceType)
+	config, err = GetConnectorConfig(ctx, tun, req.ConnectorID, true)
+	require.NoError(t, err)
+	require.Len(t, config.Services, 1)
+	require.Equal(t, candidate.ID, config.Services[0].RelayID)
+	require.Equal(t, l4.TargetAddr, config.Services[0].TargetAddr)
+	before, err := publication.BuildTunnelRoutingSnapshot(ctx, other.OwnerUserID, other.ID, other.HasCapability(protocol.TunnelIngressCapability))
+	require.NoError(t, err)
+	require.Empty(t, before.Tunnels[0].Relays)
+	report := &protocol.TunnelIngressReport{Port: 19944, VerifiedAttachments: []protocol.RelayVerifiedAttachment{{
+		ConnectorID: req.ConnectorID, ServiceName: grant.ServiceName, RTTMs: 20,
+	}}}
+	changed, err := VerifyEdgeTunnelReport(ctx, &west, report, time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, changed)
+	after, err := publication.BuildTunnelRoutingSnapshot(ctx, other.OwnerUserID, other.ID, other.HasCapability(protocol.TunnelIngressCapability))
+	require.NoError(t, err)
+	require.Len(t, after.Tunnels[0].Relays, 1)
+	require.Equal(t, west.NodeID, after.Tunnels[0].Relays[0].MeshTarget)
+	require.False(t, after.Tunnels[0].Relays[0].IsColocated)
+	require.Equal(t, candidate.ID, after.Tunnels[0].Relays[0].RelayID)
+	require.Equal(t, protocol.TunnelContractVersion, after.SchemaVersion)
+	require.Equal(t, before.GeneratedAtUnix, after.GeneratedAtUnix)
+	withoutIngress, err := publication.BuildTunnelRoutingSnapshot(ctx, other.OwnerUserID, other.ID, false)
+	require.NoError(t, err)
+	require.Len(t, withoutIngress.Tunnels, 1)
+	require.Nil(t, withoutIngress.Tunnels[0].Relays)
+	renewed, err := NegotiateConnectorAttachments(ctx, tun, req, "198.51.100.19")
+	require.NoError(t, err)
+	require.Equal(t, grant.SessionToken, renewed.Attachments[0].SessionToken)
+	require.Equal(t, cptunnel.TunnelAttachmentStateActive, renewed.Attachments[0].State)
+	detail, err := GetTunnelDetail(ctx, tun.ID)
+	require.NoError(t, err)
+	require.Equal(t, []TunnelIngressEdgeView{{ID: west.ID, Name: west.Name, Address: west.IP, Port: 19944}}, detail.IngressEdges)
+	foreignRoutes, err := publication.BuildTunnelRoutingSnapshot(ctx, foreign.OwnerUserID, foreign.ID, foreign.HasCapability(protocol.TunnelIngressCapability))
+	require.NoError(t, err)
+	require.Empty(t, foreignRoutes.Tunnels)
+}
+
+func TestL4ServiceEdgeValidationAndPortConflicts(t *testing.T) {
+	ctx, db := setupTunnelTestDB(t)
+	now := time.Now().UTC()
+	region := fixtures.OpenFlareNodeTag{OwnerUserID: 1, Kind: cpnode.NodeTagRegion, Name: "East", Slug: "east"}
+	require.NoError(t, db.Create(&region).Error)
+
+	mkEdge := func(id, ip string, ingress, live, ofc uint16, seen time.Time) cpnode.OpenFlareNode {
+		node := cpnode.OpenFlareNode{
+			NodeID: id, Name: id, OwnerUserID: 1, Engine: "pingora", IP: ip,
+			NodeType: "edge_node", TunnelIngressPort: ingress, TunnelIngressLivePort: live,
+			OFCPeerListenPort: ofc, AccessToken: "tok-" + id,
+			CapabilitiesJSON: `["tunnel-ingress-v1"]`, LastSeenAt: &seen,
+		}
+		require.NoError(t, cpnode.CreateNode(ctx, &node))
+		require.NoError(t, db.Create(&fixtures.OpenFlareNodeTagBinding{NodeID: node.NodeID, TagID: region.ID}).Error)
+		return node
+	}
+
+	ready := mkEdge("edge-ready", "198.51.100.11", 7443, 7443, 7444, now)
+	badIP := mkEdge("edge-bad-ip", "0.0.0.0", 7443, 7443, 7444, now)
+	notLive := mkEdge("edge-not-live", "198.51.100.12", 7443, 0, 7444, now)
+	stale := mkEdge("edge-stale", "198.51.100.13", 7443, 7443, 7444, now.Add(-5*time.Minute))
+
+	created, err := CreateTunnel(ctx, TunnelInput{Name: "l4-check-1", ownerID: 1, RegionID: &region.ID})
+	require.NoError(t, err)
+	second, err := CreateTunnel(ctx, TunnelInput{Name: "l4-check-2", ownerID: 1, RegionID: &region.ID})
+	require.NoError(t, err)
+
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "bad-ip", ServiceType: "tcp", EdgeNodeID: badIP.ID, ListenPort: 2201, TargetAddr: "127.0.0.1:22",
+	})
+	require.ErrorContains(t, err, errTunnelEdgeAddressInvalid)
+
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "not-live", ServiceType: "tcp", EdgeNodeID: notLive.ID, ListenPort: 2202, TargetAddr: "127.0.0.1:22",
+	})
+	require.ErrorContains(t, err, errTunnelEdgeNotListening)
+
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "stale", ServiceType: "tcp", EdgeNodeID: stale.ID, ListenPort: 2203, TargetAddr: "127.0.0.1:22",
+	})
+	require.ErrorContains(t, err, errTunnelEdgeNotListening)
+
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "ingress-conflict", ServiceType: "tcp", EdgeNodeID: ready.ID, ListenPort: 7443, TargetAddr: "127.0.0.1:22",
+	})
+	require.ErrorContains(t, err, errTunnelServicePortInUse)
+
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "ofc-udp-conflict", ServiceType: "udp", EdgeNodeID: ready.ID, ListenPort: 7444, TargetAddr: "127.0.0.1:5353",
+	})
+	require.ErrorContains(t, err, errTunnelServicePortInUse)
+
+	svc1, err := CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "ssh-1", ServiceType: "tcp", EdgeNodeID: ready.ID, ListenPort: 2222, TargetAddr: "127.0.0.1:22",
+	})
+	require.NoError(t, err)
+
+	// Same edge + protocol + port across tunnels must conflict instead of silently skipping.
+	_, err = CreateTunnelService(ctx, second.Tunnel.ID, TunnelServiceInput{
+		Name: "ssh-2", ServiceType: "tcp", EdgeNodeID: ready.ID, ListenPort: 2222, TargetAddr: "127.0.0.1:222",
+	})
+	require.ErrorContains(t, err, errTunnelServicePortInUse)
+
+	// Floating regional service colliding with an Edge-bound service port must conflict.
+	_, err = CreateTunnelService(ctx, second.Tunnel.ID, TunnelServiceInput{
+		Name: "floating-conflict", ServiceType: "tcp", ListenPort: 2222, TargetAddr: "127.0.0.1:222",
+	})
+	require.ErrorContains(t, err, errTunnelServicePortInUse)
+
+	// Updating the same service without changing its port succeeds.
+	_, err = UpdateTunnelService(ctx, created.Tunnel.ID, svc1.ID, TunnelServiceInput{
+		Name: "ssh-1-renamed", ServiceType: "tcp", EdgeNodeID: ready.ID, ListenPort: 2222, TargetAddr: "127.0.0.1:22",
+	})
+	require.NoError(t, err)
+
+	// Changing regions rejects an assigned Edge until its listener is ready.
+	primary, err := CreateTunnel(ctx, TunnelInput{Name: "change-region", ownerID: 1})
+	require.NoError(t, err)
+	pinnedEdge := mkEdge("edge-cutover", "198.51.100.14", 7443, 7443, 7444, now)
+	pinnedSvc, err := CreateTunnelService(ctx, primary.Tunnel.ID, TunnelServiceInput{
+		Name: "pinned-tcp", ServiceType: "tcp", EdgeNodeID: pinnedEdge.ID, ListenPort: 2300, TargetAddr: "127.0.0.1:23",
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&fixtures.OpenFlareNode{}).Where("id = ?", pinnedEdge.ID).Update("tunnel_ingress_live_port", 0).Error)
+	_, err = UpdateTunnel(ctx, primary.Tunnel.ID, TunnelInput{Name: "change-region", ownerID: 1, RegionID: &region.ID})
+	require.ErrorContains(t, err, errTunnelEdgeNotListening)
+
+	require.NoError(t, db.Model(&fixtures.OpenFlareNode{}).Where("id = ?", pinnedEdge.ID).Update("tunnel_ingress_live_port", 7443).Error)
+	_, err = UpdateTunnel(ctx, primary.Tunnel.ID, TunnelInput{Name: "change-region", ownerID: 1, RegionID: &region.ID})
+	require.NoError(t, err)
+	assert.Equal(t, pinnedEdge.ID, pinnedSvc.EdgeNodeID)
+
+	// Overlapping vs disjoint regions for floating L4 ports: same-owner disjoint regions may reuse ports,
+	// while regions sharing an Edge reject duplicate floating (protocol, port).
+	west := fixtures.OpenFlareNodeTag{OwnerUserID: 1, Kind: cpnode.NodeTagRegion, Name: "West", Slug: "west"}
+	south := fixtures.OpenFlareNodeTag{OwnerUserID: 1, Kind: cpnode.NodeTagRegion, Name: "South", Slug: "south"}
+	require.NoError(t, db.Create(&west).Error)
+	require.NoError(t, db.Create(&south).Error)
+	require.NoError(t, db.Create(&fixtures.OpenFlareNodeTagBinding{NodeID: ready.NodeID, TagID: west.ID}).Error)
+	southOnly := fixtures.OpenFlareNode{
+		NodeID: "edge-south", Name: "edge-south", OwnerUserID: 1, Engine: "pingora", IP: "198.51.100.15",
+		NodeType: "edge_node", TunnelIngressPort: 7443, TunnelIngressLivePort: 7443,
+		AccessToken: "tok-south", CapabilitiesJSON: `["tunnel-ingress-v1"]`, LastSeenAt: &now,
+	}
+	require.NoError(t, db.Create(&southOnly).Error)
+	require.NoError(t, db.Create(&fixtures.OpenFlareNodeTagBinding{NodeID: southOnly.NodeID, TagID: south.ID}).Error)
+
+	westTun, err := CreateTunnel(ctx, TunnelInput{Name: "l4-west", ownerID: 1, RegionID: &west.ID})
+	require.NoError(t, err)
+	southTun, err := CreateTunnel(ctx, TunnelInput{Name: "l4-south", ownerID: 1, RegionID: &south.ID})
+	require.NoError(t, err)
+	_, err = CreateTunnelService(ctx, created.Tunnel.ID, TunnelServiceInput{
+		Name: "float-east", ServiceType: "tcp", ListenPort: 3100, TargetAddr: "127.0.0.1:3100",
+	})
+	require.NoError(t, err)
+	_, err = CreateTunnelService(ctx, westTun.Tunnel.ID, TunnelServiceInput{
+		Name: "float-west-overlap", ServiceType: "tcp", ListenPort: 3100, TargetAddr: "127.0.0.1:3100",
+	})
+	require.ErrorContains(t, err, errTunnelServicePortInUse)
+	_, err = CreateTunnelService(ctx, southTun.Tunnel.ID, TunnelServiceInput{
+		Name: "float-south-disjoint", ServiceType: "tcp", ListenPort: 3100, TargetAddr: "127.0.0.1:3100",
+	})
+	require.NoError(t, err)
+}
+
+func TestTunnelBootstrapCodec(t *testing.T) {
+	wrapped, err := EncodeBootstrapToken("https://ctrl.example.com/", bootstrapKindTunnel, "tun_abc123")
 	require.NoError(t, err)
 	assert.Contains(t, wrapped, "oftok1_")
 
@@ -74,221 +297,8 @@ func TestGenerateNoiseKeypairAndBootstrapCodec(t *testing.T) {
 	assert.Equal(t, "https://ctrl.example.com", decoded.ServerURL)
 	assert.Equal(t, bootstrapKindTunnel, decoded.Kind)
 	assert.Equal(t, "tun_abc123", decoded.Token)
-	assert.Equal(t, "apac", decoded.PoolKey)
 	assert.Equal(t, "tun_abc123", ExtractRawToken(wrapped, bootstrapKindTunnel))
 	assert.Equal(t, "raw_secret", ExtractRawToken("raw_secret", bootstrapKindTunnel))
-}
-
-func TestRelayRegistrationNegotiationHeartbeatAndDeterministicEdgeRouting(t *testing.T) {
-	ctx, gdb := setupTunnelTestDB(t)
-
-	// 1. Register two relays (one co-located with edge-1, one remote lower-RTT).
-	bootstrap, err := GetRelayBootstrapToken(ctx)
-	require.NoError(t, err)
-	_, err = ValidateRelayDiscoveryToken(ctx, bootstrap.BootstrapToken)
-	require.NoError(t, err)
-
-	reg1, err := RegisterRelay(ctx, nil, protocol.RelayRegisterRequest{
-		RelayID:             "relay-edge1",
-		Name:                "HK Edge1 Colocated",
-		PublicAddr:          "198.51.100.10",
-		TransportPort:       7443,
-		GatewayPort:         8443,
-		ZoneTag:             "hk-a",
-		ColocatedEdgeNodeID: "edge-1",
-		Weight:              100,
-	}, "198.51.100.10")
-	require.NoError(t, err)
-	assert.NotEmpty(t, reg1.NoisePrivateKey)
-	assert.NotEmpty(t, reg1.NoisePublicKey)
-	assert.NotEmpty(t, reg1.GatewaySecret)
-
-	reg2, err := RegisterRelay(ctx, nil, protocol.RelayRegisterRequest{
-		RelayID:       "relay-fast",
-		Name:          "HK Fast Remote",
-		PublicAddr:    "198.51.100.20",
-		TransportPort: 7443,
-		GatewayPort:   8443,
-		ZoneTag:       "hk-b",
-		Weight:        120,
-	}, "198.51.100.20")
-	require.NoError(t, err)
-
-	// 2. Create logical tunnel + HTTP proxy route + L4 TCP service.
-	tunDeploy, err := CreateTunnel(ctx, TunnelInput{
-		Name:               "Prod Intranet",
-		HARelayCount:       2,
-		PreferredTransport: "noise",
-		AllowedTargetCIDRs: []string{"10.0.0.0/8"},
-	})
-	require.NoError(t, err)
-	tunID := tunDeploy.Tunnel.ID
-
-	zone := &model.Zone{Domain: "example.com"}
-	require.NoError(t, gdb.Create(zone).Error)
-	zd := &model.ZoneDomain{ZoneID: zone.ID, Domain: "app.example.com"}
-	require.NoError(t, gdb.Create(zd).Error)
-	route := &model.ProxyRoute{
-		SiteName:             "app-tunnel",
-		UpstreamType:         "tunnel",
-		TunnelID:             &tunID,
-		TunnelTargetAddr:     "10.0.0.5:8080",
-		TunnelTargetProtocol: "http",
-		Enabled:              true,
-	}
-	require.NoError(t, repository.CreateProxyRouteRecord(ctx, route))
-	require.NoError(t, repository.BindZoneDomainTx(gdb, zd, route.ID))
-
-	svc, err := CreateTunnelService(ctx, tunID, TunnelServiceInput{
-		Name:        "ssh-admin",
-		ServiceType: "tcp",
-		RelayID:     reg2.ID,
-		ListenPort:  2222,
-		TargetAddr:  "10.0.0.5:22",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 2222, svc.ListenPort)
-
-	// 3. Connector pulls config and negotiates closest-2 attachments.
-	tunModel, err := AuthenticateTunnelToken(ctx, tunDeploy.BootstrapToken)
-	require.NoError(t, err)
-	cfgResp, err := GetConnectorConfig(ctx, tunModel, "conn-alpha")
-	require.NoError(t, err)
-	assert.Len(t, cfgResp.CandidateRelays, 2)
-	assert.Len(t, cfgResp.Routes, 1)
-	assert.Equal(t, []string{"app.example.com"}, cfgResp.Routes[0].Domains)
-	assert.Len(t, cfgResp.Services, 1)
-
-	neg1, err := NegotiateConnectorAttachments(ctx, tunModel, protocol.TunnelNegotiateAttachmentsRequest{
-		ConnectorID: "conn-alpha",
-		Version:     "0.1.0",
-		Desired: []protocol.TunnelDesiredAttachment{
-			{RelayID: reg1.ID, Transport: "noise", RTTMs: 35},
-			{RelayID: reg2.ID, Transport: "noise", RTTMs: 12},
-		},
-	}, "203.0.113.5")
-	require.NoError(t, err)
-	assert.Len(t, neg1.Attachments, 2)
-	token1 := neg1.Attachments[0].SessionToken
-
-	// Renewing same relay MUST preserve existing session_token so Rathole session isn't reset.
-	neg2, err := NegotiateConnectorAttachments(ctx, tunModel, protocol.TunnelNegotiateAttachmentsRequest{
-		ConnectorID: "conn-alpha",
-		Desired: []protocol.TunnelDesiredAttachment{
-			{RelayID: reg1.ID, Transport: "noise", RTTMs: 36},
-			{RelayID: reg2.ID, Transport: "noise", RTTMs: 14},
-		},
-	}, "203.0.113.5")
-	require.NoError(t, err)
-	assert.Equal(t, token1, neg2.Attachments[0].SessionToken)
-
-	// 4. Both relays pull runtime config and report verified attachments via heartbeat.
-	relay1Model, err := AuthenticateRelayToken(ctx, reg1.AccessToken)
-	require.NoError(t, err)
-	relay2Model, err := AuthenticateRelayToken(ctx, reg2.AccessToken)
-	require.NoError(t, err)
-
-	relay1Cfg, err := GetRelayRuntimeConfig(ctx, relay1Model)
-	require.NoError(t, err)
-	assert.Len(t, relay1Cfg.Services, 1)
-	relay2Cfg, err := GetRelayRuntimeConfig(ctx, relay2Model)
-	require.NoError(t, err)
-	assert.Len(t, relay2Cfg.Services, 2) // 1 http_ingress + 1 L4 tcp service bound to relay2
-
-	hb1, err := HeartbeatRelay(ctx, relay1Model, protocol.RelayHeartbeatPayload{
-		Version:          "0.1.0",
-		ActiveConnectors: 1,
-		VerifiedAttachments: []protocol.RelayVerifiedAttachment{
-			{ConnectorID: "conn-alpha", ServiceName: relay1Cfg.Services[0].ServiceName, RTTMs: 35, ActiveStreams: 2},
-		},
-	}, "198.51.100.10")
-	require.NoError(t, err)
-	assert.True(t, hb1.ForceSync)
-
-	hb2, err := HeartbeatRelay(ctx, relay2Model, protocol.RelayHeartbeatPayload{
-		Version:          "0.1.0",
-		ActiveConnectors: 1,
-		VerifiedAttachments: []protocol.RelayVerifiedAttachment{
-			{ConnectorID: "conn-alpha", ServiceName: relay2Cfg.Services[0].ServiceName, RTTMs: 12, ActiveStreams: 5},
-		},
-	}, "198.51.100.20")
-	require.NoError(t, err)
-	assert.True(t, hb2.ForceSync)
-
-	// 5. Verify Edge tunnel-routing.v1 ordering:
-	// - edge-1 (colocated with relay1) MUST rank relay1 first despite higher RTT (35 vs 12).
-	// - edge-2 (remote) MUST rank relay2 first (lower RTT 12 vs 35).
-	routingEdge1, err := BuildEdgeTunnelRouting(ctx, &model.OpenFlareNode{NodeID: "edge-1"})
-	require.NoError(t, err)
-	require.Len(t, routingEdge1.Tunnels, 1)
-	require.Len(t, routingEdge1.Tunnels[0].Relays, 2)
-	assert.Equal(t, "relay-edge1", routingEdge1.Tunnels[0].Relays[0].RelayPublicID)
-	assert.True(t, routingEdge1.Tunnels[0].Relays[0].IsColocated)
-	assert.Equal(t, "relay-fast", routingEdge1.Tunnels[0].Relays[1].RelayPublicID)
-
-	// Determinism check: subsequent heartbeat with tiny RTT fluctuation must NOT change Edge snapshot.
-	_, err = HeartbeatRelay(ctx, relay1Model, protocol.RelayHeartbeatPayload{
-		Version: "0.1.0",
-		VerifiedAttachments: []protocol.RelayVerifiedAttachment{
-			{ConnectorID: "conn-alpha", ServiceName: relay1Cfg.Services[0].ServiceName, RTTMs: 34, ActiveStreams: 9},
-		},
-	}, "198.51.100.10")
-	require.NoError(t, err)
-	routingEdge1Second, err := BuildEdgeTunnelRouting(ctx, &model.OpenFlareNode{NodeID: "edge-1"})
-	require.NoError(t, err)
-	assert.Equal(t, routingEdge1, routingEdge1Second)
-
-	routingEdge2, err := BuildEdgeTunnelRouting(ctx, &model.OpenFlareNode{NodeID: "edge-2"})
-	require.NoError(t, err)
-	assert.Equal(t, "relay-fast", routingEdge2.Tunnels[0].Relays[0].RelayPublicID)
-	assert.False(t, routingEdge2.Tunnels[0].Relays[0].IsColocated)
-
-	const updateTag = "v1.2.3.10"
-	pending := map[string]any{colTunnelUpdateRequested: true, "update_tag": updateTag}
-	require.NoError(t, repository.UpdateTunnelRelayColumns(ctx, relay1Model, pending))
-	require.NoError(t, repository.UpdateTunnelColumns(ctx, tunModel, pending))
-	relay1Model.UpdateRequested, relay1Model.UpdateTag = true, updateTag
-	tunModel.UpdateRequested, tunModel.UpdateTag = true, updateTag
-	for _, ack := range []struct {
-		applied string
-		pending bool
-	}{{"1.2.3.9", true}, {"1.2.3.10", false}} {
-		_, err = HeartbeatRelay(ctx, relay1Model, protocol.RelayHeartbeatPayload{
-			AppliedUpdateTag: ack.applied,
-		}, "198.51.100.10")
-		require.NoError(t, err)
-		_, err = HeartbeatConnector(ctx, tunModel, protocol.TunnelConnectorHeartbeatPayload{
-			ConnectorID: "conn-alpha", AppliedUpdateTag: ack.applied,
-		}, "203.0.113.5")
-		require.NoError(t, err)
-		storedRelay, err := repository.GetTunnelRelayByID(ctx, relay1Model.ID)
-		require.NoError(t, err)
-		assert.Equal(t, ack.pending, storedRelay.UpdateRequested)
-		storedTunnel, err := repository.GetTunnelByID(ctx, tunModel.ID)
-		require.NoError(t, err)
-		assert.Equal(t, ack.pending, storedTunnel.UpdateRequested)
-	}
-
-	// 6. Quarantine relay1 -> token invalid & removed from Edge routing.
-	_, err = QuarantineRelay(ctx, reg1.ID, "compromised key")
-	require.NoError(t, err)
-	_, err = AuthenticateRelayToken(ctx, reg1.AccessToken)
-	assert.Error(t, err)
-	routingAfterQuarantine, err := BuildEdgeTunnelRouting(ctx, &model.OpenFlareNode{NodeID: "edge-1"})
-	require.NoError(t, err)
-	require.Len(t, routingAfterQuarantine.Tunnels[0].Relays, 1)
-	assert.Equal(t, "relay-fast", routingAfterQuarantine.Tunnels[0].Relays[0].RelayPublicID)
-
-	// 7. Revoke connector -> rejected and attachments removed.
-	require.NoError(t, RevokeConnector(ctx, tunID, "conn-alpha"))
-	revoked, err := CheckConnectorNotRevoked(ctx, tunID, "conn-alpha")
-	require.NoError(t, err)
-	assert.True(t, revoked)
-	hbConn, err := HeartbeatConnector(ctx, tunModel, protocol.TunnelConnectorHeartbeatPayload{
-		ConnectorID: "conn-alpha",
-	}, "203.0.113.5")
-	require.NoError(t, err)
-	assert.True(t, hbConn.Revoked)
 }
 
 func TestGetLatestTunnelReleaseFiltering(t *testing.T) {
@@ -300,9 +310,10 @@ func TestGetLatestTunnelReleaseFiltering(t *testing.T) {
 			{"tag_name":"tunnel-v0.2.1","name":"Tunnel 0.2.1","prerelease":false,"draft":false},
 			{"tag_name":"tunnel-v0.1.0","name":"Tunnel 0.1.0","prerelease":false,"draft":false},
 			{"tag_name":"v9.0.0","assets":[{"name":"openflare-server_v9.0.0_linux_amd64.tar.gz","state":"uploaded"}]},
-			{"tag_name":"v8.0.0","assets":[{"name":"openflare-tunnel_v8.0.0_linux_amd64.tar.gz","state":"starter"}]},
+			{"tag_name":"v8.0.0","assets":[{"name":"openflare-relay_v8.0.0_linux_arm64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v7.0.0","assets":[{"name":"openflare-tunnel_v7.0.0_linux_amd64.tar.gz","state":"starter"}]},
 			{"tag_name":"v0.3.0.9","assets":[{"name":"openflare-tunnel_v0.3.0.9_linux_amd64.tar.gz","state":"uploaded"}]},
-			{"tag_name":"v0.3.0.10","assets":[{"name":"openflare-relay_v0.3.0.10_linux_arm64.tar.gz","state":"uploaded"}]},
+			{"tag_name":"v0.3.0.10","assets":[{"name":"openflared_v0.3.0.10_linux_arm64.tar.gz","state":"uploaded"}]},
 			{"tag_name":"v0.3.0.11-rc.2","prerelease":true,"assets":[{"name":"openflared_v0.3.0.11-rc.2_linux_amd64.tar.gz","state":"uploaded"}]}
 		]`)
 	}))
@@ -332,10 +343,6 @@ func TestGetLatestTunnelReleaseFiltering(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v0.3.0.11-rc.2", preview.TagName)
 	assert.True(t, preview.Prerelease)
-
-	tag, err := resolveTunnelUpdateTag(ctx, channelStable, "", connectorReleaseRole)
-	require.NoError(t, err)
-	assert.Equal(t, "v0.3.0.9", tag)
 }
 
 func TestResolveTunnelUpdateExactTag(t *testing.T) {
@@ -344,32 +351,159 @@ func TestResolveTunnelUpdateExactTag(t *testing.T) {
 	t.Cleanup(func() { releaseHTTPClientFn = oldFn })
 	const tag = "v1.2.3.10"
 	requests := 0
-	body := `{"tag_name":"v1.2.3.10","assets":[{"name":"openflare-relay_v1.2.3.10_linux_amd64.tar.gz","state":"uploaded"}]}`
+	asset := "openflared"
 	releaseHTTPClientFn = func() *http.Client {
 		return &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			requests++
 			assert.Equal(t, "/repos/"+defaultTunnelUpdateRepo+"/releases/tags/"+tag, req.URL.Path)
+			body := fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"%s_%s_linux_amd64.tar.gz","state":"uploaded"}]}`, tag, asset, tag)
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})}
 	}
 
-	got, err := resolveTunnelUpdateTag(ctx, channelStable, "tunnel-v1.2.3", connectorReleaseRole)
+	got, err := resolveTunnelUpdateTag(ctx, channelStable, "tunnel-v1.2.3")
 	require.NoError(t, err)
 	assert.Equal(t, "tunnel-v1.2.3", got)
 	assert.Zero(t, requests)
 
-	got, err = resolveTunnelUpdateTag(ctx, channelStable, tag, relayReleaseRole)
+	got, err = resolveTunnelUpdateTag(ctx, channelStable, tag)
 	require.NoError(t, err)
 	assert.Equal(t, tag, got)
-	_, err = resolveTunnelUpdateTag(ctx, channelStable, tag, connectorReleaseRole)
-	require.ErrorContains(t, err, errRelayReleaseNotFound)
-	body = `{"tag_name":"v1.2.3.10","assets":[{"name":"openflare-server_v1.2.3.10_linux_amd64.tar.gz","state":"uploaded"}]}`
-	_, err = resolveTunnelUpdateTag(ctx, channelStable, tag, relayReleaseRole)
-	require.ErrorContains(t, err, errRelayReleaseNotFound)
+	asset = "openflare-relay"
+	_, err = resolveTunnelUpdateTag(ctx, channelStable, tag)
+	require.ErrorContains(t, err, errTunnelReleaseNotFound)
+}
+
+func TestConnectorAcknowledgesUnifiedUpdate(t *testing.T) {
+	ctx, _ := setupTunnelTestDB(t)
+	created, err := CreateTunnel(ctx, TunnelInput{Name: "connector update", ownerID: 1})
+	require.NoError(t, err)
+	tun, err := AuthenticateTunnelToken(ctx, created.AccessToken)
+	require.NoError(t, err)
+	const tag = "v1.2.3.10"
+	require.NoError(t, cptunnel.UpdateTunnelColumns(ctx, tun, map[string]any{colTunnelUpdateRequested: true, "update_tag": tag}))
+	for _, ack := range []struct {
+		applied string
+		pending bool
+	}{{"1.2.3.9", true}, {"1.2.3.10", false}} {
+		tun, err = AuthenticateTunnelToken(ctx, created.AccessToken)
+		require.NoError(t, err)
+		_, err = HeartbeatConnector(ctx, tun, protocol.TunnelConnectorHeartbeatPayload{
+			ConnectorID: "test-update-connector", AppliedUpdateTag: ack.applied,
+		}, "192.0.2.101")
+		require.NoError(t, err)
+		stored, err := cptunnel.GetTunnelByID(ctx, tun.ID)
+		require.NoError(t, err)
+		assert.Equal(t, ack.pending, stored.UpdateRequested)
+	}
+
+	// A heartbeat already in flight for the old tag must not clear a newer request.
+	const nextTag = "v1.2.3.11"
+	require.NoError(t, cptunnel.UpdateTunnelColumns(ctx, tun, map[string]any{colTunnelUpdateRequested: true, "update_tag": nextTag}))
+	stale := *tun
+	stale.UpdateRequested, stale.UpdateTag = true, tag
+	_, err = HeartbeatConnector(ctx, &stale, protocol.TunnelConnectorHeartbeatPayload{
+		ConnectorID: "test-update-connector", AppliedUpdateTag: tag,
+	}, "192.0.2.101")
+	require.NoError(t, err)
+	stored, err := cptunnel.GetTunnelByID(ctx, tun.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.UpdateRequested)
+	assert.Equal(t, nextTag, stored.UpdateTag)
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
+}
+
+func TestDescribeEdgeTunnelIngressIncludesComputeCallKey(t *testing.T) {
+	ctx, _ := setupTunnelTestDB(t)
+	now := time.Now().UTC()
+	edgeCaps := fmt.Sprintf("[%q,%q]", protocol.TunnelIngressCapability, protocol.ComputeEdgeIngressCapability)
+	computeCap := fmt.Sprintf("[%q]", protocol.ComputeEdgeIngressCapability)
+
+	edge := cpnode.OpenFlareNode{
+		NodeID: "ingress-edge", NodeType: "edge_node", Engine: "pingora", OwnerUserID: 42,
+		AccessToken: "ingress-fixture", IP: "192.0.2.10", TunnelIngressPort: 7443, TunnelIngressLivePort: 7443,
+		LastSeenAt: &now, CapabilitiesJSON: edgeCaps,
+	}
+	executor := cpnode.OpenFlareNode{
+		NodeID: "compute-exec", NodeType: cpnode.OpenFlareComputeNodeType, Engine: "pingora", OwnerUserID: 42,
+		AccessToken: "compute-fixture", LastSeenAt: &now, CapabilitiesJSON: computeCap,
+	}
+	require.NoError(t, cpnode.CreateNode(ctx, &edge))
+	require.NoError(t, cpnode.CreateNode(ctx, &executor))
+
+	grants, err := cpcompute.NegotiateRelays(ctx, cpcompute.ExecutorContext{
+		ID: executor.ID, NodeID: executor.NodeID, OwnerUserID: executor.OwnerUserID,
+		NodeType: executor.NodeType, Engine: executor.Engine, AccessToken: executor.AccessToken,
+		HasComputeEdgeIngress: true,
+	}, protocol.ComputeRelayNegotiateRequest{
+		Desired: []protocol.TunnelDesiredAttachment{{RelayID: protocol.EdgeAttachmentTargetBase + edge.ID, RTTMs: 9}},
+	}, 0)
+	require.NoError(t, err)
+	require.Len(t, grants.Attachments, 1)
+	grant := grants.Attachments[0]
+
+	cfg, err := DescribeEdgeTunnelIngress(ctx, &edge)
+	require.NoError(t, err)
+	require.Len(t, cfg.Services, 1)
+	require.Equal(t, grant.Token, cfg.Services[0].Token)
+	require.Equal(t, protocol.DirectComputePublicKey(executor.AccessToken), cfg.Services[0].ComputeCallKey)
+
+	changed, err := VerifyEdgeTunnelReport(ctx, &edge, &protocol.TunnelIngressReport{
+		Port: edge.TunnelIngressPort, ComputeSupported: true,
+		VerifiedAttachments: []protocol.RelayVerifiedAttachment{{ServiceName: grant.ServiceName, RTTMs: 9}},
+	}, now)
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+func TestVerifyEdgeTunnelReportNormalizesNonUTCTimestamp(t *testing.T) {
+	testdb.ForEachMigratedDB(t, func(t *testing.T, _ string, gdb *gorm.DB) {
+		ctx := context.Background()
+		loc := time.FixedZone("UTC+8", 8*3600)
+		localNow := time.Now().In(loc)
+		utcNow := localNow.UTC()
+		leaseExpiry := utcNow.Add(60 * time.Second)
+
+		edge := cpnode.OpenFlareNode{
+			NodeID: "tz-edge", NodeType: "edge_node", Engine: "pingora", OwnerUserID: 42,
+			AccessToken: "tz-edge-secret", IP: "192.0.2.20",
+			TunnelIngressPort: 19944, TunnelIngressLivePort: 19944, LastSeenAt: &utcNow,
+			CapabilitiesJSON: fmt.Sprintf("[%q]", protocol.TunnelIngressCapability),
+		}
+		require.NoError(t, cpnode.CreateNode(ctx, &edge))
+
+		regionAll := uint(0)
+		tun := fixtures.Tunnel{
+			OwnerUserID: 42, RegionID: &regionAll, TunnelID: "tz-tunnel", Name: "tz tunnel",
+			AccessToken: "tz-tun-secret", Enabled: true, HARelayCount: 1,
+		}
+		require.NoError(t, gdb.Create(&tun).Error)
+
+		att := fixtures.TunnelAttachment{
+			TunnelID: tun.ID, ConnectorID: "tz-connector", EdgeNodeID: edge.ID,
+			ServiceName: "http_t_tz_service", SessionToken: "ses_tz",
+			Transport: cptunnel.TunnelTransportNoise, State: cptunnel.TunnelAttachmentStateConnecting,
+			LeaseExpiresAt: &leaseExpiry,
+		}
+		require.NoError(t, gdb.Create(&att).Error)
+
+		changed, err := VerifyEdgeTunnelReport(ctx, &edge, &protocol.TunnelIngressReport{
+			Port: edge.TunnelIngressPort,
+			VerifiedAttachments: []protocol.RelayVerifiedAttachment{{
+				ConnectorID: "tz-connector", ServiceName: "http_t_tz_service", RTTMs: 5,
+			}},
+		}, localNow)
+		require.NoError(t, err)
+		require.True(t, changed)
+
+		var stored fixtures.TunnelAttachment
+		require.NoError(t, gdb.First(&stored, att.ID).Error)
+		require.Equal(t, cptunnel.TunnelAttachmentStateActive, stored.State)
+		require.NotNil(t, stored.RelayVerifiedAt)
+	})
 }

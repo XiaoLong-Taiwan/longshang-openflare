@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package user
 
@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -14,17 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/infra/config"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 )
 
 func setupUserTestRouter(t *testing.T) *gin.Engine {
@@ -122,7 +125,7 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	regularUser := model.User{
+	regularUser := identity.User{
 		ID:       701,
 		Username: "tokenowner",
 		Email:    "tokenowner@example.com",
@@ -132,7 +135,7 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 	if err := regularUser.SetEncryptedPassword("password123"); err != nil {
 		t.Fatalf("set password failed: %v", err)
 	}
-	if err := dbConn.Create(&regularUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &regularUser); err != nil {
 		t.Fatalf("seed user failed: %v", err)
 	}
 	if err := dbConn.Model(&model.SystemConfig{}).
@@ -140,7 +143,7 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 		Update("value", "1").Error; err != nil {
 		t.Fatalf("update max_api_keys_per_user failed: %v", err)
 	}
-	_ = repository.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyMaxAPIKeysPerUser)
+	_ = settings.InvalidateSystemConfigCache(context.Background(), model.ConfigKeyMaxAPIKeysPerUser)
 
 	router := setupUserTestRouter(t)
 	loginBody, _ := json.Marshal(loginRequest{Username: regularUser.Username, Password: "password123"})
@@ -183,7 +186,7 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 		t.Fatalf("expected 400 when quota reached, got %d", wQuota.Code)
 	}
 
-	// Rotate invalidates old cached token and returns a distinct token string.
+	// Rotate invalidates the previous token and returns a distinct token string.
 	wRotate := performUserRequest(router, http.MethodPost, "/api/v1/user/access-tokens/"+strconv.FormatUint(firstID, 10)+"/rotate", nil, []*http.Cookie{cookie})
 	if wRotate.Code != http.StatusOK {
 		t.Fatalf("RotateAccessToken failed: %d %s", wRotate.Code, wRotate.Body.String())
@@ -197,8 +200,8 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 	if rotateResp.Data.Token == "" || rotateResp.Data.Token == firstToken {
 		t.Fatalf("expected newly rotated token, got %q", rotateResp.Data.Token)
 	}
-	if _, err := oauth.GetCachedToken(context.Background(), model.HashToken(firstToken)); err == nil {
-		t.Fatal("expected old token cache entry to be invalidated after rotation")
+	if _, err := identity.GetAccessTokenByHash(context.Background(), identity.HashToken(firstToken)); err == nil {
+		t.Fatal("expected old token to be invalidated after rotation")
 	}
 
 	// Invalid ID rejects with 400.
@@ -207,28 +210,28 @@ func TestAccessTokenLifecycleAndQuota(t *testing.T) {
 		t.Fatalf("expected 400 for id=0 delete, got %d", wInvalidDel.Code)
 	}
 
-	// Delete removes DB record and invalidates cache.
+	// Delete removes the rotated token.
 	wDel := performUserRequest(router, http.MethodDelete, "/api/v1/user/access-tokens/"+strconv.FormatUint(firstID, 10), nil, []*http.Cookie{cookie})
 	if wDel.Code != http.StatusOK {
 		t.Fatalf("DeleteAccessToken failed: %d %s", wDel.Code, wDel.Body.String())
 	}
-	if _, err := oauth.GetCachedToken(context.Background(), model.HashToken(rotateResp.Data.Token)); err == nil {
-		t.Fatal("expected deleted token cache entry to be invalidated")
+	if _, err := identity.GetAccessTokenByHash(context.Background(), identity.HashToken(rotateResp.Data.Token)); err == nil {
+		t.Fatal("expected deleted token to be invalidated")
 	}
 }
 
 func TestUpdateProfileLogoutAndLoginRateLimit(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	u1 := model.User{ID: 702, Username: "profileu1", Nickname: "U1", Email: "u1@example.com", IsActive: true}
-	u2 := model.User{ID: 703, Username: "profileu2", Nickname: "U2", Email: "u2@example.com", IsActive: true}
+	u1 := identity.User{ID: 702, Username: "profileu1", Nickname: "U1", Email: "u1@example.com", IsActive: true}
+	u2 := identity.User{ID: 703, Username: "profileu2", Nickname: "U2", Email: "u2@example.com", IsActive: true}
 	_ = u1.SetEncryptedPassword("password123")
 	_ = u2.SetEncryptedPassword("password123")
-	if err := dbConn.Create(&u1).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &u1); err != nil {
 		t.Fatal(err)
 	}
-	if err := dbConn.Create(&u2).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &u2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -310,7 +313,7 @@ func TestRegisterCreatesAuthenticatedEncryptedUser(t *testing.T) {
 	// Enable registration for this test
 	dbConn.Model(&model.SystemConfig{}).Where("key = ?", model.ConfigKeyRegistrationEnabled).Update("value", "true")
 	dbConn.Model(&model.SystemConfig{}).Where("key = ?", model.ConfigKeyPasswordRegisterEnabled).Update("value", "true")
-	_ = repository.InvalidateAllSystemConfigCaches(context.Background())
+	_ = settings.InvalidateAllSystemConfigCaches(context.Background())
 
 	router := setupUserTestRouter(t)
 	payload := registerRequest{
@@ -330,8 +333,8 @@ func TestRegisterCreatesAuthenticatedEncryptedUser(t *testing.T) {
 		t.Errorf("Register(%q) need_change_password = true, want false", payload.Username)
 	}
 
-	var dbUser model.User
-	if err := dbConn.Where("username = ?", payload.Username).First(&dbUser).Error; err != nil {
+	dbUser, err := identity.GetUserByUsername(context.Background(), payload.Username)
+	if err != nil {
 		t.Fatalf("Register(%q) db lookup failed: %v", payload.Username, err)
 	}
 	if dbUser.ID < 1000 {
@@ -393,8 +396,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Errorf("Login(%q) need_change_password = false, want true", adminUsername)
 	}
 
-	var dbUser model.User
-	if err := dbConn.Where("username = ?", adminUsername).First(&dbUser).Error; err != nil {
+	dbUser, err := identity.GetUserByUsername(context.Background(), adminUsername)
+	if err != nil {
 		t.Fatalf("Login(%q) db lookup failed: %v", adminUsername, err)
 	}
 	if dbUser.ID != adminID {
@@ -418,7 +421,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 }
 
-func TestLoginEmailVerificationFallbackWhenSMTPUnconfigured(t *testing.T) {
+func TestLoginEmailVerificationRequiresSMTPToIssueCode(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
@@ -429,7 +432,7 @@ func TestLoginEmailVerificationFallbackWhenSMTPUnconfigured(t *testing.T) {
 		email    = "smtpuser@example.com"
 	)
 	now := time.Now()
-	user := model.User{
+	user := identity.User{
 		ID:          userID,
 		Username:    username,
 		Nickname:    "SMTP User",
@@ -441,7 +444,7 @@ func TestLoginEmailVerificationFallbackWhenSMTPUnconfigured(t *testing.T) {
 	if err := user.SetEncryptedPassword(password); err != nil {
 		t.Fatalf("set encrypted password failed: %v", err)
 	}
-	if err := dbConn.Create(&user).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &user); err != nil {
 		t.Fatalf("create test user failed: %v", err)
 	}
 
@@ -455,7 +458,7 @@ func TestLoginEmailVerificationFallbackWhenSMTPUnconfigured(t *testing.T) {
 	}
 
 	// 2.5 Invalidate the system config cache in Redis
-	if err := db.Redis.Del(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey)).Err(); err != nil {
+	if err := db.Redis.Del(context.Background(), db.PrefixedKey(settings.SystemConfigRedisHashKey)).Err(); err != nil {
 		t.Fatalf("invalidate system config cache failed: %v", err)
 	}
 
@@ -480,42 +483,16 @@ func TestLoginEmailVerificationFallbackWhenSMTPUnconfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response failed: %v", err)
 	}
-	expectedError := errSMTPInvalidUseTempCodePrefix + errSMTPInvalidUseTempCode
-	if resp.ErrorMsg != expectedError {
-		t.Errorf("expected error %q, got %q", expectedError, resp.ErrorMsg)
+	if resp.ErrorMsg != errSMTPConfigIncomplete {
+		t.Errorf("expected error %q, got %q", errSMTPConfigIncomplete, resp.ErrorMsg)
 	}
-
-	// 4. Check that verification code stored in Redis is "888888"
-	ctx := context.Background()
-	codeKey := getEmailCodeKey("login", email)
-	var storedCode string
-	if err := db.GetJSON(ctx, codeKey, &storedCode); err != nil {
-		t.Fatalf("get stored verification code failed: %v", err)
-	}
-	if storedCode != "888888" {
-		t.Errorf("expected verification code '888888', got %q", storedCode)
-	}
-
-	// 5. Retry login with code "888888"
-	payload.Code = "888888"
-	bodyWithCode, _ := json.Marshal(payload)
-	w = performUserRequest(router, http.MethodPost, "/api/v1/user/login", bodyWithCode, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("Login with code status = %d, want %d. Body: %s", w.Code, http.StatusOK, w.Body.String())
-	}
-
-	var successResp struct {
-		ErrorMsg string `json:"error_msg"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &successResp); err != nil {
-		t.Fatalf("unmarshal success response failed: %v", err)
-	}
-	if successResp.ErrorMsg != "" {
-		t.Errorf("expected login success, got error %q", successResp.ErrorMsg)
+	var code string
+	if err := db.GetJSON(context.Background(), getEmailCodeKey("login", loginEmailScope(&user)), &code); !errors.Is(err, redis.Nil) {
+		t.Fatalf("expected no login challenge, got %v", err)
 	}
 }
 
-func TestLoginEmailVerificationFallbackForEmptyEmail(t *testing.T) {
+func TestLoginEmailVerificationRequiresAnEmail(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
@@ -526,7 +503,7 @@ func TestLoginEmailVerificationFallbackForEmptyEmail(t *testing.T) {
 		email    = ""
 	)
 	now := time.Now()
-	user := model.User{
+	user := identity.User{
 		ID:          userID,
 		Username:    username,
 		Nickname:    "Empty Email User",
@@ -538,7 +515,7 @@ func TestLoginEmailVerificationFallbackForEmptyEmail(t *testing.T) {
 	if err := user.SetEncryptedPassword(password); err != nil {
 		t.Fatalf("set encrypted password failed: %v", err)
 	}
-	if err := dbConn.Create(&user).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &user); err != nil {
 		t.Fatalf("create test user failed: %v", err)
 	}
 
@@ -561,7 +538,7 @@ func TestLoginEmailVerificationFallbackForEmptyEmail(t *testing.T) {
 	}
 
 	// Invalidate the system config cache in Redis
-	if err := db.Redis.Del(context.Background(), db.PrefixedKey(repository.SystemConfigRedisHashKey)).Err(); err != nil {
+	if err := db.Redis.Del(context.Background(), db.PrefixedKey(settings.SystemConfigRedisHashKey)).Err(); err != nil {
 		t.Fatalf("invalidate system config cache failed: %v", err)
 	}
 
@@ -586,43 +563,17 @@ func TestLoginEmailVerificationFallbackForEmptyEmail(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response failed: %v", err)
 	}
-	expectedError := errSMTPInvalidUseTempCodePrefix + "This account has no email address; use a temporary code to sign in"
-	if resp.ErrorMsg != expectedError {
-		t.Errorf("expected error %q, got %q", expectedError, resp.ErrorMsg)
+	if resp.ErrorMsg != errLoginEmailMissing {
+		t.Errorf("expected error %q, got %q", errLoginEmailMissing, resp.ErrorMsg)
 	}
-
-	// 4. Check that verification code stored in Redis is "888888"
-	ctx := context.Background()
-	codeKey := getEmailCodeKey("login", email)
-	var storedCode string
-	if err := db.GetJSON(ctx, codeKey, &storedCode); err != nil {
-		t.Fatalf("get stored verification code failed: %v", err)
-	}
-	if storedCode != "888888" {
-		t.Errorf("expected verification code '888888', got %q", storedCode)
-	}
-
-	// 5. Retry login with code "888888"
-	payload.Code = "888888"
-	bodyWithCode, _ := json.Marshal(payload)
-	w = performUserRequest(router, http.MethodPost, "/api/v1/user/login", bodyWithCode, nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("Login with code status = %d, want %d. Body: %s", w.Code, http.StatusOK, w.Body.String())
-	}
-
-	var successResp struct {
-		ErrorMsg string `json:"error_msg"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &successResp); err != nil {
-		t.Fatalf("unmarshal success response failed: %v", err)
-	}
-	if successResp.ErrorMsg != "" {
-		t.Errorf("expected login success, got error %q", successResp.ErrorMsg)
+	var code string
+	if err := db.GetJSON(context.Background(), getEmailCodeKey("login", loginEmailScope(&user)), &code); !errors.Is(err, redis.Nil) {
+		t.Fatalf("expected no login challenge, got %v", err)
 	}
 }
 
 func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
 	// 1. Seed a user
@@ -632,7 +583,7 @@ func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
 		password = "tokenpassword123"
 	)
 	now := time.Now()
-	userRecord := model.User{
+	userRecord := identity.User{
 		ID:          userID,
 		Username:    username,
 		Nickname:    "Token User",
@@ -644,24 +595,24 @@ func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
 	if err := userRecord.SetEncryptedPassword(password); err != nil {
 		t.Fatalf("set encrypted password failed: %v", err)
 	}
-	if err := dbConn.Create(&userRecord).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &userRecord); err != nil {
 		t.Fatalf("create test user failed: %v", err)
 	}
 
 	// Seed an active AccessToken for this user
-	tokenStr, err := model.GenerateTokenString()
+	tokenStr, err := identity.GenerateTokenString()
 	if err != nil {
 		t.Fatalf("generate token string failed: %v", err)
 	}
-	tokenHash := model.HashToken(tokenStr)
-	tokenRecord := model.AccessToken{
+	tokenHash := identity.HashToken(tokenStr)
+	tokenRecord := identity.AccessToken{
 		UserID:      userID,
 		Name:        "Test Token",
 		TokenHash:   tokenHash,
-		MaskedToken: model.MaskTokenString(tokenStr),
+		MaskedToken: identity.MaskTokenString(tokenStr),
 		IsAdmin:     false,
 	}
-	if err := dbConn.Create(&tokenRecord).Error; err != nil {
+	if err := identity.CreateAccessToken(context.Background(), &tokenRecord); err != nil {
 		t.Fatalf("create test access token failed: %v", err)
 	}
 
@@ -705,14 +656,10 @@ func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
 	rSession := testhelper.NewTestGinEngine(sessions.Sessions("test_session_id", sessionCookieStore))
 	rSession.GET("/api/v1/user/access-tokens", oauth.LoginRequired(), oauth.DisallowTokenAuth(), ListAccessTokens)
 
-	// We can login/register or just mock the session handler to set user ID
 	rSession.GET("/mock-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, userID)
-		session.Set(oauth.UserNameKey, username)
-		session.Set(oauth.PasswordHashKey, userRecord.Password)
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
+		if err := oauth.SetLoginSession(c.Request.Context(), c, &userRecord); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	wMock := httptest.NewRecorder()
@@ -731,11 +678,11 @@ func TestAccessTokenEndpointsDisallowTokenAuth(t *testing.T) {
 }
 
 func TestChangePasswordRevocation(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
 	// 1. Seed a user with a password
-	user := model.User{
+	user := identity.User{
 		ID:       uint64(888),
 		Username: "revoketest",
 		Nickname: "Revoke Test",
@@ -744,23 +691,23 @@ func TestChangePasswordRevocation(t *testing.T) {
 	if err := user.SetEncryptedPassword("oldpassword123"); err != nil {
 		t.Fatalf("set encrypted password failed: %v", err)
 	}
-	if err := dbConn.Create(&user).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &user); err != nil {
 		t.Fatalf("create test user failed: %v", err)
 	}
 
 	// 2. Seed an active AccessToken for this user
-	tokenStr, err := model.GenerateTokenString()
+	tokenStr, err := identity.GenerateTokenString()
 	if err != nil {
 		t.Fatalf("generate token string failed: %v", err)
 	}
-	tokenHash := model.HashToken(tokenStr)
-	tokenRecord := model.AccessToken{
+	tokenHash := identity.HashToken(tokenStr)
+	tokenRecord := identity.AccessToken{
 		UserID:      user.ID,
 		Name:        "Test Token",
 		TokenHash:   tokenHash,
-		MaskedToken: model.MaskTokenString(tokenStr),
+		MaskedToken: identity.MaskTokenString(tokenStr),
 	}
-	if err := dbConn.Create(&tokenRecord).Error; err != nil {
+	if err := identity.CreateAccessToken(context.Background(), &tokenRecord); err != nil {
 		t.Fatalf("create test access token failed: %v", err)
 	}
 
@@ -769,21 +716,9 @@ func TestChangePasswordRevocation(t *testing.T) {
 	r := testhelper.NewTestGinEngine(sessions.Sessions("test_session_id", store))
 
 	r.GET("/mock-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, user.ID)
-		session.Set(oauth.UserNameKey, user.Username)
-		session.Set(oauth.PasswordHashKey, user.Password)
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
-	})
-
-	r.GET("/mock-old-session-login", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(oauth.UserIDKey, user.ID)
-		session.Set(oauth.UserNameKey, user.Username)
-		session.Set(oauth.PasswordHashKey, "invalid_old_password_hash")
-		_ = session.Save()
-		c.String(http.StatusOK, "ok")
+		if err := oauth.SetLoginSession(c.Request.Context(), c, &user); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	r.POST("/api/v1/user/change-password", oauth.LoginRequired(), ChangePassword)
@@ -794,6 +729,9 @@ func TestChangePasswordRevocation(t *testing.T) {
 	reqMock, _ := http.NewRequest(http.MethodGet, "/mock-login", nil)
 	r.ServeHTTP(wMock, reqMock)
 	cookieVal := wMock.Header().Get("Set-Cookie")
+	if cookieVal == "" {
+		t.Fatal("expected session cookie")
+	}
 
 	// 5. Test that session and token work initially
 	reqSession, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
@@ -823,7 +761,7 @@ func TestChangePasswordRevocation(t *testing.T) {
 		t.Fatalf("expected change password to return 200, got %d. Body: %s", wChange.Code, wChange.Body.String())
 	}
 
-	// 7. Verification: The active session that performed change-password is now cleared (401)
+	// 7. The cookie issued before the password change must no longer authenticate.
 	reqSessionAfter, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
 	reqSessionAfter.Header.Set("Cookie", cookieVal)
 	wSessionAfter := httptest.NewRecorder()
@@ -832,21 +770,7 @@ func TestChangePasswordRevocation(t *testing.T) {
 		t.Errorf("expected session to be revoked (401), got %d", wSessionAfter.Code)
 	}
 
-	// 8. Verification: An old session (holding an outdated password hash) should be rejected (401)
-	wMockOld := httptest.NewRecorder()
-	reqMockOld, _ := http.NewRequest(http.MethodGet, "/mock-old-session-login", nil)
-	r.ServeHTTP(wMockOld, reqMockOld)
-	oldCookieVal := wMockOld.Header().Get("Set-Cookie")
-
-	reqOldSession, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
-	reqOldSession.Header.Set("Cookie", oldCookieVal)
-	wOldSession := httptest.NewRecorder()
-	r.ServeHTTP(wOldSession, reqOldSession)
-	if wOldSession.Code != http.StatusUnauthorized {
-		t.Errorf("expected old session with invalid hash to return 401, got %d", wOldSession.Code)
-	}
-
-	// 9. Verification: The Access Token should be deleted from DB and rejected (401)
+	// 8. Verification: The Access Token should be deleted from DB and rejected (401)
 	reqTokenAfter, _ := http.NewRequest(http.MethodGet, "/api/v1/user/access-tokens", nil)
 	reqTokenAfter.Header.Set("X-Access-Token", tokenStr)
 	wTokenAfter := httptest.NewRecorder()

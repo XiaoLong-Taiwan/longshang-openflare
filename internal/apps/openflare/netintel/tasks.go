@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Rain-kl/Wavelet/internal/infra/task"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
 )
 
 const (
@@ -87,6 +87,14 @@ func (h *SyncHandler) Execute(ctx context.Context, payload []byte) (*task.TaskRe
 	detailBytes, err := json.Marshal(summary)
 	if err != nil {
 		return nil, err
+	}
+	if summary.Skipped {
+		msg := "Network quality analysis is disabled; skipped NetIntel dataset sync"
+		task.AppendLog(ctx, "%s", msg)
+		return &task.TaskResult{
+			Message: msg,
+			Detail:  string(detailBytes),
+		}, nil
 	}
 	msg := fmt.Sprintf(
 		"NetIntel sync finished: updated=%d skipped=%d errors=%d backfilled_nodes=%d (%dms)",

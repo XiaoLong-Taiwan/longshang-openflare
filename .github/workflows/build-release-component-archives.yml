@@ -41,7 +41,7 @@ jobs:
       COMPONENT: ${{ matrix.component }}
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
-      CARGO_MANIFEST: ${{ matrix.component }}/Cargo.toml
+      CARGO_MANIFEST: components/${{ matrix.component }}/Cargo.toml
       VERSION: ${{ inputs.version }}
     steps:
       - name: Validate release inputs
@@ -73,7 +73,7 @@ jobs:
       - name: Cache release dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ matrix.component }}
+          workspaces: components/${{ matrix.component }}
           shared-key: openflare-${{ matrix.component }}-release-${{ matrix.target }}
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
@@ -92,6 +92,8 @@ jobs:
           set -Eeuo pipefail
 
           clean_version="${VERSION#v}"
+          component_dir="components/$COMPONENT"
+          cargo_packages=()
           case "$COMPONENT" in
             edge)
               export OPENFLARE_EDGE_VERSION="$clean_version"
@@ -105,8 +107,9 @@ jobs:
               ;;
             tunnel)
               export OPENFLARE_TUNNEL_VERSION="$clean_version"
-              binaries=(openflare-relay openflared)
-              scripts=(scripts/{install,update,uninstall}-{openflare-relay,openflared}.sh)
+              binaries=(openflared)
+              scripts=(scripts/{install,update,uninstall}-openflared.sh)
+              cargo_packages=(-p openflared)
               ;;
             *)
               printf '不支援的元件：%s\n' "$COMPONENT" >&2
@@ -114,7 +117,7 @@ jobs:
               ;;
           esac
 
-          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
+          cargo build --locked --release --manifest-path "$CARGO_MANIFEST" --target "$TARGET" "${cargo_packages[@]}"
 
           pkg_name="openflare-${COMPONENT}_${VERSION}_linux_${ARCH}"
           staging_root="$(mktemp -d)"
@@ -123,7 +126,7 @@ jobs:
           mkdir -p "$staging/scripts"
 
           for name in "${binaries[@]}"; do
-            binary="$COMPONENT/target/$TARGET/release/$name"
+            binary="$component_dir/target/$TARGET/release/$name"
             actual_version="$("$binary" --version)"
             if [[ "$actual_version" != "$name $clean_version" ]]; then
               printf '%s --version 預期輸出 %s，實際輸出 %s\n' "$name" "$name $clean_version" "$actual_version" >&2
@@ -140,8 +143,9 @@ jobs:
           checksum_files=("${binaries[@]}")
           case "$COMPONENT" in
             edge)
-              python3 edge/tests/runtime_smoke.py "$staging/openflare-edge"
-              cp edge/vendor/owasp-crs/LICENSE "$staging/LICENSE-OWASP-CRS"
+              python3 "$component_dir/tests/runtime_smoke.py" "$staging/openflare-edge"
+              cp "$component_dir/vendor/owasp-crs/LICENSE" "$staging/LICENSE-OWASP-CRS"
+              checksum_files+=(scripts/install-openflare-edge.sh)
               ;;
             dns)
               "$staging/openflare-dns" bench --queries 1000 --concurrency 4

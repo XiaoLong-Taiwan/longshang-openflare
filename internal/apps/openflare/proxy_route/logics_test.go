@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package proxy_route
 
@@ -7,10 +7,15 @@ import (
 	"context"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/edgeconfig"
-	"github.com/Rain-kl/Wavelet/internal/repository"
+	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
+
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
+
+	cpcompute "github.com/Rain-kl/OpenFlare/internal/controlplane/compute"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,28 +27,27 @@ func setupProxyRouteTestDB(t *testing.T) func() {
 	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
 	require.NoError(t, err)
 	require.NoError(t, sqliteDB.AutoMigrate(
-		&model.ProxyRoute{},
-		&model.OpenFlarePoWPolicy{},
-		&model.Origin{},
-		&model.Zone{},
-		&model.ZoneDomain{},
-		&model.TLSCertificate{},
-		&model.PagesProject{},
+		&fixtures.ProxyRoute{},
+		&fixtures.OpenFlarePoWPolicy{},
+		&fixtures.Origin{},
+		&fixtures.Zone{},
+		&fixtures.ZoneDomain{},
+		&fixtures.TLSCertificate{},
 	))
 	db.SetDB(sqliteDB)
 	return func() { db.SetDB(nil) }
 }
 
-func createZoneDomain(t *testing.T, ctx context.Context, domain string, certID *uint) *model.ZoneDomain {
+func createZoneDomain(t *testing.T, ctx context.Context, domain string, certID *uint) *fixtures.ZoneDomain {
 	t.Helper()
-	zone := &model.Zone{Domain: "example.com"}
-	var existing model.Zone
+	zone := &fixtures.Zone{Domain: "example.com"}
+	var existing fixtures.Zone
 	if err := db.DB(ctx).Where("domain = ?", zone.Domain).First(&existing).Error; err == nil {
 		zone = &existing
 	} else {
 		require.NoError(t, db.DB(ctx).Create(zone).Error)
 	}
-	item := &model.ZoneDomain{ZoneID: zone.ID, Domain: domain, CertID: certID}
+	item := &fixtures.ZoneDomain{ZoneID: zone.ID, Domain: domain, CertID: certID}
 	require.NoError(t, db.DB(ctx).Create(item).Error)
 	return item
 }
@@ -53,20 +57,16 @@ func TestStaleFullProxyRouteUpdatePreservesOriginTimeouts(t *testing.T) {
 	ctx := context.Background()
 	const previous = `{"read_seconds":5}`
 	const current = `{"read_seconds":20}`
-	route := &model.ProxyRoute{SiteName: "stale-update", OriginTimeoutsJSON: previous}
-	require.NoError(t, repository.CreateProxyRouteRecord(ctx, route))
-	stale, err := repository.GetProxyRouteByID(ctx, route.ID)
+	route := &cpsite.ProxyRoute{SiteName: "stale-update", OriginTimeoutsJSON: previous}
+	require.NoError(t, cpsite.CreateProxyRouteRecord(ctx, route))
+	stale, err := cpsite.GetProxyRouteByID(ctx, route.ID)
 	require.NoError(t, err)
 	require.Equal(t, previous, stale.OriginTimeoutsJSON)
 	route.OriginTimeoutsJSON = current
-	require.NoError(t, repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		return repository.UpdateProxyRouteRecordTx(tx, route, true)
-	}))
+	require.NoError(t, cpsite.UpdateProxyRouteRecord(ctx, route, true))
 	stale.SiteName = "updated-by-older-client"
-	require.NoError(t, repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		return repository.UpdateProxyRouteRecordTx(tx, stale, false)
-	}))
-	saved, err := repository.GetProxyRouteByID(ctx, route.ID)
+	require.NoError(t, cpsite.UpdateProxyRouteRecord(ctx, stale, false))
+	saved, err := cpsite.GetProxyRouteByID(ctx, route.ID)
 	require.NoError(t, err)
 	assert.Equal(t, current, saved.OriginTimeoutsJSON)
 	assert.Equal(t, stale.SiteName, saved.SiteName)
@@ -116,49 +116,68 @@ func TestCreateProxyRouteHTTPSRequiresCoveringCertificate(t *testing.T) {
 }
 
 func TestPagesRouteLocksAndRevalidatesTargetProject(t *testing.T) {
-	cleanup := setupProxyRouteTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
+	conn := testdb.OpenMigratedSQLite(t)
+	ctx := t.Context()
 	domain := createZoneDomain(t, ctx, "pages.example.com", nil)
 	activeDeploymentID := uint(99)
-	project := &model.PagesProject{
-		Name:               "Pages Site",
-		Slug:               "pages-site",
-		Enabled:            true,
-		ActiveDeploymentID: &activeDeploymentID,
-	}
-	require.NoError(t, db.DB(ctx).Create(project).Error)
+	projectID := uint(901)
+	require.NoError(t, conn.Exec(`INSERT INTO of_pages_projects (id, name, slug, enabled, active_deployment_id)
+		VALUES (?, 'Pages', 'pages', true, ?)`, projectID, activeDeploymentID).Error)
 
 	view, err := CreateProxyRoute(ctx, Input{
 		SiteName:       "pages",
 		ZoneDomainIDs:  []uint{domain.ID},
 		UpstreamType:   edgeconfig.UpstreamTypePages,
-		PagesProjectID: &project.ID,
+		PagesProjectID: &projectID,
 		Enabled:        true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, view.PagesProjectID)
-	assert.Equal(t, project.ID, *view.PagesProjectID)
+	assert.Equal(t, projectID, *view.PagesProjectID)
 
-	require.NoError(t, db.DB(ctx).Delete(&model.PagesProject{}, project.ID).Error)
-	route := &model.ProxyRoute{UpstreamType: edgeconfig.UpstreamTypePages, PagesProjectID: &project.ID}
-	err = repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		return lockPagesProjectsForRouteMutation(tx, 0, route)
+	require.NoError(t, conn.Exec("DELETE FROM of_pages_projects WHERE id = ?", projectID).Error)
+	route := &cpsite.ProxyRoute{UpstreamType: edgeconfig.UpstreamTypePages, PagesProjectID: &projectID}
+	err = db.WithinTx(ctx, func(txCtx context.Context) error {
+		return lockPagesProjectsForRouteMutation(txCtx, 0, route)
 	})
 	require.EqualError(t, err, errProxyRoutePagesNotFound)
 }
 
 func TestRouteCanMoveAwayFromAlreadyMissingPagesProject(t *testing.T) {
-	cleanup := setupProxyRouteTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
+	testdb.OpenMigratedSQLite(t)
+	ctx := t.Context()
 	missingProjectID := uint(404)
-	route := &model.ProxyRoute{UpstreamType: "direct"}
+	route := &cpsite.ProxyRoute{UpstreamType: "direct"}
 
-	err := repository.WithProxyRouteTx(ctx, func(tx *gorm.DB) error {
-		return lockPagesProjectsForRouteMutation(tx, missingProjectID, route)
+	err := db.WithinTx(ctx, func(txCtx context.Context) error {
+		return lockPagesProjectsForRouteMutation(txCtx, missingProjectID, route)
 	})
 	require.NoError(t, err)
+}
+
+func TestComputeRouteBindsProjectWithoutOrigin(t *testing.T) {
+	t.Cleanup(setupProxyRouteTestDB(t))
+	ctx := t.Context()
+	require.NoError(t, db.DB(ctx).AutoMigrate(&fixtures.ComputeTarget{}, &fixtures.ComputeTargetNode{}, &fixtures.OpenFlareNodeTag{}, &fixtures.OpenFlareNodeTagBinding{}, &fixtures.ComputeProject{}))
+	project, err := cpcompute.CreateProject(ctx, 1, "compute")
+	require.NoError(t, err)
+	domain := createZoneDomain(t, ctx, "function.example.com", nil)
+	input := Input{SiteName: "function", ZoneDomainIDs: []uint{domain.ID}, Enabled: true,
+		UpstreamType: edgeconfig.UpstreamTypeCompute, OriginURL: "http://origin.example.com"}
+	_, err = CreateProxyRoute(ctx, input)
+	require.EqualError(t, err, errProxyRouteComputeProjectRequired)
+	input.ComputeProjectID = &project.ID
+	view, err := CreateProxyRoute(ctx, input)
+	require.NoError(t, err)
+	require.NotNil(t, view.ComputeProjectID)
+	require.Equal(t, project.ID, *view.ComputeProjectID)
+	require.Empty(t, view.OriginURL)
+	require.Empty(t, view.UpstreamList)
+	input.UpstreamType = edgeconfig.UpstreamTypeDirect
+	view, err = UpdateProxyRoute(ctx, view.ID, input)
+	require.NoError(t, err)
+	require.Nil(t, view.ComputeProjectID)
+	require.Equal(t, "http://origin.example.com", view.OriginURL)
 }
 
 func TestNormalizeCachePolicyDefaultsAndLegacy(t *testing.T) {

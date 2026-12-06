@@ -1,6 +1,7 @@
 # openflare — Platform Config
 # Copy this file to config.yaml and fill in your values.
 # Fields marked with <...> are required; others have sensible defaults.
+# See .env.example for equivalent Server environment variables.
 
 # Enable remote shell commands from this Server. Startup only (ENABLE_WEBSHELL).
 enable_webshell: false
@@ -18,7 +19,7 @@ app:
   session_domain: ""                             # e.g. ".yourdomain.com"
   session_age: 86400                             # Session lifetime in seconds (default: 24h)
   session_secure: false
-  session_http_only: false
+  session_http_only: true
   api_prefix: "/api"
 
 # ─── PostgreSQL ─────────────────────────────────────────────────────────────────

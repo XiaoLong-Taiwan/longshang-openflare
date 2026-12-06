@@ -7,12 +7,12 @@ OpenFlare builds on open-source software and public network datasets. We thank a
 | Project | License | Role in OpenFlare |
 | :--- | :--- | :--- |
 | **[Pingora](https://github.com/cloudflare/pingora) & [Pingap](https://github.com/vicanso/pingap)** | Apache-2.0 | Edge data-plane proxy framework and multi-tier cache implementation for `openflare-edge` |
-| **[Rathole](https://github.com/rathole-org/rathole)** | Apache-2.0 | Embedded Rust NAT-traversal tunnel engine powering `openflare-relay` and `openflared` |
+| **[Rathole](https://github.com/rathole-org/rathole)** | Apache-2.0 | Embedded Rust tunnel engine used by Edge ingress and `openflared` |
 | **[Hickory DNS](https://github.com/hickory-dns/hickory-dns)** | MIT / Apache-2.0 | Authoritative DNS server and protocol engine (`hickory-server` / `hickory-proto`) powering `openflare-dns` |
 | **[ZEN Engine (GoRules Zen)](https://github.com/gorules/zen)** | MIT | Embedded Rust business rules engine evaluating SmartDNS JDM scheduling policies in `openflare-dns` |
 | **[Trippy](https://github.com/fujiapple852/trippy)** | Apache-2.0 | Multi-protocol (ICMP/UDP/TCP) traceroute probing and raw-socket privilege isolation (`trippy-core` / `trippy-privilege`) for `openflare-probe` |
 | **[Komari](https://github.com/komari-monitor/komari)** | MIT | Reference schema for host telemetry, latency probing (`PingTask` / `PingRecord`), and remote command tasks (`Task` / `TaskResult`) |
-| **[komari-monitor-rs](https://github.com/GenshinMinecraft/komari-monitor-rs)** | WTFPL | Upstream codebase from which `openflare-probe` (`shared/probe`) was derived and modernized |
+| **[komari-monitor-rs](https://github.com/GenshinMinecraft/komari-monitor-rs)** | WTFPL | Upstream codebase from which `openflare-probe` (`components/shared/probe`) was derived and modernized |
 | **[OWASP Core Rule Set (CRS)](https://github.com/coreruleset/coreruleset) & [zentinel-modsec](https://github.com/zentinelproxy/zentinel-modsec)** | Apache-2.0 | Bundled CRS v4.30.0 attack-protection subset and pure-Rust ModSecurity rule engine for Edge WAF |
 | **[Anubis](https://github.com/TecharoHQ/anubis)** | MIT | Inspiration for client Proof-of-Work (PoW) challenge mitigation |
 
@@ -33,7 +33,7 @@ OpenFlare builds on open-source software and public network datasets. We thank a
 
 ## Attribution & License Notices
 
-- XiaoLong-Taiwan maintains longshang-openflare, a distribution based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare). This distribution uses the [Apache License 2.0](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE). See [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE) for attribution and the modification notice.
+- XiaoLong-Taiwan maintains longshang-openflare, a distribution based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare). This distribution uses the [Elastic License 2.0 (ELv2)](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE). See [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE) for attribution and the modification notice.
 - This product includes GeoLite2 data created by MaxMind, available from [https://www.maxmind.com](https://www.maxmind.com).
 - Network intelligence features use data from [bgp.tools](https://bgp.tools/) and optionally load [CAIDA AS Relationships](https://www.caida.org/catalog/datasets/as-relationships/) at runtime.
 - All third-party projects and datasets remain subject to their respective copyrights and licenses. Report missing or inaccurate attribution in [this distribution's GitHub Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues).

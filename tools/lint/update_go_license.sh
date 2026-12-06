@@ -17,7 +17,7 @@ Rules:
     the short SPDX form, preserving copyright attribution.
   - Go files without any license header receive:
       // Copyright 2026 Arctel.net
-      // SPDX-License-Identifier: Apache-2.0
+      // SPDX-License-Identifier: Elastic-2.0
   - //go:build and legacy // +build constraints stay at the top.
 
 Options:
@@ -53,12 +53,14 @@ find_go_files() {
     \( -path './.*' \
     -o -path './*-source' \
     -o -path './api/swagger' \
+    -o -path './components/*/target' \
+    -o -path './components/edge/vendor' \
     -o -path './docs' \
     -o -path './frontend/node_modules' \
     -o -path './frontend/.next' \
     -o -path './frontend/out' \
-    -o -path './internal/router/dist' \
     -o -path './internal/router/root/dist' \
+    -o -path './ref' \
     -o -path './vendor' \) -prune \
     -o -type f -name '*.go' -print
 }
@@ -80,12 +82,12 @@ close $in;
 
 my $new_only_header =
     "// Copyright 2026 Arctel.net\n" .
-    "// SPDX-License-Identifier: Apache-2.0";
+    "// SPDX-License-Identifier: Elastic-2.0";
 
 my $modified_header =
     "// Copyright 2025 linux.do\n" .
     "// Copyright 2026 Arctel.net\n" .
-    "// SPDX-License-Identifier: Apache-2.0";
+    "// SPDX-License-Identifier: Elastic-2.0";
 
 my @lines = split /\n/, $src, -1;
 my @prefix;
@@ -111,9 +113,14 @@ my $prefix = @prefix ? join("\n", @prefix) . "\n" : '';
 my $body = join "\n", @lines[$i .. $#lines];
 my $result;
 
-# --- Case 1: already has SPDX header (correct format, leave untouched) ---
-if ($body =~ m{\A(// Copyright [^\x0a]+\x0a(?:// Copyright [^\x0a]+\x0a)?// SPDX-License-Identifier: Apache-2\.0)(\x0a?)}s) {
+# --- Case 1: already has SPDX header ---
+if ($body =~ m{\A(// Copyright [^\x0a]+\x0a(?:// Copyright [^\x0a]+\x0a)?// SPDX-License-Identifier: )Elastic-2\.0(\x0a?)}s) {
     $result = $prefix . $body;
+}
+elsif ($body =~ m{\A(// Copyright [^\x0a]+\x0a(?:// Copyright [^\x0a]+\x0a)?// SPDX-License-Identifier: )Apache-2\.0(\x0a?)}s) {
+    my $updated = $body;
+    $updated =~ s{\A(// Copyright [^\x0a]+\x0a(?:// Copyright [^\x0a]+\x0a)?// SPDX-License-Identifier: )Apache-2\.0}{$1Elastic-2.0}s;
+    $result = $prefix . $updated;
 }
 # --- Case 2: legacy block-comment header (/* ... */) ---
 elsif ($body =~ m{\A(/\*.*?\*/)(\n*)}s) {
@@ -132,7 +139,7 @@ elsif ($body =~ m{\A(/\*.*?\*/)(\n*)}s) {
             $result = $prefix . $new_only_header . "\n\n" . $rest;
         } elsif ($has_linux_do && !$has_arctel && !$has_modified) {
             my $h = "// Copyright 2025 linux.do\n" .
-                    "// SPDX-License-Identifier: Apache-2.0";
+                    "// SPDX-License-Identifier: Elastic-2.0";
             $result = $prefix . $h . "\n\n" . $rest;
         } else {
             $result = $prefix . $new_only_header . "\n\n" . $rest;

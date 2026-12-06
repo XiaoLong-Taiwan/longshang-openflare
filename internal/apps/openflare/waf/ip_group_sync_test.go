@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package waf
 
@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
+	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,8 +34,8 @@ func setupIPGroupSyncTestDB(t *testing.T) func() {
 	})
 	require.NoError(t, err)
 	require.NoError(t, sqliteDB.AutoMigrate(
-		&model.OpenFlareWAFRuleGroup{},
-		&model.OpenFlareWAFIPGroup{},
+		&fixtures.OpenFlareWAFRuleGroup{},
+		&fixtures.OpenFlareWAFIPGroup{},
 	))
 
 	db.SetDB(sqliteDB)
@@ -66,6 +69,9 @@ func TestSyncIPGroupDownloadsSubscription(t *testing.T) {
 		_, _ = w.Write([]byte("203.0.113.20\n"))
 	}))
 	defer server.Close()
+	priorClient := ipGroupSubscriptionClient
+	ipGroupSubscriptionClient = server.Client()
+	t.Cleanup(func() { ipGroupSubscriptionClient = priorClient })
 
 	group, err := CreateIPGroup(ctx, IPGroupInput{
 		Name:                "subscription",
@@ -187,7 +193,7 @@ func TestIPGroupAutomaticExcludesInternalIPs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateIPGroup(automatic public IPs) error = %v", err)
 	}
-	group, err := repository.GetOpenFlareWAFIPGroupByID(ctx, view.ID)
+	group, err := cpsecurity.GetWAFIPGroupByID(ctx, view.ID)
 	if err != nil {
 		t.Fatalf("GetOpenFlareWAFIPGroupByID(%d) error = %v", view.ID, err)
 	}
@@ -202,7 +208,7 @@ func TestIPGroupAutomaticExcludesInternalIPs(t *testing.T) {
 		t.Fatalf("json.Marshal(extIPs) error = %v", err)
 	}
 	group.ExtIPs = string(extJSON)
-	if err := repository.UpdateOpenFlareWAFIPGroup(ctx, group); err != nil {
+	if err := cpsecurity.UpdateWAFIPGroup(ctx, group); err != nil {
 		t.Fatalf("UpdateOpenFlareWAFIPGroup(%d) error = %v", group.ID, err)
 	}
 
@@ -233,32 +239,32 @@ func TestListDueOpenFlareWAFIPGroups(t *testing.T) {
 	past := time.Now().UTC().Add(-time.Hour)
 	future := time.Now().UTC().Add(time.Hour)
 
-	dueAuto := &model.OpenFlareWAFIPGroup{
+	dueAuto := &cpsecurity.WAFIPGroup{
 		Name: "due auto", Type: wafIPGroupTypeAutomatic, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]", NextSyncAt: &past,
 	}
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, dueAuto))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, dueAuto))
 
-	futureAuto := &model.OpenFlareWAFIPGroup{
+	futureAuto := &cpsecurity.WAFIPGroup{
 		Name: "future auto", Type: wafIPGroupTypeAutomatic, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]", NextSyncAt: &future,
 	}
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, futureAuto))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, futureAuto))
 
-	dueSub := &model.OpenFlareWAFIPGroup{
+	dueSub := &cpsecurity.WAFIPGroup{
 		Name: "due sub", Type: wafIPGroupTypeSubscription, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]",
 		SubscriptionURL: "https://example.com/list", NextSyncAt: &past,
 	}
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, dueSub))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, dueSub))
 
-	manual := &model.OpenFlareWAFIPGroup{
+	manual := &cpsecurity.WAFIPGroup{
 		Name: "manual", Type: wafIPGroupTypeManual, Enabled: true,
 		IPList: "[]", AutoConfig: "{}", ExtIPs: "[]", NextSyncAt: &past,
 	}
-	require.NoError(t, repository.CreateOpenFlareWAFIPGroup(ctx, manual))
+	require.NoError(t, cpsecurity.CreateWAFIPGroup(ctx, manual))
 
-	groups, err := repository.ListDueOpenFlareWAFIPGroups(ctx, time.Now().UTC())
+	groups, err := cpsecurity.ListDueWAFIPGroups(ctx, time.Now().UTC())
 	require.NoError(t, err)
 	require.Len(t, groups, 2)
 	ids := []uint{groups[0].ID, groups[1].ID}
@@ -283,7 +289,7 @@ func seedWAFAccessLogs(t *testing.T, ctx context.Context, loggedAt time.Time, re
 			StatusCode: statusCode,
 		})
 	}
-	require.NoError(t, repository.InsertOpenFlareAccessLogsBatch(ctx, records))
+	require.NoError(t, cpobs.InsertAccessLogsBatch(ctx, records))
 }
 
 func TestParseIPGroupAutoConfigLookback(t *testing.T) {

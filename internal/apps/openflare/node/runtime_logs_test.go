@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
@@ -24,7 +24,7 @@ import (
 
 func TestRuntimeLogsStreamsAgentFramesAndCancelsSubscription(t *testing.T) {
 	db := setupNodePageDB(t, 1)
-	var node model.OpenFlareNode
+	var node fixtures.OpenFlareNode
 	require.NoError(t, db.First(&node).Error)
 
 	router := gin.New()
@@ -42,6 +42,7 @@ func TestRuntimeLogsStreamsAgentFramesAndCancelsSubscription(t *testing.T) {
 	defer func() { _ = response.Body.Close() }()
 	deadline, _ := ctx.Deadline()
 	require.NoError(t, agent.SetReadDeadline(deadline))
+	require.Eventually(t, func() bool { return ofws.IsAgentConnected(node.NodeID) }, time.Second, time.Millisecond)
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/nodes/%d/runtime-logs", server.URL, node.ID), nil)
 	require.NoError(t, err)

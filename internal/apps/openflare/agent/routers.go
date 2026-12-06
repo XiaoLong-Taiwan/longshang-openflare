@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package agent
 
@@ -9,16 +9,20 @@ import (
 	"net/http"
 	"strings"
 
-	ofexec "github.com/Rain-kl/Wavelet/internal/apps/openflare/exec"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/pages"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/ping"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/shared/httpx"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	_ "github.com/Rain-kl/OpenFlare/internal/controlplane/publication" // Swagger response schema.
+
+	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/ping"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/pages"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func abortAgentError(c *gin.Context, err error) bool {
@@ -94,7 +98,7 @@ func RegisterHandler(c *gin.Context) {
 
 // HeartbeatHandler records agent heartbeat state.
 // @Summary Agent 心跳上报
-// @Description 上报节点状态、指标与健康事件，返回远程控制配置与活跃配置元信息
+// @Description 上报节点状态、指标、健康事件与可选执行器容量，返回远程控制配置与活跃配置元信息
 // @Tags openflare-agent
 // @Accept json
 // @Produce json
@@ -123,6 +127,7 @@ func HeartbeatHandler(c *gin.Context) {
 	if abortAgentError(c, err) {
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, response.OK(heartbeat))
 }
 
@@ -134,7 +139,7 @@ func HeartbeatHandler(c *gin.Context) {
 // @Produce json
 // @Security AgentTokenAuth
 // @Param body body protocol.ApplyLogPayload true "应用日志"
-// @Success 200 {object} response.Any{data=model.OpenFlareApplyLog} "日志记录"
+// @Success 200 {object} response.Any{data=publication.ApplyLog} "日志记录"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 500 {object} response.Any "内部错误"
@@ -178,17 +183,21 @@ func GetPagesProjectLatestHashHandler(c *gin.Context) {
 	if !allowPagesProject(ctx, c, projectID) {
 		return
 	}
-	metadata, err := pages.GetProjectLatestPackageMetadata(ctx, projectID)
+	metadata, err := pages.GetProjectLatestPackageMetadata(ctx, publication.ActiveSiteSnapshot, projectID)
 	if abortAgentError(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, response.OK(protocol.PagesProjectLatestHashResponse{
-		ProjectID:    projectID,
-		DeploymentID: metadata.DeploymentID,
-		Hash:         metadata.Hash,
-		PackageSize:  metadata.PackageSize,
-		FileCount:    metadata.FileCount,
-		TotalSize:    metadata.TotalSize,
+		ProjectID:       projectID,
+		DeploymentID:    metadata.DeploymentID,
+		Hash:            metadata.Hash,
+		PackageSize:     metadata.PackageSize,
+		FileCount:       metadata.FileCount,
+		TotalSize:       metadata.TotalSize,
+		ReleaseSequence: metadata.ReleaseSequence,
+		ModifiedUnix:    metadata.ModifiedUnix,
+		OFPD:            metadata.OFPD,
+		OFPDRelease:     metadata.OFPDRelease,
 	}))
 }
 
@@ -226,7 +235,7 @@ func DownloadPagesProjectLatestPackageHandler(c *gin.Context) {
 		downloadPinnedPagesPackage(ctx, c, projectID, guard, span)
 		return
 	}
-	packageObj, err := pages.OpenProjectLatestPackage(ctx, projectID)
+	packageObj, err := pages.OpenProjectLatestPackage(ctx, publication.ActiveSiteSnapshot, projectID)
 	if abortAgentError(c, err) {
 		return
 	}
@@ -239,20 +248,58 @@ func DownloadPagesProjectLatestPackageHandler(c *gin.Context) {
 }
 
 func downloadPinnedPagesPackage(ctx context.Context, c *gin.Context, projectID uint, validator, span string) {
-	pkg, err := pages.OpenPinnedProjectPackage(ctx, projectID, validator, span)
-	switch {
-	case errors.Is(err, pages.ErrPackageVersionMismatch):
-		response.AbortWithError(c, http.StatusPreconditionFailed, errPagesPackageVersionMismatch)
-		return
-	case errors.Is(err, pages.ErrPackageRangeInvalid):
-		c.Header("Content-Range", pkg.ContentRange)
-		response.AbortWithError(c, http.StatusRequestedRangeNotSatisfiable, errPagesPackageRangeInvalid)
-		return
-	case errors.Is(err, pages.ErrPackageRangeUnsupported):
-		response.AbortWithError(c, http.StatusNotImplemented, errPagesPackageRangeUnsupported)
+	pkg, err := pages.OpenPinnedProjectPackage(ctx, publication.ActiveSiteSnapshot, projectID, validator, span)
+	writePinnedPagesPackage(ctx, c, pkg, err)
+}
+
+// DownloadPagesOFPDHandler streams an interval from one fixed deployment.
+// @Summary 读取固定 Pages 部署的 OFPD 区间
+// @Tags openflare-agent
+// @Produce application/octet-stream,json
+// @Security AgentTokenAuth
+// @Param project_id path int true "Pages 项目 ID"
+// @Param deployment_id path int true "固定部署 ID"
+// @Param If-Match header string true "OFPD 文件 SHA-256 强 ETag"
+// @Param Range header string false "读取内容时必填，单个明确的字节区间，最大 8 MiB"
+// @Param origin query int false "设为 1 获取固定版本的短期存储读取地址"
+// @Success 200 {object} response.Any{data=protocol.PagesOrigin} "短期存储读取地址"
+// @Success 206 {file} binary "区间的原始 OFPD 字节"
+// @Failure 400 {object} response.Any "参数错误"
+// @Failure 401 {object} response.Any "Token 无效"
+// @Failure 403 {object} response.Any "资源不在节点发布范围内"
+// @Failure 404 {object} response.Any "部署产物不可用"
+// @Failure 412 {object} response.Any "OFPD 版本校验失败"
+// @Failure 416 {object} response.Any "字节区间不符合约束"
+// @Failure 500 {object} response.Any "内部错误"
+// @Failure 501 {object} response.Any "存储后端不支持区间读取"
+// @Router /api/v1/agent/pages/projects/{project_id}/deployments/{deployment_id}/ofpd [get]
+func DownloadPagesOFPDHandler(c *gin.Context) {
+	projectID, ok := pagesUintParam(c, "project_id")
+	if !ok {
 		return
 	}
-	if abortAgentErrorWithContext(ctx, c, err) {
+	deploymentID, ok := pagesUintParam(c, "deployment_id")
+	if !ok {
+		return
+	}
+	ctx := db.WithPrimaryReads(c.Request.Context())
+	if !allowPagesProject(ctx, c, projectID) {
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	if c.Query("origin") == "1" {
+		origin, err := pages.PresignPinnedOFPD(ctx, projectID, deploymentID, c.GetHeader("If-Match"))
+		if !abortPinnedPagesError(ctx, c, pages.PinnedPackage{}, err) {
+			c.JSON(http.StatusOK, response.OK(origin))
+		}
+		return
+	}
+	pkg, err := pages.OpenPinnedOFPD(ctx, projectID, deploymentID, c.GetHeader("If-Match"), c.GetHeader("Range"))
+	writePinnedPagesPackage(ctx, c, pkg, err)
+}
+
+func writePinnedPagesPackage(ctx context.Context, c *gin.Context, pkg pages.PinnedPackage, err error) {
+	if abortPinnedPagesError(ctx, c, pkg, err) {
 		return
 	}
 	defer func() { _ = pkg.Body.Close() }()
@@ -267,12 +314,31 @@ func downloadPinnedPagesPackage(ctx context.Context, c *gin.Context, projectID u
 	c.DataFromReader(status, pkg.ContentLength, pkg.ContentType, pkg.Body, nil)
 }
 
+func abortPinnedPagesError(ctx context.Context, c *gin.Context, pkg pages.PinnedPackage, err error) bool {
+	switch {
+	case errors.Is(err, pages.ErrOFPDUnavailable):
+		response.AbortNotFound(c, errPagesDeliveryUnavailable)
+		return true
+	case errors.Is(err, pages.ErrPackageVersionMismatch):
+		response.AbortWithError(c, http.StatusPreconditionFailed, errPagesPackageVersionMismatch)
+		return true
+	case errors.Is(err, pages.ErrPackageRangeInvalid):
+		c.Header("Content-Range", pkg.ContentRange)
+		response.AbortWithError(c, http.StatusRequestedRangeNotSatisfiable, errPagesPackageRangeInvalid)
+		return true
+	case errors.Is(err, pages.ErrPackageRangeUnsupported):
+		response.AbortWithError(c, http.StatusNotImplemented, errPagesPackageRangeUnsupported)
+		return true
+	}
+	return abortAgentErrorWithContext(ctx, c, err)
+}
+
 func allowPagesProject(ctx context.Context, c *gin.Context, projectID uint) bool {
 	node, ok := NodeFromContext(c)
 	if !ok || node.Engine != enginePingora {
 		return true
 	}
-	allowed, err := pingoraPagesProjectAllowed(ctx, projectID)
+	allowed, err := pingoraPagesProjectAllowed(ctx, node.OwnerUserID, projectID)
 	if abortAgentErrorWithContext(ctx, c, err) {
 		return false
 	}
@@ -377,7 +443,16 @@ func ReportExecResultHandler(c *gin.Context) {
 	if !httpx.BindJSON(c, &payload) {
 		return
 	}
-	if err := ofexec.RecordResult(c.Request.Context(), authNode.NodeID, payload); httpx.AbortNotFoundIfMissing(c, err, "remote execution task was not found") {
+	if err := ofexec.RecordResult(c.Request.Context(), authNode.NodeID, payload); err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			response.AbortNotFound(c, "remote execution task was not found")
+		case ofexec.IsValidationError(err):
+			response.AbortBadRequest(c, err.Error())
+		default:
+			logger.ErrorF(c.Request.Context(), "[Agent] record exec result for node %s failed: %v", authNode.NodeID, err)
+			response.AbortInternal(c, "failed to record remote execution result")
+		}
 		return
 	}
 	c.JSON(http.StatusOK, response.OKNil())

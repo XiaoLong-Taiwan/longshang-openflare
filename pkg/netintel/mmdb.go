@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package netintel
 
@@ -103,7 +103,7 @@ func applyMMDBManifest(status *DatasetFileStatus, manifest *Manifest) {
 	}
 	status.SourceURL = entry.SourceURL
 	status.License = entry.License
-	if entry.Filename != "" {
+	if isDatasetFilename(entry.Filename) {
 		status.Filename = entry.Filename
 	}
 	if entry.FetchedAtUnix > 0 {

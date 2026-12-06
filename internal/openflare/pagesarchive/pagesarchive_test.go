@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package pagesarchive
 
@@ -153,6 +153,42 @@ func TestInspectAndExtractTarGz(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join(dest, "index.html")) //nolint:gosec
 	require.NoError(t, err)
 	assert.Equal(t, "<html>tar</html>", string(body))
+}
+
+func TestTarDecodedByteBudget(t *testing.T) {
+	files := map[string]string{"index.html": "ok"}
+	decodedSize := int64(len(testTar(t, files)))
+	data := testTarGz(t, files)
+
+	for _, tc := range []struct {
+		name   string
+		budget int64
+	}{
+		{name: "exact budget", budget: decodedSize},
+		{name: "header exceeds budget", budget: 511},
+		{name: "padding exceeds budget", budget: 512 + 2},
+		{name: "end marker exceeds budget", budget: decodedSize - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := Limits{MaxDecodedTarBytes: tc.budget}
+			manifest, inspectErr := InspectBytes(data, FormatTarGz, InspectOptions{Limits: limits})
+			dest := t.TempDir()
+			extractErr := ExtractBytes(data, FormatTarGz, dest, ExtractOptions{Limits: limits, EnforceLimits: true})
+			target := filepath.Join(dest, "index.html")
+			if tc.budget < decodedSize {
+				require.ErrorIs(t, inspectErr, errDecodedTarBudget)
+				require.ErrorIs(t, extractErr, errDecodedTarBudget)
+				require.NoFileExists(t, target)
+				return
+			}
+			require.NoError(t, inspectErr)
+			require.EqualValues(t, 2, manifest.TotalSize)
+			require.NoError(t, extractErr)
+			body, err := os.ReadFile(target) //nolint:gosec
+			require.NoError(t, err)
+			require.Equal(t, "ok", string(body))
+		})
+	}
 }
 
 func TestInspectTarXz(t *testing.T) {

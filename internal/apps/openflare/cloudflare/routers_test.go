@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package cloudflare
 
@@ -11,10 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,7 +57,7 @@ func TestGetGroupWithOrphanedMemberHealsAndSucceeds(t *testing.T) {
 	router.Use(response.ErrorHandlerMiddleware())
 	router.GET("/groups/:id", GetGroupHandler)
 
-	member, err := repository.GetCFPointingMemberByID(ctx, memberID)
+	member, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
@@ -73,7 +76,7 @@ func TestGetGroupWithOrphanedMemberHealsAndSucceeds(t *testing.T) {
 	}
 
 	// Verify the orphaned member has been removed
-	_, err = repository.GetCFPointingMemberByID(ctx, memberID)
+	_, err = pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err == nil {
 		t.Errorf("GetCFPointingMemberByID() should return not found after healing")
 	}
@@ -81,7 +84,7 @@ func TestGetGroupWithOrphanedMemberHealsAndSucceeds(t *testing.T) {
 
 func TestListGroupsHandlerWithMissingNodeStillSucceeds(t *testing.T) {
 	ctx, _ := setupCloudflareLogicDB(t)
-	if err := db.DB(ctx).Create(&model.CFPointingGroup{
+	if err := db.DB(ctx).Create(&fixtures.CFPointingGroup{
 		Name:          "KR",
 		PrimaryNodeID: 12,
 		ActiveNodeID:  12,
@@ -111,7 +114,7 @@ func TestListGroupsHandlerWithMissingNodeStillSucceeds(t *testing.T) {
 
 func TestGetGroupHandlerWithMissingNodeStillSucceeds(t *testing.T) {
 	ctx, _ := setupCloudflareLogicDB(t)
-	group := model.CFPointingGroup{Name: "KR", PrimaryNodeID: 12, ActiveNodeID: 12, Enabled: true}
+	group := fixtures.CFPointingGroup{Name: "KR", PrimaryNodeID: 12, ActiveNodeID: 12, Enabled: true}
 	if err := db.DB(ctx).Create(&group).Error; err != nil {
 		t.Fatalf("Create(missing-node group) error = %v", err)
 	}
@@ -144,13 +147,13 @@ func TestRoutersMoveMemberHandler(t *testing.T) {
 	restoreClient := SetClientFactoryForTest(func(string) Client { return fake })
 	t.Cleanup(restoreClient)
 
-	member, err := repository.GetCFPointingMemberByID(ctx, memberID)
+	member, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
 	sourceGroupID := member.GroupID
 
-	targetGroup := model.CFPointingGroup{
+	targetGroup := fixtures.CFPointingGroup{
 		Name:          "target-group",
 		PrimaryNodeID: 1,
 		ActiveNodeID:  1,
@@ -178,7 +181,7 @@ func TestRoutersMoveMemberHandler(t *testing.T) {
 			t.Fatalf("MoveMemberHandler body = %s, want group_id %d", rec.Body.String(), targetGroup.ID)
 		}
 
-		updated, err := repository.GetCFPointingMemberByID(ctx, memberID)
+		updated, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 		if err != nil {
 			t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 		}
@@ -244,13 +247,13 @@ func TestRoutersBatchMoveMembersHandler(t *testing.T) {
 	restoreClient := SetClientFactoryForTest(func(string) Client { return fake })
 	t.Cleanup(restoreClient)
 
-	member1, err := repository.GetCFPointingMemberByID(ctx, member1ID)
+	member1, err := pointing.GetCFPointingMemberByID(ctx, member1ID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
 	sourceGroupID := member1.GroupID
 
-	targetGroup := model.CFPointingGroup{
+	targetGroup := fixtures.CFPointingGroup{
 		Name:          "batch-move-target",
 		PrimaryNodeID: 1,
 		ActiveNodeID:  1,
@@ -260,11 +263,11 @@ func TestRoutersBatchMoveMembersHandler(t *testing.T) {
 		t.Fatalf("Create(targetGroup) error = %v", err)
 	}
 
-	domain2 := model.ZoneDomain{ZoneID: 1, Domain: "bm2.example.com"}
+	domain2 := fixtures.ZoneDomain{ZoneID: 1, Domain: "bm2.example.com"}
 	if err := db.DB(ctx).Create(&domain2).Error; err != nil {
 		t.Fatalf("Create(domain2) error = %v", err)
 	}
-	member2 := model.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: model.CFMemberSyncOK}
+	member2 := fixtures.CFPointingMember{GroupID: sourceGroupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: fixtures.CFMemberSyncOK}
 	if err := db.DB(ctx).Create(&member2).Error; err != nil {
 		t.Fatalf("Create(member2) error = %v", err)
 	}
@@ -285,7 +288,7 @@ func TestRoutersBatchMoveMembersHandler(t *testing.T) {
 		}
 
 		for _, mid := range []uint{member1.ID, member2.ID} {
-			m, err := repository.GetCFPointingMemberByID(ctx, mid)
+			m, err := pointing.GetCFPointingMemberByID(ctx, mid)
 			if err != nil {
 				t.Fatalf("GetCFPointingMemberByID(%d) error = %v", mid, err)
 			}
@@ -336,17 +339,17 @@ func TestRoutersBatchRemoveMembersHandler(t *testing.T) {
 	restoreClient := SetClientFactoryForTest(func(string) Client { return fake })
 	t.Cleanup(restoreClient)
 
-	member1, err := repository.GetCFPointingMemberByID(ctx, member1ID)
+	member1, err := pointing.GetCFPointingMemberByID(ctx, member1ID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
 	groupID := member1.GroupID
 
-	domain2 := model.ZoneDomain{ZoneID: 1, Domain: "br2.example.com"}
+	domain2 := fixtures.ZoneDomain{ZoneID: 1, Domain: "br2.example.com"}
 	if err := db.DB(ctx).Create(&domain2).Error; err != nil {
 		t.Fatalf("Create(domain2) error = %v", err)
 	}
-	member2 := model.CFPointingMember{GroupID: groupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: model.CFMemberSyncOK}
+	member2 := fixtures.CFPointingMember{GroupID: groupID, ZoneDomainID: domain2.ID, Proxied: false, SyncStatus: fixtures.CFMemberSyncOK}
 	if err := db.DB(ctx).Create(&member2).Error; err != nil {
 		t.Fatalf("Create(member2) error = %v", err)
 	}
@@ -367,7 +370,7 @@ func TestRoutersBatchRemoveMembersHandler(t *testing.T) {
 		}
 
 		for _, mid := range []uint{member1.ID, member2.ID} {
-			_, err := repository.GetCFPointingMemberByID(ctx, mid)
+			_, err := pointing.GetCFPointingMemberByID(ctx, mid)
 			if err == nil {
 				t.Errorf("member %d should have been deleted, but still found in DB", mid)
 			}
@@ -404,11 +407,11 @@ func TestSyncGroupAndMemberHandlersOwnershipAnd404(t *testing.T) {
 	})
 	t.Cleanup(restoreDispatch)
 
-	member, err := repository.GetCFPointingMemberByID(ctx, memberID)
+	member, err := pointing.GetCFPointingMemberByID(ctx, memberID)
 	if err != nil {
 		t.Fatalf("GetCFPointingMemberByID() error = %v", err)
 	}
-	otherGroup := model.CFPointingGroup{Name: "other", PrimaryNodeID: 1, ActiveNodeID: 1, Enabled: true}
+	otherGroup := fixtures.CFPointingGroup{Name: "other", PrimaryNodeID: 1, ActiveNodeID: 1, Enabled: true}
 	if err := db.DB(ctx).Create(&otherGroup).Error; err != nil {
 		t.Fatalf("Create(otherGroup) error = %v", err)
 	}
@@ -442,8 +445,8 @@ func TestCloudflareHandlersSanitizeDBErrorsAndAvoidNilPanics(t *testing.T) {
 	ctx, _ := setupCloudflareLogicDB(t)
 	db.SetDB(nil)
 
-	if _, err := repository.DNSAccountHasPointingRecords(ctx, 1); err == nil {
-		t.Fatal("DNSAccountHasPointingRecords(nil db) error = nil, want error")
+	if _, err := pointing.RemoveUnusedAccountConnection(ctx, 1); err == nil {
+		t.Fatal("RemoveUnusedAccountConnection(nil db) error = nil, want error")
 	}
 
 	gin.SetMode(gin.TestMode)

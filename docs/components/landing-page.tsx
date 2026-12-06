@@ -22,8 +22,8 @@ const copy = {
     navDocs: '阅读文档',
     github: 'GitHub',
     telegram: '上游 Telegram',
-    eyebrow: '开源自托管 · 基于 RUST PINGORA · 原生支持 CLI & MCP',
-    title: '开源自托管的',
+    eyebrow: '基于 RUST PINGORA · 原生支持 CLI & MCP',
+    title: '自托管的',
     accent: '分布式边缘网络',
     description:
       'OpenFlare 将分散在各地的服务器编排为统一的高性能边缘集群。在一个控制台内完成反向代理、SmartDNS 智能调度、边缘缓存、WAF 与 PoW 防护、内网穿透及 Pages 静态托管，路由自主，数据可控。',
@@ -61,7 +61,7 @@ const copy = {
       },
       {
         title: '安全内网穿透（Tunnels）',
-        text: '无需公网 IP 或开放入站端口，通过 Relay 中继池与 openflared 将内网 Web 与四层服务接入边缘网络。',
+        text: '无需公网 IP 或开放入站端口，通过 openflared 主动连接 Edge，将内网 Web 与 TCP/UDP 服务接入边缘网络。',
         href: '/guide/tunnel-usage',
         icon: Waypoints,
       },
@@ -94,14 +94,14 @@ const copy = {
     ctaButton: '打开快速开始',
     ctaCommunity: '加入上游 Telegram 群组',
     footerCommunity: '上游 Telegram 群组',
-    footer: '基于 Apache License 2.0 发布',
+    footer: '基于 Elastic License 2.0 发布',
   },
   en: {
     navDocs: 'Read the docs',
     github: 'GitHub',
     telegram: 'Upstream Telegram',
-    eyebrow: 'OPEN SOURCE · RUST & PINGORA · CLI & MCP',
-    title: 'Open-Source Self-Hosted',
+    eyebrow: 'SELF-HOSTED · RUST & PINGORA · CLI & MCP',
+    title: 'Self-Hosted',
     accent: 'Distributed Edge Network',
     description:
       'Orchestrate your own servers into a unified, high-performance edge cluster. Manage reverse proxies, SmartDNS traffic steering, edge caching, WAF & PoW defense, encrypted tunnels, and Pages hosting from one control plane with zero vendor lock-in.',
@@ -139,7 +139,7 @@ const copy = {
       },
       {
         title: 'Encrypted Tunnels',
-        text: 'Expose private web and TCP/UDP services through Relay pools and openflared connectors without public IPs or open inbound ports.',
+        text: 'Expose private web and TCP/UDP services by connecting openflared to Edge, without public IPs or inbound ports on private hosts.',
         href: '/en/guide/tunnel-usage',
         icon: Waypoints,
       },
@@ -172,7 +172,7 @@ const copy = {
     ctaButton: 'Open the quick start',
     ctaCommunity: 'Join the upstream Telegram group',
     footerCommunity: 'Upstream Telegram group',
-    footer: 'Released under the Apache License 2.0',
+    footer: 'Released under the Elastic License 2.0',
   },
 } as const;
 

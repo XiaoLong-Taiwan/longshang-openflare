@@ -1,0 +1,730 @@
+pub(crate) mod ofpd;
+mod releases;
+mod serving;
+pub use releases::PagesReleases;
+pub(crate) use serving::content_entry;
+#[cfg(test)]
+pub use serving::pages_resolve;
+pub use serving::{pages_api_target, serve_pages, validate};
+
+use crate::protocol::config::PagesDeployment;
+use anyhow::{bail, Context, Result};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use tokio::io::AsyncWriteExt;
+use zip::ZipArchive;
+
+const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_FILES: usize = 1000;
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApiResponse<T> {
+    #[serde(default)]
+    error_msg: String,
+    data: Option<T>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PagesLatest {
+    pub project_id: u64,
+    pub deployment_id: u64,
+    pub hash: String,
+    pub package_size: i64,
+    pub file_count: i64,
+    pub total_size: i64,
+    #[serde(default)]
+    pub release_sequence: i64,
+    #[serde(default)]
+    pub modified_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ofpd: Option<ofpd::Descriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ofpd_release: Option<ofpd::Release>,
+}
+
+impl PagesLatest {
+    pub(crate) fn validate(&self, project: u64) -> Result<()> {
+        validate_latest(project, self)
+    }
+
+    pub(crate) fn delivery(&self) -> Result<Option<ofpd::Release>> {
+        if let Some(release) = &self.ofpd_release {
+            anyhow::ensure!(
+                release.project_id == self.project_id,
+                "OFPD release project mismatch"
+            );
+            release.validate()?;
+            return Ok(Some(release.clone()));
+        }
+        let Some(descriptor) = self.ofpd.clone() else {
+            return Ok(None);
+        };
+        let release = ofpd::Release {
+            project_id: self.project_id,
+            deployment_id: self.deployment_id,
+            release_sequence: self.release_sequence,
+            modified_unix: self.modified_unix,
+            descriptor,
+            content: None,
+            read_until: None,
+            catalog_managed: false,
+        };
+        release.validate()?;
+        Ok(Some(release))
+    }
+}
+pub struct PagesSyncer {
+    base_url: String,
+    token: String,
+    client: Client,
+    pages_dir: PathBuf,
+}
+
+impl PagesSyncer {
+    pub fn new(base_url: String, token: String, client: Client, pages_dir: PathBuf) -> Self {
+        Self {
+            base_url,
+            token,
+            client,
+            pages_dir,
+        }
+    }
+
+    pub async fn ensure_project(
+        &self,
+        deployment: &PagesDeployment,
+        latest: PagesLatest,
+        verify_latest: bool,
+    ) -> Result<String> {
+        let hash = latest.hash.trim().to_owned();
+        let release = self.release_dir(deployment.project_id, &hash);
+        if release_ready(&release, &latest, &content_entry(deployment)).await {
+            return Ok(hash);
+        }
+
+        let package = self
+            .download_package(deployment.project_id, &latest)
+            .await?;
+        let project_id = deployment.project_id;
+        let deployment = deployment.clone();
+        let latest = tokio::task::spawn_blocking(move || -> Result<PagesLatest> {
+            Self::prepare_release(&package, &release, &latest, &deployment)?;
+            Ok(latest)
+        })
+        .await??;
+        if verify_latest {
+            let verify = self.fetch_latest(project_id).await?;
+            anyhow::ensure!(latest == verify, "Pages latest metadata changed while preparing the release");
+        }
+        Ok(hash)
+    }
+
+    fn prepare_release(
+        package: &Path,
+        release: &Path,
+        latest: &PagesLatest,
+        deployment: &PagesDeployment,
+    ) -> Result<()> {
+        let parent = release.parent().context("release has a parent")?;
+        let staging = tempfile::Builder::new()
+            .prefix(".release-")
+            .tempdir_in(parent)?;
+        extract_package(package, staging.path(), latest)?;
+        if !staging.path().join(content_entry(deployment)).is_file() {
+            bail!("Pages package has no entry file {}", deployment.entry_file);
+        }
+        write_marker(staging.path(), latest)?;
+        if release.exists() {
+            let _ = fs::remove_dir_all(release);
+        }
+        fs::rename(staging.path(), release).with_context(|| {
+            format!(
+                "promote Pages release {} to {}",
+                staging.path().display(),
+                release.display()
+            )
+        })
+    }
+
+    pub(crate) async fn fetch_latest(&self, project_id: u64) -> Result<PagesLatest> {
+        let response = self
+            .client
+            .get(format!(
+                "{}/api/v1/agent/pages/projects/{project_id}/latest/hash",
+                self.base_url
+            ))
+            .header("X-Agent-Token", &self.token)
+            .send()
+            .await?;
+        let latest = decode_json(response).await?;
+        validate_latest(project_id, &latest)?;
+        Ok(latest)
+    }
+
+    async fn download_package(
+        &self,
+        project_id: u64,
+        latest: &PagesLatest,
+    ) -> Result<tempfile::TempPath> {
+        let response = self
+            .client
+            .get(format!(
+                "{}/api/v1/agent/pages/projects/{project_id}/latest/package",
+                self.base_url
+            ))
+            .timeout(std::time::Duration::from_secs(300))
+            .header("X-Agent-Token", &self.token)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .header(
+                reqwest::header::IF_MATCH,
+                format!("\"{}\"", latest.hash.trim()),
+            )
+            .send()
+            .await?;
+        let response = response.error_for_status()?;
+        let releases = self
+            .pages_dir
+            .join("projects")
+            .join(project_id.to_string())
+            .join("releases");
+        tokio::fs::create_dir_all(&releases).await?;
+        let package = tempfile::Builder::new()
+            .prefix(".package-")
+            .tempfile_in(&releases)?
+            .into_temp_path();
+        stream_package(response, &package, latest).await?;
+        Ok(package)
+    }
+
+    fn release_dir(&self, project_id: u64, hash: &str) -> PathBuf {
+        self.pages_dir
+            .join("projects")
+            .join(project_id.to_string())
+            .join("releases")
+            .join(hash)
+    }
+
+    pub(crate) async fn reclaim_legacy_release(&self, project: u64) -> Result<bool> {
+        let pages = self.pages_dir.clone();
+        tokio::task::spawn_blocking(move || reclaim_legacy_release(&pages, project)).await?
+    }
+}
+
+fn reclaim_legacy_release(pages: &Path, project: u64) -> Result<bool> {
+    let mut directory = pages.to_path_buf();
+    for component in [
+        None,
+        Some("projects"),
+        Some(&project.to_string()),
+        Some("releases"),
+    ] {
+        if let Some(component) = component {
+            directory.push(component);
+        }
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => (),
+            Ok(_) => bail!("Pages legacy cache directory is not a directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let kind = entry.file_type()?;
+        if kind.is_dir() && (releases::valid_hash(name) || name.starts_with(".release-")) {
+            fs::remove_dir_all(entry.path())?;
+            return Ok(true);
+        }
+        if kind.is_file() && name.starts_with(".package-") {
+            fs::remove_file(entry.path())?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn decode_json<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Result<T> {
+    let body = response.error_for_status()?.text().await?;
+    let decoded: ApiResponse<T> = serde_json::from_str(&body)?;
+    if !decoded.error_msg.is_empty() {
+        bail!("server returned error: {}", decoded.error_msg);
+    }
+    decoded
+        .data
+        .ok_or_else(|| anyhow::anyhow!("server response has no data"))
+}
+
+fn validate_latest(project_id: u64, latest: &PagesLatest) -> Result<()> {
+    if latest.project_id != project_id
+        || latest.deployment_id == 0
+        || !releases::valid_hash(latest.hash.trim())
+        || latest.package_size <= 0
+        || latest.file_count <= 0
+        || latest.total_size < 0
+        || latest.package_size as u64 > MAX_PACKAGE_BYTES
+        || latest.file_count as usize > MAX_FILES
+        || latest.total_size as u64 > MAX_TOTAL_BYTES
+    {
+        bail!("invalid Pages latest metadata");
+    }
+    Ok(())
+}
+
+async fn stream_package(
+    response: reqwest::Response,
+    package: &Path,
+    latest: &PagesLatest,
+) -> Result<()> {
+    let mut file = tokio::fs::File::create(package).await?;
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    let mut stream = response;
+    while let Some(chunk) = stream.chunk().await? {
+        if chunk.len() as u64 > MAX_PACKAGE_BYTES.saturating_sub(written) {
+            bail!("Pages package exceeds the 2 GiB limit");
+        }
+        file.write_all(&chunk).await?;
+        hasher.update(&chunk);
+        written += chunk.len() as u64;
+    }
+    file.flush().await?;
+    if written != latest.package_size.unsigned_abs() {
+        bail!("Pages package size does not match metadata");
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != latest.hash.trim() {
+        bail!("Pages package SHA-256 mismatch");
+    }
+    Ok(())
+}
+
+async fn release_ready(release: &Path, latest: &PagesLatest, entry: &Path) -> bool {
+    let Ok(marker) = tokio::fs::read_to_string(release.join(".openflare-pages.json")).await else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_str::<PagesLatest>(&marker) else {
+        return false;
+    };
+    marker.hash == latest.hash
+        && marker.package_size == latest.package_size
+        && marker.file_count == latest.file_count
+        && tokio::fs::metadata(release.join(entry))
+            .await
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
+fn write_marker(release: &Path, latest: &PagesLatest) -> Result<()> {
+    fs::write(
+        release.join(".openflare-pages.json"),
+        serde_json::to_vec(latest)?,
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveFormat {
+    Zip,
+    Tar,
+    TarGz,
+    TarXz,
+    TarBz2,
+    SevenZip,
+}
+
+fn detect_format(package: &Path) -> Result<ArchiveFormat> {
+    let mut file = File::open(package)?;
+    let mut head = vec![0u8; 512];
+    let read = file.read(&mut head)?;
+    head.truncate(read);
+    if head.starts_with(b"PK\x03\x04") {
+        return Ok(ArchiveFormat::Zip);
+    }
+    if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Ok(ArchiveFormat::SevenZip);
+    }
+    if head.starts_with(b"\xfd7zXZ\x00") {
+        return Ok(ArchiveFormat::TarXz);
+    }
+    if head.starts_with(b"\x1f\x8b") {
+        return Ok(ArchiveFormat::TarGz);
+    }
+    if head.starts_with(b"BZh") {
+        return Ok(ArchiveFormat::TarBz2);
+    }
+    if head.len() >= 262 && &head[257..262] == b"ustar" {
+        return Ok(ArchiveFormat::Tar);
+    }
+    bail!("unsupported Pages package format")
+}
+
+fn extract_package(package: &Path, destination: &Path, latest: &PagesLatest) -> Result<()> {
+    match detect_format(package)? {
+        ArchiveFormat::Zip => extract_zip(package, destination, latest),
+        ArchiveFormat::Tar => extract_tar(|| File::open(package), destination, latest),
+        ArchiveFormat::TarGz => extract_tar(
+            || File::open(package).map(flate2::read::GzDecoder::new),
+            destination,
+            latest,
+        ),
+        ArchiveFormat::TarXz => extract_tar(
+            || File::open(package).map(xz2::read::XzDecoder::new),
+            destination,
+            latest,
+        ),
+        ArchiveFormat::TarBz2 => extract_tar(
+            || File::open(package).map(bzip2::read::BzDecoder::new),
+            destination,
+            latest,
+        ),
+        ArchiveFormat::SevenZip => extract_7z(package, destination, latest),
+    }
+}
+
+fn extract_zip(package: &Path, destination: &Path, latest: &PagesLatest) -> Result<()> {
+    let file = File::open(package)?;
+    let mut archive = ZipArchive::new(file)?;
+    let mut names = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index)?;
+        if entry.is_symlink() {
+            bail!("Pages ZIP archive contains a symbolic link");
+        }
+        if !entry.is_dir() {
+            names.push(
+                entry
+                    .name()
+                    .context("read Pages ZIP entry name")?
+                    .into_owned(),
+            );
+        }
+    }
+    let metadata_file_count = latest.file_count.unsigned_abs() as usize;
+    if names.len() != metadata_file_count {
+        bail!(
+            "Pages archive file count {} does not match metadata {}",
+            names.len(),
+            metadata_file_count
+        );
+    }
+    let common_root = common_root(&names)?;
+    let mut measured = MeasuredFiles::default();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().context("read Pages ZIP entry name")?;
+        let relative = strip_common_root(&name, &common_root)?;
+        if let Some(parent) = Path::new(&relative).parent() {
+            fs::create_dir_all(destination.join(parent))?;
+        }
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .open(destination.join(&relative))?;
+        let written = copy_limited(&mut entry, &mut output, latest)?;
+        measured.record(&relative, written)?;
+    }
+    measured.finish(latest)
+}
+
+fn extract_tar<R: Read>(
+    open: impl Fn() -> std::io::Result<R>,
+    destination: &Path,
+    latest: &PagesLatest,
+) -> Result<()> {
+    let mut names = Vec::new();
+    let mut scan = tar::Archive::new(open()?);
+    for entry in scan.entries()? {
+        let entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            continue;
+        }
+        anyhow::ensure!(
+            kind.is_file(),
+            "Pages tar archive contains a non-regular file"
+        );
+        let name = entry
+            .path()?
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_owned();
+        safe_relative(&name)?;
+        names.push(name);
+        anyhow::ensure!(
+            names.len() <= MAX_FILES,
+            "Pages archive exceeds file count limit"
+        );
+    }
+    let common_root = common_root(&names)?;
+    let mut archive = tar::Archive::new(open()?);
+    let mut measured = MeasuredFiles::default();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_dir() {
+            continue;
+        }
+        let name = entry
+            .path()?
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_owned();
+        let relative = strip_common_root(&name, &common_root)?;
+        if let Some(parent) = Path::new(&relative).parent() {
+            fs::create_dir_all(destination.join(parent))?;
+        }
+        let mut output = File::options()
+            .write(true)
+            .create_new(true)
+            .open(destination.join(&relative))?;
+        let written = copy_limited(&mut entry, &mut output, latest)?;
+        measured.record(&relative, written)?;
+    }
+    measured.finish(latest)
+}
+
+fn extract_7z(package: &Path, destination: &Path, latest: &PagesLatest) -> Result<()> {
+    let mut reader = sevenz_rust::SevenZReader::open(package, sevenz_rust::Password::empty())
+        .map_err(|error| anyhow::anyhow!("open 7z Pages package: {error}"))?;
+    let mut measured = MeasuredFiles::default();
+    let mut names = Vec::new();
+    let archive = reader.archive().clone();
+    for entry in archive.files {
+        if !entry.is_directory() && !entry.is_anti_item {
+            names.push(entry.name);
+        }
+    }
+    let common_root = common_root(&names)?;
+    reader
+        .for_each_entries(|entry, input| {
+            let result: anyhow::Result<bool> = (|| {
+                if entry.is_directory() || entry.is_anti_item {
+                    return Ok(true);
+                }
+                let relative = strip_common_root(&entry.name, &common_root)?;
+                if let Some(parent) = Path::new(&relative).parent() {
+                    if let Err(error) = fs::create_dir_all(destination.join(parent)) {
+                        return Err(error.into());
+                    }
+                }
+                let mut output = File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(destination.join(&relative))?;
+                let written = copy_limited(input, &mut output, latest)?;
+                measured.record(&relative, written)?;
+                Ok(true)
+            })();
+            result.map_err(|error| sevenz_rust::Error::other(error.to_string()))
+        })
+        .map_err(|error| anyhow::anyhow!("extract 7z Pages package: {error}"))?;
+    measured.finish(latest)
+}
+
+#[derive(Default)]
+struct MeasuredFiles {
+    count: usize,
+    total: u64,
+}
+
+impl MeasuredFiles {
+    fn record(&mut self, relative: &str, written: u64) -> Result<()> {
+        if written > MAX_FILE_BYTES || self.total.saturating_add(written) > MAX_TOTAL_BYTES {
+            bail!("Pages archive exceeds byte limits");
+        }
+        self.count += 1;
+        self.total += written;
+        if self.count > MAX_FILES {
+            bail!("Pages archive exceeds file count limit");
+        }
+        if relative == ".openflare-pages.json" {
+            bail!("Pages archive contains the reserved marker file");
+        }
+        Ok(())
+    }
+
+    fn finish(&self, latest: &PagesLatest) -> Result<()> {
+        if self.count as i64 != latest.file_count || self.total as i64 != latest.total_size {
+            bail!("Pages archive metadata does not match extracted files");
+        }
+        Ok(())
+    }
+}
+
+fn copy_limited<R: Read + ?Sized, W: Write>(
+    source: &mut R,
+    output: &mut W,
+    latest: &PagesLatest,
+) -> Result<u64> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut written = 0u64;
+    loop {
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        written += read as u64;
+        if written > MAX_FILE_BYTES
+            || written > latest.total_size.unsigned_abs()
+            || written > latest.file_count.unsigned_abs() * MAX_FILE_BYTES
+        {
+            bail!("Pages archive file exceeds size limits");
+        }
+        output.write_all(&buffer[..read])?;
+    }
+    if written > latest.total_size.unsigned_abs() {
+        bail!("Pages archive file exceeds total size");
+    }
+    Ok(written)
+}
+
+fn common_root(names: &[String]) -> Result<String> {
+    let Some(first) = names
+        .first()
+        .and_then(|name| name.split_once('/').map(|(first, _)| first))
+    else {
+        return Ok(String::new());
+    };
+    if first.is_empty()
+        || !names.iter().all(|name| {
+            name.split_once('/')
+                .is_some_and(|(prefix, _)| prefix == first)
+        })
+    {
+        return Ok(String::new());
+    }
+    Ok(format!("{first}/"))
+}
+
+fn strip_common_root(name: &str, common_root: &str) -> Result<String> {
+    let value = if common_root.is_empty() {
+        name
+    } else {
+        name.strip_prefix(common_root)
+            .context("archive path lost its common directory")?
+    };
+    let relative = safe_relative(value)?;
+    if relative.is_empty() {
+        bail!("Pages archive contains an empty file path");
+    }
+    Ok(relative.to_owned())
+}
+
+fn safe_relative(value: &str) -> Result<&str> {
+    if value.contains('\\') || value.contains('\0') || value.starts_with('/') {
+        bail!("unsafe Pages archive path");
+    }
+    for segment in value.split('/') {
+        if segment == ".." || segment.is_empty() && value.len() > 1 {
+            bail!("unsafe Pages archive path");
+        }
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reclaim_removes_only_materialized_pages_artifacts() {
+        let state = tempfile::tempdir().unwrap();
+        let pages = state.path().join("pages");
+        let releases = pages.join("projects/17/releases");
+        fs::create_dir_all(&releases).unwrap();
+        let old = releases.join("a".repeat(64));
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("index.html"), "old").unwrap();
+        let part = releases.join(".package-partial");
+        fs::write(&part, "partial").unwrap();
+        let staging = releases.join(".release-partial");
+        fs::create_dir(&staging).unwrap();
+        let other = releases.join("b".repeat(64));
+        let outside = state.path().join("preserved");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &other).unwrap();
+        fs::write(pages.join("ofpd-releases.json"), b"{}").unwrap();
+
+        for _ in 0..3 {
+            assert!(reclaim_legacy_release(&pages, 17).unwrap());
+        }
+        assert!(!reclaim_legacy_release(&pages, 17).unwrap());
+        assert!(!old.exists() && !part.exists() && !staging.exists());
+        assert!(other.is_symlink() && outside.is_dir());
+        assert!(pages.join("ofpd-releases.json").is_file());
+    }
+
+    #[test]
+    fn safe_relative_rejects_traversal_and_absolute_paths() {
+        assert_eq!(safe_relative("assets/app.js").unwrap(), "assets/app.js");
+        assert!(safe_relative("../escape").is_err());
+        assert!(safe_relative("/etc/passwd").is_err());
+        assert!(safe_relative("a\\b").is_err());
+    }
+
+    #[test]
+    fn validates_latest_metadata_bounds() {
+        let latest = PagesLatest {
+            project_id: 7,
+            deployment_id: 1,
+            hash: "a".repeat(64),
+            package_size: 10,
+            file_count: 1,
+            total_size: 5,
+            release_sequence: 0,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        assert!(validate_latest(7, &latest).is_ok());
+        assert!(validate_latest(8, &latest).is_err());
+    }
+
+    #[test]
+    fn extracts_zip_directories_without_counting_them_as_files() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("site.zip");
+        let destination = root.path().join("site");
+        fs::create_dir_all(&destination).unwrap();
+
+        let mut archive = zip::ZipWriter::new(File::create(&package).unwrap());
+        archive
+            .add_directory::<_, ()>("site/assets/", Default::default())
+            .unwrap();
+        archive
+            .start_file(
+                "site/index.html",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        archive.write_all(b"site").unwrap();
+        archive.finish().unwrap();
+
+        let latest = PagesLatest {
+            project_id: 7,
+            deployment_id: 1,
+            hash: "a".repeat(64),
+            package_size: 0,
+            file_count: 1,
+            total_size: 4,
+            release_sequence: 0,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        extract_zip(&package, &destination, &latest).unwrap();
+        assert_eq!(fs::read(destination.join("index.html")).unwrap(), b"site");
+    }
+}

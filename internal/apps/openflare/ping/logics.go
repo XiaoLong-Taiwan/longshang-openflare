@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package ping manages latency probe task scheduling, result ingestion, and node latency analytics.
 package ping
@@ -12,11 +12,14 @@ import (
 	"strings"
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -122,34 +125,37 @@ type NodePingRecordsView struct {
 	Records []PingRecordView    `json:"records"`
 }
 
+// OpenFlarePingTask exposes nodeops.OpenFlarePingTask for same-package Swagger annotations.
+type OpenFlarePingTask = nodeops.OpenFlarePingTask // @name model.OpenFlarePingTask
+
 // ListTasks returns all configured ping tasks ordered by weight ASC, id ASC.
-func ListTasks(ctx context.Context) ([]*model.OpenFlarePingTask, error) {
-	tasks, err := repository.ListOpenFlarePingTasks(ctx)
+func ListTasks(ctx context.Context) ([]*nodeops.OpenFlarePingTask, error) {
+	tasks, err := nodeops.ListOpenFlarePingTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, task := range tasks {
 		if task.Clients == nil {
-			task.Clients = model.StringSliceJSON{}
+			task.Clients = nodeops.StringSliceJSON{}
 		}
 	}
 	return tasks, nil
 }
 
 // GetTask returns one ping task by ID.
-func GetTask(ctx context.Context, id uint) (*model.OpenFlarePingTask, error) {
-	task, err := repository.GetOpenFlarePingTaskByID(ctx, id)
+func GetTask(ctx context.Context, id uint) (*nodeops.OpenFlarePingTask, error) {
+	task, err := nodeops.GetOpenFlarePingTaskByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if task.Clients == nil {
-		task.Clients = model.StringSliceJSON{}
+		task.Clients = nodeops.StringSliceJSON{}
 	}
 	return task, nil
 }
 
 // CreateTask validates and persists a new ping task, then reloads the scheduler.
-func CreateTask(ctx context.Context, input TaskInput) (*model.OpenFlarePingTask, error) {
+func CreateTask(ctx context.Context, input TaskInput) (*nodeops.OpenFlarePingTask, error) {
 	if input.Interval == 0 {
 		input.Interval = defaultPingIntervalSeconds
 	}
@@ -157,15 +163,15 @@ func CreateTask(ctx context.Context, input TaskInput) (*model.OpenFlarePingTask,
 	if err != nil {
 		return nil, err
 	}
-	task := &model.OpenFlarePingTask{
+	task := &nodeops.OpenFlarePingTask{
 		Name:      normalized.Name,
-		Clients:   model.StringSliceJSON(normalized.Clients),
+		Clients:   nodeops.StringSliceJSON(normalized.Clients),
 		DefaultOn: normalized.DefaultOn,
 		Type:      normalized.Type,
 		Target:    normalized.Target,
 		Interval:  normalized.Interval,
 	}
-	if err := repository.CreateOpenFlarePingTask(ctx, task); err != nil {
+	if err := nodeops.CreateOpenFlarePingTask(ctx, task); err != nil {
 		return nil, err
 	}
 	ofws.NotifyPingScheduleChanged(ctx)
@@ -173,7 +179,7 @@ func CreateTask(ctx context.Context, input TaskInput) (*model.OpenFlarePingTask,
 }
 
 // UpdateTask updates a single ping task by ID and reloads the scheduler.
-func UpdateTask(ctx context.Context, id uint, input TaskInput) (*model.OpenFlarePingTask, error) {
+func UpdateTask(ctx context.Context, id uint, input TaskInput) (*nodeops.OpenFlarePingTask, error) {
 	if id == 0 {
 		return nil, newValidationError(errPingTaskIDInvalid)
 	}
@@ -181,16 +187,16 @@ func UpdateTask(ctx context.Context, id uint, input TaskInput) (*model.OpenFlare
 	if err != nil {
 		return nil, err
 	}
-	task := &model.OpenFlarePingTask{
+	task := &nodeops.OpenFlarePingTask{
 		ID:        id,
 		Name:      normalized.Name,
-		Clients:   model.StringSliceJSON(normalized.Clients),
+		Clients:   nodeops.StringSliceJSON(normalized.Clients),
 		DefaultOn: normalized.DefaultOn,
 		Type:      normalized.Type,
 		Target:    normalized.Target,
 		Interval:  normalized.Interval,
 	}
-	if err := repository.UpdateOpenFlarePingTasks(ctx, []*model.OpenFlarePingTask{task}); err != nil {
+	if err := nodeops.UpdateOpenFlarePingTasks(ctx, []*nodeops.OpenFlarePingTask{task}); err != nil {
 		return nil, err
 	}
 	ofws.NotifyPingScheduleChanged(ctx)
@@ -198,11 +204,11 @@ func UpdateTask(ctx context.Context, id uint, input TaskInput) (*model.OpenFlare
 }
 
 // UpdateTasks batch updates multiple ping tasks atomically and reloads the scheduler.
-func UpdateTasks(ctx context.Context, inputs []TaskUpdateInput) ([]*model.OpenFlarePingTask, error) {
+func UpdateTasks(ctx context.Context, inputs []TaskUpdateInput) ([]*nodeops.OpenFlarePingTask, error) {
 	if len(inputs) == 0 {
 		return nil, newValidationError(errPingTaskBatchRequired)
 	}
-	models := make([]*model.OpenFlarePingTask, 0, len(inputs))
+	models := make([]*nodeops.OpenFlarePingTask, 0, len(inputs))
 	for _, item := range inputs {
 		if item.ID == 0 {
 			return nil, newValidationError(errPingTaskIDInvalid)
@@ -218,17 +224,17 @@ func UpdateTasks(ctx context.Context, inputs []TaskUpdateInput) ([]*model.OpenFl
 		if err != nil {
 			return nil, err
 		}
-		models = append(models, &model.OpenFlarePingTask{
+		models = append(models, &nodeops.OpenFlarePingTask{
 			ID:        item.ID,
 			Name:      normalized.Name,
-			Clients:   model.StringSliceJSON(normalized.Clients),
+			Clients:   nodeops.StringSliceJSON(normalized.Clients),
 			DefaultOn: normalized.DefaultOn,
 			Type:      normalized.Type,
 			Target:    normalized.Target,
 			Interval:  normalized.Interval,
 		})
 	}
-	if err := repository.UpdateOpenFlarePingTasks(ctx, models); err != nil {
+	if err := nodeops.UpdateOpenFlarePingTasks(ctx, models); err != nil {
 		return nil, err
 	}
 	ofws.NotifyPingScheduleChanged(ctx)
@@ -241,10 +247,10 @@ func DeleteTasks(ctx context.Context, ids []uint) (int64, error) {
 	if len(uniqueIDs) == 0 {
 		return 0, newValidationError(errPingTaskIDsRequired)
 	}
-	if _, err := repository.DeleteOpenFlarePingRecordsByTaskIDs(ctx, uniqueIDs); err != nil {
+	if _, err := nodeops.DeleteOpenFlarePingRecordsByTaskIDs(ctx, uniqueIDs); err != nil {
 		logger.WarnF(ctx, "[Ping] failed to purge ping records for deleted tasks %v: %v", uniqueIDs, err)
 	}
-	deleted, err := repository.DeleteOpenFlarePingTasks(ctx, uniqueIDs)
+	deleted, err := nodeops.DeleteOpenFlarePingTasks(ctx, uniqueIDs)
 	if err != nil {
 		return 0, err
 	}
@@ -262,7 +268,7 @@ func ReorderTasks(ctx context.Context, weights map[uint]int) error {
 			return newValidationError(errPingTaskWeightIDInvalid)
 		}
 	}
-	if err := repository.ReorderOpenFlarePingTasks(ctx, weights); err != nil {
+	if err := nodeops.ReorderOpenFlarePingTasks(ctx, weights); err != nil {
 		return err
 	}
 	ofws.NotifyPingScheduleChanged(ctx)
@@ -287,7 +293,7 @@ func RecordResultWithError(ctx context.Context, nodeID string, payload protocol.
 	if value < -1 {
 		value = -1
 	}
-	return repository.InsertOpenFlarePingRecord(ctx, &model.OpenFlarePingRecord{
+	return nodeops.InsertOpenFlarePingRecord(ctx, &model.OpenFlarePingRecord{
 		NodeID:     nodeID,
 		TaskID:     uint(payload.TaskID),
 		RecordedAt: recordedAt,
@@ -301,7 +307,7 @@ func AttachNewNode(ctx context.Context, nodeID string) {
 	if nodeID == "" {
 		return
 	}
-	if err := repository.AttachNodeToDefaultOnPingTasks(ctx, nodeID); err != nil {
+	if err := nodeops.AttachNodeToDefaultOnPingTasks(ctx, nodeID); err != nil {
 		logger.WarnF(ctx, "[Ping] failed to attach node %s to default_on ping tasks: %v", nodeID, err)
 		return
 	}
@@ -314,7 +320,7 @@ func DetachDeletedNode(ctx context.Context, nodeID string) {
 	if nodeID == "" {
 		return
 	}
-	if err := repository.RemoveNodeFromAllPingTasks(ctx, nodeID); err != nil {
+	if err := nodeops.RemoveNodeFromAllPingTasks(ctx, nodeID); err != nil {
 		logger.WarnF(ctx, "[Ping] failed to detach deleted node %s from ping tasks: %v", nodeID, err)
 		return
 	}
@@ -323,7 +329,7 @@ func DetachDeletedNode(ctx context.Context, nodeID string) {
 
 // GetNodePingRecords returns bound ping tasks with unsampled statistics and downsampled series for a node.
 func GetNodePingRecords(ctx context.Context, nodeRecordID uint, query NodePingRecordsQuery) (*NodePingRecordsView, error) {
-	node, err := repository.GetOpenFlareNodeByID(ctx, nodeRecordID)
+	node, err := cpnode.GetNodeByID(ctx, nodeRecordID)
 	if err != nil {
 		return nil, err
 	}
@@ -332,12 +338,12 @@ func GetNodePingRecords(ctx context.Context, nodeRecordID uint, query NodePingRe
 	now := time.Now().UTC()
 	since := now.Add(-time.Duration(hours) * time.Hour)
 
-	allTasks, err := repository.ListOpenFlarePingTasks(ctx)
+	allTasks, err := nodeops.ListOpenFlarePingTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
-	relevantTasks := make([]*model.OpenFlarePingTask, 0, len(allTasks))
-	taskByID := make(map[uint]*model.OpenFlarePingTask, len(allTasks))
+	relevantTasks := make([]*nodeops.OpenFlarePingTask, 0, len(allTasks))
+	taskByID := make(map[uint]*nodeops.OpenFlarePingTask, len(allTasks))
 	for _, task := range allTasks {
 		if query.TaskID > 0 {
 			if task.ID == query.TaskID {
@@ -352,7 +358,7 @@ func GetNodePingRecords(ctx context.Context, nodeRecordID uint, query NodePingRe
 		}
 	}
 
-	rawRecords, err := repository.ListOpenFlarePingRecords(ctx, node.NodeID, query.TaskID, since, maxPingRawQueryRows)
+	rawRecords, err := nodeops.ListOpenFlarePingRecords(ctx, node.NodeID, query.TaskID, since, maxPingRawQueryRows)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +406,7 @@ func GetNodePingRecords(ctx context.Context, nodeRecordID uint, query NodePingRe
 	}, nil
 }
 
-func computeTaskStats(task *model.OpenFlarePingTask, records []*model.OpenFlarePingRecord) PingTaskStatsView {
+func computeTaskStats(task *nodeops.OpenFlarePingTask, records []*model.OpenFlarePingRecord) PingTaskStatsView {
 	stats := PingTaskStatsView{
 		ID:       task.ID,
 		Name:     task.Name,

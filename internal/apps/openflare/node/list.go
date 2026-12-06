@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package node
 
@@ -9,9 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -72,7 +71,7 @@ func normalizeListQuery(query ListQuery) (ListQuery, error) {
 		return query, errBadListQuery
 	}
 	switch query.NodeType {
-	case "", nodeTypeEdgeNode:
+	case "", nodeTypeEdgeNode, cpnode.OpenFlareComputeNodeType:
 	default:
 		return query, errBadListQuery
 	}
@@ -86,7 +85,7 @@ func ListPage(ctx context.Context, input ListQuery) (*ListResult, error) {
 		return nil, err
 	}
 	now := time.Now()
-	nodes, total, err := repository.ListOpenFlareNodePage(ctx, model.OpenFlareNodeListQuery{
+	nodes, total, err := cpnode.ListNodePage(ctx, cpnode.OpenFlareNodeListQuery{
 		Page: query.Page, PageSize: query.PageSize, Search: query.Search, Status: query.Status, NodeType: query.NodeType, Now: now,
 	})
 	if err != nil {
@@ -108,11 +107,11 @@ func ListPage(ctx context.Context, input ListQuery) (*ListResult, error) {
 
 // GetNode returns a single node with the same latest apply metadata as the list.
 func GetNode(ctx context.Context, id uint) (*View, error) {
-	node, err := repository.GetOpenFlareNodeByID(ctx, id)
+	node, err := cpnode.GetNodeByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	views, err := buildNodeViews(ctx, []model.OpenFlareNode{*node}, time.Now())
+	views, err := buildNodeViews(ctx, []cpnode.OpenFlareNode{*node}, time.Now())
 	if err != nil {
 		return nil, err
 	}

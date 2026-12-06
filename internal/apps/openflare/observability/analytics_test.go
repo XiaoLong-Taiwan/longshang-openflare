@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package observability
 
@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	db "github.com/Rain-kl/Wavelet/internal/infra/persistence"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	analyticsmodel "github.com/Rain-kl/Wavelet/internal/model/analytics"
-	"github.com/Rain-kl/Wavelet/internal/repository/logstore"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/model"
+	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -161,16 +161,19 @@ func TestBuildCapacityTrendPointsFromHourlyFillsBuckets(t *testing.T) {
 	}
 }
 
-func TestEmptyNetworkTrendPointsHas24Buckets(t *testing.T) {
+func TestAccessLogTrendsAlignEmptyBuckets(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 7, 10, 9, 30, 0, 0, time.UTC)
-	points := emptyNetworkTrendPoints(now)
-	if len(points) != observabilityTrendBuckets {
-		t.Fatalf("len(points) = %d, want %d", len(points), observabilityTrendBuckets)
+	traffic, network := buildAccessLogTrends(t.Context(), now, "missing", now.Add(-24*time.Hour))
+	if len(traffic) != 24 || len(network) != 24 {
+		t.Fatalf("got %d traffic and %d network buckets, want 24 each", len(traffic), len(network))
 	}
-	if !points[0].BucketStartedAt.Before(points[len(points)-1].BucketStartedAt) {
-		t.Fatalf("bucket order invalid: first=%v last=%v", points[0].BucketStartedAt, points[len(points)-1].BucketStartedAt)
+	for i, point := range network {
+		want := now.Truncate(time.Hour).Add(time.Duration(i-23) * time.Hour)
+		if !point.BucketStartedAt.Equal(want) || !traffic[i].BucketStartedAt.Equal(want) {
+			t.Fatalf("bucket %d network=%v traffic=%v, want %v", i, point.BucketStartedAt, traffic[i].BucketStartedAt, want)
+		}
 	}
 }
 

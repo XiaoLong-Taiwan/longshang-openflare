@@ -1,6 +1,8 @@
-# Wavelet Frontend
+# OpenFlare Frontend
 
-Modern frontend application for the Wavelet scaffold framework.
+Web console frontend for the OpenFlare distributed edge gateway, SmartDNS, tunnel, and compute control plane.
+
+> **Modified distribution.** XiaoLong-Taiwan maintains longshang-openflare and has modified upstream OpenFlare. See [NOTICE](../NOTICE) and the [Elastic License 2.0](../LICENSE).
 
 [中文](./README_zh.md) | English
 

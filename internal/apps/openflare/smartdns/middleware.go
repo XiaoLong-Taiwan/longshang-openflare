@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package smartdns
 
@@ -9,11 +9,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	cpdns "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/smartdns"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -32,7 +31,8 @@ func DNSInstanceRegisterAuth() gin.HandlerFunc {
 		ctx := c.Request.Context()
 		accessTok := extractDNSToken(c, protocol.HeaderDNSToken)
 		if accessTok != "" {
-			if inst, err := repository.GetDNSInstanceByAccessToken(ctx, accessTok); err == nil && inst != nil {
+			inst, err := cpdns.AuthenticateInstance(ctx, accessTok)
+			if err == nil {
 				if inst.IsQuarantined() {
 					c.Header(dnsQuarantinedHeader, dnsQuarantinedHeaderTrue)
 					response.AbortForbidden(c, errInstanceQuarantined)
@@ -41,6 +41,9 @@ func DNSInstanceRegisterAuth() gin.HandlerFunc {
 				c.Set(dnsInstanceContextKey, inst)
 				c.Next()
 				return
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				logger.ErrorF(ctx, "[SmartDNS] authenticate registration instance failed: %v", err)
 			}
 		}
 
@@ -66,7 +69,7 @@ func DNSInstanceAuth() gin.HandlerFunc {
 			response.AbortUnauthorized(c, errTokenInvalid)
 			return
 		}
-		inst, err := repository.GetDNSInstanceByAccessToken(ctx, token)
+		inst, err := cpdns.AuthenticateInstance(ctx, token)
 		if err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
 				logger.ErrorF(ctx, "[SmartDNS] authenticate instance failed: %v", err)
@@ -88,12 +91,12 @@ func DNSInstanceAuth() gin.HandlerFunc {
 }
 
 // InstanceFromContext returns the authenticated SmartDNS instance from Gin context.
-func InstanceFromContext(c *gin.Context) (*model.OpenFlareDNSInstance, bool) {
+func InstanceFromContext(c *gin.Context) (*cpdns.InstanceSession, bool) {
 	v, ok := c.Get(dnsInstanceContextKey)
 	if !ok {
 		return nil, false
 	}
-	inst, ok := v.(*model.OpenFlareDNSInstance)
+	inst, ok := v.(*cpdns.InstanceSession)
 	return inst, ok
 }
 
@@ -105,9 +108,6 @@ func extractDNSToken(c *gin.Context, header string) string {
 		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 			return strings.TrimSpace(auth[7:])
 		}
-	}
-	if q := strings.TrimSpace(c.Query("token")); q != "" {
-		return q
 	}
 	return ""
 }

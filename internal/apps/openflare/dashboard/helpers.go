@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package dashboard provides helper utilities for dashboard API handlers.
 package dashboard
@@ -7,8 +7,8 @@ package dashboard
 import (
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
 )
 
 const (
@@ -24,22 +24,20 @@ const (
 	highStorageUsagePercentThreshold = 85
 )
 
-func computeNodeStatus(node *model.OpenFlareNode) string {
+func computeNodeStatus(node *cpnode.OpenFlareNode) string {
 	if node == nil {
 		return nodeStatusOffline
 	}
 	if node.LastSeenAt == nil || node.LastSeenAt.IsZero() {
 		return nodeStatusPending
 	}
-	// 默认离线阈值 60 秒（与 node_offline_threshold 默认一致）
-	threshold := 60 * time.Second
-	if time.Since(*node.LastSeenAt) > threshold {
+	if time.Since(*node.LastSeenAt) > cpnode.OpenFlareNodeHeartbeatTimeout {
 		return nodeStatusOffline
 	}
 	return nodeStatusOnline
 }
 
-func nodeViewLastSeenAt(node *model.OpenFlareNode) any {
+func nodeViewLastSeenAt(node *cpnode.OpenFlareNode) any {
 	if node == nil {
 		return time.Time{}
 	}

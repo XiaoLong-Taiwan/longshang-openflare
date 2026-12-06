@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 // Package agent implements the OpenFlare agent protocol: node registration,
 // heartbeat processing, access-log ingestion, and related middleware.
@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	ofgeoip "github.com/Rain-kl/Wavelet/internal/apps/openflare/geoip"
-	pkggeoip "github.com/Rain-kl/Wavelet/pkg/geoip"
+	ofgeoip "github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
+	pkggeoip "github.com/Rain-kl/OpenFlare/pkg/geoip"
 )
 
 // 共享一个 GeoIP 服务实例：mmdb 打开（mmap + 解析元数据）成本不低，缺文件时还会
@@ -42,8 +42,6 @@ func sharedAccessLogGeoService(ctx context.Context) pkggeoip.Service {
 	return sharedAccessLogGeoInstance
 }
 
-// resolveAccessLogRegion resolves the region name for an access-log remote address.
-// mmdb Lookup 本身是内存映射 trie 查找（微秒级），无需再建应用层 IP 缓存。
 // resolveAccessLogRegion resolves the region name for an access-log remote address.
 // mmdb Lookup 本身是内存映射 trie 查找（微秒级），无需再建应用层 IP 缓存。
 func resolveAccessLogRegion(ctx context.Context, rawIP string) string {

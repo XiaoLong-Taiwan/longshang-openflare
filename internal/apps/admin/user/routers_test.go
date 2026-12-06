@@ -1,6 +1,6 @@
 // Copyright 2025 linux.do
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package user
 
@@ -8,20 +8,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/oauth"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/response"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-gonic/gin"
-
-	"github.com/Rain-kl/Wavelet/internal/shared/response"
+	"gorm.io/gorm"
 )
 
-func setupTestRouter(authUser *model.User) *gin.Engine {
+func setupTestRouter(authUser *identity.User) *gin.Engine {
 	r := testhelper.NewTestGinEngine()
 	adminGroup := r.Group("/api/v1/admin")
 
@@ -43,11 +45,11 @@ func setupTestRouter(authUser *model.User) *gin.Engine {
 }
 
 func TestListUsers(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
 	// Seed users
-	users := []model.User{
+	users := []identity.User{
 		{
 			ID:          1001,
 			Username:    "alice",
@@ -74,13 +76,13 @@ func TestListUsers(t *testing.T) {
 		},
 	}
 
-	for _, u := range users {
-		if err := dbConn.Create(&u).Error; err != nil {
+	for i := range users {
+		if err := identity.CreateUser(context.Background(), &users[i]); err != nil {
 			t.Fatalf("failed to seed user: %v", err)
 		}
 	}
 
-	adminUser := &model.User{ID: 1003, Username: "charlie", IsAdmin: true}
+	adminUser := &identity.User{ID: 1003, Username: "charlie", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("basic pagination list", func(t *testing.T) {
@@ -162,10 +164,10 @@ func TestListUsers(t *testing.T) {
 }
 
 func TestGetUser(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	targetUser := model.User{
+	targetUser := identity.User{
 		ID:        1001,
 		Username:  "alice",
 		Password:  "secret-hash",
@@ -180,11 +182,11 @@ func TestGetUser(t *testing.T) {
 		Website:   "https://example.com",
 		Location:  "Shanghai",
 	}
-	if err := dbConn.Create(&targetUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &targetUser); err != nil {
 		t.Fatalf("failed to seed user: %v", err)
 	}
 
-	adminUser := &model.User{ID: 1003, Username: "charlie", IsAdmin: true}
+	adminUser := &identity.User{ID: 1003, Username: "charlie", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("get full user profile", func(t *testing.T) {
@@ -228,25 +230,25 @@ func TestGetUser(t *testing.T) {
 }
 
 func TestUpdateUserStatus(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
 	// Seed users
-	regularUser := model.User{
+	regularUser := identity.User{
 		ID:       1001,
 		Username: "alice",
 		IsActive: true,
 		IsAdmin:  false,
 	}
-	adminUser := model.User{
+	adminUser := identity.User{
 		ID:       1002,
 		Username: "bob",
 		IsActive: true,
 		IsAdmin:  true,
 	}
 
-	dbConn.Create(&regularUser)
-	dbConn.Create(&adminUser)
+	_ = identity.CreateUser(context.Background(), &regularUser)
+	_ = identity.CreateUser(context.Background(), &adminUser)
 
 	router := setupTestRouter(&adminUser)
 
@@ -263,8 +265,10 @@ func TestUpdateUserStatus(t *testing.T) {
 		}
 
 		// Verify DB status
-		var u model.User
-		dbConn.First(&u, 1001)
+		u, err := identity.GetUserByID(context.Background(), 1001)
+		if err != nil {
+			t.Fatalf("load user failed: %v", err)
+		}
 		if u.IsActive {
 			t.Error("user should be deactivated in the database")
 		}
@@ -304,10 +308,10 @@ func TestUpdateUserStatus(t *testing.T) {
 }
 
 func TestCreateUser(t *testing.T) {
-	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
+	_, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	adminUser := &model.User{ID: 1003, Username: "charlie", IsAdmin: true}
+	adminUser := &identity.User{ID: 1003, Username: "charlie", IsAdmin: true}
 	router := setupTestRouter(adminUser)
 
 	t.Run("create user successfully", func(t *testing.T) {
@@ -349,8 +353,8 @@ func TestCreateUser(t *testing.T) {
 		}
 
 		// Verify in DB
-		var dbUser model.User
-		if err := dbConn.Where("username = ?", "newuser").First(&dbUser).Error; err != nil {
+		dbUser, err := identity.GetUserByUsername(context.Background(), "newuser")
+		if err != nil {
 			t.Fatalf("failed to find user in db: %v", err)
 		}
 		if dbUser.Email != "newuser@example.com" {
@@ -363,13 +367,13 @@ func TestCreateUser(t *testing.T) {
 
 	t.Run("create user with duplicate username", func(t *testing.T) {
 		// Create the first user
-		existing := model.User{
+		existing := identity.User{
 			ID:       2001,
 			Username: "dupuser",
 			Nickname: "Dup User",
 			Email:    "dupuser@example.com",
 		}
-		dbConn.Create(&existing)
+		_ = identity.CreateUser(context.Background(), &existing)
 
 		payload := createUserRequest{
 			Username: "dupuser",
@@ -396,13 +400,13 @@ func TestCreateUser(t *testing.T) {
 	})
 
 	t.Run("create user with duplicate email", func(t *testing.T) {
-		existing := model.User{
+		existing := identity.User{
 			ID:       2002,
 			Username: "existingemail",
 			Nickname: "Existing Email",
 			Email:    "dupemail@example.com",
 		}
-		dbConn.Create(&existing)
+		_ = identity.CreateUser(context.Background(), &existing)
 
 		payload := createUserRequest{
 			Username: "newuser2",
@@ -469,39 +473,39 @@ func TestDeleteUser(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	if err := dbConn.AutoMigrate(&model.AccessToken{}, &model.ExternalAccount{}); err != nil {
+	if err := dbConn.AutoMigrate(&fixtures.AccessToken{}, &fixtures.ExternalAccount{}); err != nil {
 		t.Fatalf("failed to migrate delete-related tables: %v", err)
 	}
 
-	regularUser := model.User{
+	regularUser := identity.User{
 		ID:       1001,
 		Username: "alice",
 		IsActive: true,
 		IsAdmin:  false,
 	}
-	adminUser := model.User{
+	adminUser := identity.User{
 		ID:       1002,
 		Username: "bob",
 		IsActive: true,
 		IsAdmin:  true,
 	}
-	selfUser := model.User{
+	selfUser := identity.User{
 		ID:       1003,
 		Username: "charlie",
 		IsActive: true,
 		IsAdmin:  false,
 	}
 
-	if err := dbConn.Create(&regularUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &regularUser); err != nil {
 		t.Fatalf("failed to seed regular user: %v", err)
 	}
-	if err := dbConn.Create(&adminUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &adminUser); err != nil {
 		t.Fatalf("failed to seed admin user: %v", err)
 	}
-	if err := dbConn.Create(&selfUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &selfUser); err != nil {
 		t.Fatalf("failed to seed self user: %v", err)
 	}
-	if err := dbConn.Create(&model.AccessToken{
+	if err := dbConn.Create(&fixtures.AccessToken{
 		UserID:      regularUser.ID,
 		Name:        "api",
 		TokenHash:   "hash-for-delete-user-test",
@@ -509,7 +513,7 @@ func TestDeleteUser(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("failed to seed access token: %v", err)
 	}
-	if err := dbConn.Create(&model.ExternalAccount{
+	if err := dbConn.Create(&fixtures.ExternalAccount{
 		ID:           5001,
 		AuthSourceID: 1,
 		UserID:       regularUser.ID,
@@ -530,21 +534,21 @@ func TestDeleteUser(t *testing.T) {
 		}
 
 		var count int64
-		if err := dbConn.Model(&model.User{}).Where("id = ?", 1001).Count(&count).Error; err != nil {
+		if err := dbConn.Model(&fixtures.User{}).Where("id = ?", 1001).Count(&count).Error; err != nil {
 			t.Fatalf("failed to count deleted user: %v", err)
 		}
 		if count != 0 {
 			t.Errorf("expected deleted user count 0, got %d", count)
 		}
 
-		if err := dbConn.Model(&model.AccessToken{}).Where("user_id = ?", 1001).Count(&count).Error; err != nil {
+		if err := dbConn.Model(&fixtures.AccessToken{}).Where("user_id = ?", 1001).Count(&count).Error; err != nil {
 			t.Fatalf("failed to count deleted access tokens: %v", err)
 		}
 		if count != 0 {
 			t.Errorf("expected deleted access token count 0, got %d", count)
 		}
 
-		if err := dbConn.Model(&model.ExternalAccount{}).Where("user_id = ?", 1001).Count(&count).Error; err != nil {
+		if err := dbConn.Model(&fixtures.ExternalAccount{}).Where("user_id = ?", 1001).Count(&count).Error; err != nil {
 			t.Fatalf("failed to count deleted external accounts: %v", err)
 		}
 		if count != 0 {
@@ -587,11 +591,11 @@ func TestUpdateUser(t *testing.T) {
 	dbConn, _, cleanup := testhelper.SetupTestEnvironment(t)
 	defer cleanup()
 
-	if err := dbConn.AutoMigrate(&model.AccessToken{}); err != nil {
+	if err := dbConn.AutoMigrate(&fixtures.AccessToken{}); err != nil {
 		t.Fatalf("failed to migrate access tokens: %v", err)
 	}
 
-	adminUser := model.User{
+	adminUser := identity.User{
 		ID:       3001,
 		Username: "root_admin",
 		Nickname: "Root Admin",
@@ -599,7 +603,7 @@ func TestUpdateUser(t *testing.T) {
 		IsActive: true,
 		IsAdmin:  true,
 	}
-	targetUser := model.User{
+	targetUser := identity.User{
 		ID:       3002,
 		Username: "bob_admin",
 		Nickname: "Bob",
@@ -607,15 +611,18 @@ func TestUpdateUser(t *testing.T) {
 		IsActive: true,
 		IsAdmin:  true,
 	}
-	if err := dbConn.Create(&adminUser).Error; err != nil {
+	if err := identity.CreateUser(context.Background(), &adminUser); err != nil {
 		t.Fatalf("seed admin user failed: %v", err)
 	}
-	if err := dbConn.Create(&targetUser).Error; err != nil {
+	if err := targetUser.SetEncryptedPassword("original-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.CreateUser(context.Background(), &targetUser); err != nil {
 		t.Fatalf("seed target user failed: %v", err)
 	}
 
 	const tokenHash = "update-user-revoke-hash"
-	if err := dbConn.Create(&model.AccessToken{
+	if err := dbConn.Create(&fixtures.AccessToken{
 		UserID:      targetUser.ID,
 		Name:        "bob-token",
 		TokenHash:   tokenHash,
@@ -627,7 +634,6 @@ func TestUpdateUser(t *testing.T) {
 
 	ctx := context.Background()
 	oauth.SetCachedUser(ctx, targetUser.ID, &targetUser)
-	oauth.SetCachedToken(ctx, tokenHash, &model.AccessToken{UserID: targetUser.ID, TokenHash: tokenHash, IsAdmin: true})
 
 	router := setupTestRouter(&adminUser)
 
@@ -663,7 +669,28 @@ func TestUpdateUser(t *testing.T) {
 		}
 	})
 
-	t.Run("update profile demote admin and revoke cached token", func(t *testing.T) {
+	t.Run("profile edits preserve credentials", func(t *testing.T) {
+		payload, _ := json.Marshal(updateUserRequest{
+			Nickname: "Bob Renamed", Email: targetUser.Email, IsAdmin: true,
+		})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/users/3002", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		saved, err := identity.GetUserByID(ctx, targetUser.ID)
+		if err != nil || saved.Password != targetUser.Password {
+			t.Fatal("profile edit changed the password hash")
+		}
+		if _, err := identity.GetAccessTokenByHash(ctx, tokenHash); err != nil {
+			t.Fatalf("profile edit revoked the token: %v", err)
+		}
+		oauth.SetCachedUser(ctx, saved.ID, &saved)
+	})
+
+	t.Run("demote admin and revoke access token", func(t *testing.T) {
 		payload, _ := json.Marshal(updateUserRequest{
 			Nickname: "Bob Updated",
 			Email:    "bob-new@example.com",
@@ -679,8 +706,8 @@ func TestUpdateUser(t *testing.T) {
 			t.Fatalf("expected 200 OK, got %d. Body: %s", w.Code, w.Body.String())
 		}
 
-		var updated model.User
-		if err := dbConn.First(&updated, targetUser.ID).Error; err != nil {
+		updated, err := identity.GetUserByID(ctx, targetUser.ID)
+		if err != nil {
 			t.Fatalf("load updated user failed: %v", err)
 		}
 		if updated.Nickname != "Bob Updated" || updated.Email != "bob-new@example.com" || updated.IsAdmin {
@@ -692,8 +719,8 @@ func TestUpdateUser(t *testing.T) {
 		if _, err := oauth.GetCachedUser(ctx, targetUser.ID); err == nil {
 			t.Error("expected user cache to be invalidated after update")
 		}
-		if _, err := oauth.GetCachedToken(ctx, tokenHash); err == nil {
-			t.Error("expected token cache to be invalidated when demoting admin/resetting password")
+		if _, err := identity.GetAccessTokenByHash(ctx, tokenHash); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("expected token to be deleted from the database, got %v", err)
 		}
 	})
 

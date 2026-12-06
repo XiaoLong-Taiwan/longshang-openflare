@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package automation
 
@@ -7,9 +7,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/node"
-	"github.com/Rain-kl/Wavelet/internal/apps/openflare/ping"
-	"github.com/Rain-kl/Wavelet/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/node"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/ping"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
 )
 
 // PingTaskSummary describes a configured latency probe task.
@@ -91,7 +91,7 @@ func mapPingTaskInput(body PingTaskBody, defaultInterval int) ping.TaskInput {
 	}
 }
 
-func summarizePingTask(item *model.OpenFlarePingTask) PingTaskSummary {
+func summarizePingTask(item *nodeops.OpenFlarePingTask) PingTaskSummary {
 	clients := []string(item.Clients)
 	if clients == nil {
 		clients = []string{}
@@ -150,8 +150,11 @@ func createPingTask(ctx context.Context, _ identity, input map[string]string) (a
 		return nil, invalidArguments(err)
 	}
 	created, err := ping.CreateTask(ctx, mapPingTaskInput(body, 0))
-	if err != nil {
+	if ping.IsValidationError(err) {
 		return nil, invalidArguments(err)
+	}
+	if err != nil {
+		return nil, operationFailed(ctx, "create ping task", err)
 	}
 	return PingTaskSaved{Task: summarizePingTask(created), State: "created"}, nil
 }

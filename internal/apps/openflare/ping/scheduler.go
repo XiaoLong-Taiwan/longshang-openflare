@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Elastic-2.0
 
 package ping
 
@@ -8,15 +8,17 @@ import (
 	"sync"
 	"time"
 
-	ofws "github.com/Rain-kl/Wavelet/internal/apps/openflare/websocket"
-	"github.com/Rain-kl/Wavelet/internal/model"
-	"github.com/Rain-kl/Wavelet/internal/openflare/protocol"
-	"github.com/Rain-kl/Wavelet/internal/platform/lifecycle"
-	"github.com/Rain-kl/Wavelet/internal/repository"
-	"github.com/Rain-kl/Wavelet/pkg/logger"
+	"github.com/Rain-kl/OpenFlare/internal/controlplane/nodeops"
+
+	ofws "github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
+	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
+	"github.com/Rain-kl/OpenFlare/internal/platform/lifecycle"
+
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 type pingScheduler struct {
+	opMu         sync.Mutex
 	mu           sync.Mutex
 	shutdownOnce sync.Once
 	started      bool
@@ -60,7 +62,7 @@ func ReloadSchedule(ctx context.Context) {
 	gen := defaultScheduler.reloadGen
 	defaultScheduler.mu.Unlock()
 
-	tasks, err := repository.ListOpenFlarePingTasks(ctx)
+	tasks, err := nodeops.ListOpenFlarePingTasks(ctx)
 	if err != nil {
 		logger.WarnF(ctx, "[Ping] failed to load ping tasks for scheduler reload: %v", err)
 		return
@@ -71,6 +73,9 @@ func ReloadSchedule(ctx context.Context) {
 
 // StopScheduler stops all active ping interval goroutines and waits for them to exit.
 func StopScheduler() {
+	defaultScheduler.opMu.Lock()
+	defer defaultScheduler.opMu.Unlock()
+
 	defaultScheduler.mu.Lock()
 	cancel := defaultScheduler.cancel
 	defaultScheduler.cancel = nil
@@ -84,7 +89,10 @@ func StopScheduler() {
 	defaultScheduler.wg.Wait()
 }
 
-func (s *pingScheduler) replaceLocked(gen uint64, tasks []*model.OpenFlarePingTask) {
+func (s *pingScheduler) replaceLocked(gen uint64, tasks []*nodeops.OpenFlarePingTask) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	s.mu.Lock()
 	if !s.started || gen != s.reloadGen {
 		s.mu.Unlock()
@@ -100,7 +108,7 @@ func (s *pingScheduler) replaceLocked(gen uint64, tasks []*model.OpenFlarePingTa
 	}
 	s.wg.Wait()
 
-	groups := make(map[int][]*model.OpenFlarePingTask)
+	groups := make(map[int][]*nodeops.OpenFlarePingTask)
 	for _, task := range tasks {
 		if task == nil || task.Interval < minPingIntervalSeconds || len(task.Clients) == 0 {
 			continue
@@ -124,14 +132,14 @@ func (s *pingScheduler) replaceLocked(gen uint64, tasks []*model.OpenFlarePingTa
 	s.cancel = cancel
 	for intervalSec, groupTasks := range groups {
 		interval := time.Duration(intervalSec) * time.Second
-		cloned := append([]*model.OpenFlarePingTask(nil), groupTasks...)
+		cloned := append([]*nodeops.OpenFlarePingTask(nil), groupTasks...)
 		s.wg.Add(1)
 		go s.runIntervalLoop(runCtx, interval, cloned)
 	}
 	s.mu.Unlock()
 }
 
-func (s *pingScheduler) runIntervalLoop(ctx context.Context, interval time.Duration, tasks []*model.OpenFlarePingTask) {
+func (s *pingScheduler) runIntervalLoop(ctx context.Context, interval time.Duration, tasks []*nodeops.OpenFlarePingTask) {
 	defer s.wg.Done()
 	defer func() {
 		if r := recover(); r != nil {
@@ -157,7 +165,7 @@ func (s *pingScheduler) runIntervalLoop(ctx context.Context, interval time.Durat
 
 // dispatchTaskToLocalAgents dispatches a ping task only to edge nodes connected to this API replica,
 // preventing duplicate probe dispatches in multi-replica deployments.
-func dispatchTaskToLocalAgents(ctx context.Context, task *model.OpenFlarePingTask) {
+func dispatchTaskToLocalAgents(ctx context.Context, task *nodeops.OpenFlarePingTask) {
 	dispatch := protocol.PingTaskDispatch{
 		PingTaskID: uint64(task.ID),
 		PingType:   task.Type,
