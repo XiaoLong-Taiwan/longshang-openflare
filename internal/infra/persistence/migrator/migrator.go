@@ -147,7 +147,7 @@ const (
 
 func latestRelationalVersion(conn *sql.DB) (int64, error) {
 	var version int64
-	err := conn.QueryRow(`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = TRUE`).Scan(&version)
+	err := conn.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = TRUE`).Scan(&version)
 	return version, err
 }
 

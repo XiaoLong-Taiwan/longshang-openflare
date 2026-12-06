@@ -334,11 +334,8 @@ func buildProxyRoute(ctx context.Context, route *cpsite.ProxyRoute, input Input)
 	if err := validateProxyRouteSiteNameUniqueness(ctx, route, siteName); err != nil {
 		return nil, err
 	}
-	if err := validateOriginHost(originHost); err != nil {
+	if err := validateProxyRouteOriginAndRedirect(originHost, input); err != nil {
 		return nil, err
-	}
-	if input.RedirectHTTP && !input.EnableHTTPS {
-		return nil, badRequestError(errProxyRouteRedirectHTTP)
 	}
 
 	if route == nil {
@@ -368,6 +365,16 @@ func buildProxyRoute(ctx context.Context, route *cpsite.ProxyRoute, input Input)
 		return nil, err
 	}
 	return route, nil
+}
+
+func validateProxyRouteOriginAndRedirect(originHost string, input Input) error {
+	if err := validateOriginHost(originHost); err != nil {
+		return err
+	}
+	if input.RedirectHTTP && !input.EnableHTTPS {
+		return badRequestError(errProxyRouteRedirectHTTP)
+	}
+	return nil
 }
 
 func buildProxyRouteViews(routes []*cpsite.ProxyRoute) ([]*View, error) {

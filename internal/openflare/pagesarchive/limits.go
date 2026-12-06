@@ -3,12 +3,16 @@
 
 package pagesarchive
 
+import "math"
+
 const (
 	defaultMaxFiles      = 1000
 	defaultMaxFileBytes  = 100 * 1024 * 1024
 	defaultMaxTotalBytes = 100 * 1024 * 1024
-	dirPerm              = 0o750
-	filePerm             = 0o644
+	// Allow for directory headers, file padding, and extended TAR metadata.
+	decodedTarOverhead = 32 * 1024 * 1024
+	dirPerm            = 0o750
+	filePerm           = 0o644
 )
 
 // normalizeLimits applies defaults for control-plane inspection.
@@ -22,6 +26,9 @@ func normalizeLimits(limits Limits) Limits {
 	}
 	if limits.MaxTotalBytes <= 0 {
 		limits.MaxTotalBytes = defaultMaxTotalBytes
+	}
+	if limits.MaxDecodedTarBytes <= 0 {
+		limits.MaxDecodedTarBytes = min(limits.MaxTotalBytes, math.MaxInt64-decodedTarOverhead) + decodedTarOverhead
 	}
 	return limits
 }

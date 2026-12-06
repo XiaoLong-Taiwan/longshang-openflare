@@ -20,7 +20,7 @@ type InspectOptions struct {
 	RootDir string
 	// EntryFile is the required entry file name (e.g. index.html).
 	EntryFile string
-	// Limits bounds files and actual extracted sizes.
+	// Limits bounds files, extracted sizes, and decoded TAR reads.
 	Limits Limits
 	// VerifySizes is retained for source compatibility. Inspection now always
 	// streams regular members and verifies actual bytes against declared sizes.
@@ -139,7 +139,7 @@ func scanTarFamilyAt(
 	if size < 0 {
 		return nil, errors.New("invalid pages package size")
 	}
-	tarReader, closeReader, err := openTarFamilyReader(io.NewSectionReader(ra, 0, size), format)
+	tarReader, closeReader, err := openTarFamilyReader(io.NewSectionReader(ra, 0, size), format, limits.MaxDecodedTarBytes)
 	if err != nil {
 		return nil, err
 	}

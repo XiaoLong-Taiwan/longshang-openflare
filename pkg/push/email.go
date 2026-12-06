@@ -132,10 +132,11 @@ func sendSMTPWithContext(ctx context.Context, addr, host string, auth smtp.Auth,
 		}
 	}
 	if auth != nil {
-		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(auth); err != nil {
-				return err
-			}
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return errors.New("SMTP server does not support authentication")
+		}
+		if err := client.Auth(auth); err != nil {
+			return err
 		}
 	}
 	if err := client.Mail(from); err != nil {

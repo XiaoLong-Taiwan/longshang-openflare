@@ -18,11 +18,11 @@ const formatDetectHeadBytes = 512
 
 // ExtractOptions controls package extraction.
 type ExtractOptions struct {
-	// Limits bounds actual files and sizes during extraction when EnforceLimits is true.
+	// Limits bounds files, extracted sizes, and decoded TAR reads when EnforceLimits is true.
 	Limits Limits
 	// StripCommonRoot strips a single shared top-level directory when present.
 	StripCommonRoot bool
-	// EnforceLimits enables MaxFiles / MaxFileBytes / MaxTotalBytes checks.
+	// EnforceLimits enables the checks in Limits.
 	// Path, member type, and declared/actual-size validation always remain enabled.
 	EnforceLimits bool
 }
@@ -150,7 +150,7 @@ func extractTarFamilyAt(ra io.ReaderAt, size int64, format Format, destDir strin
 		commonPrefix = FindCommonRootPrefix(paths)
 	}
 
-	tarReader, closeReader, err := openTarFamilyReader(io.NewSectionReader(ra, 0, size), format)
+	tarReader, closeReader, err := openTarFamilyReader(io.NewSectionReader(ra, 0, size), format, limits.MaxDecodedTarBytes)
 	if err != nil {
 		return err
 	}

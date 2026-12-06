@@ -20,6 +20,10 @@ type Limits struct {
 	MaxFileBytes int64
 	// MaxTotalBytes is the maximum sum of all extracted file sizes.
 	MaxTotalBytes int64
+	// MaxDecodedTarBytes caps bytes read by the TAR parser per pass, including
+	// metadata and padding. A nonpositive value defaults to MaxTotalBytes plus
+	// a TAR overhead allowance when limits are enforced.
+	MaxDecodedTarBytes int64
 }
 
 // FileEntry is a regular file discovered inside a deployment package.

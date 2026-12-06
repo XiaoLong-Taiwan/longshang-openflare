@@ -289,7 +289,7 @@ return 0
 
 func loginEmailScope(user *identity.User) string {
 	state := sha256.Sum256([]byte(user.Email + "\x00" + user.Password))
-	return fmt.Sprintf("%d:%x", user.ID, state)
+	return fmt.Sprintf("{%d}:%x", user.ID, state)
 }
 
 func processLoginEmailVerification(ctx context.Context, code string, user *identity.User) error {
@@ -306,7 +306,7 @@ func processLoginEmailVerification(ctx context.Context, code string, user *ident
 		encodedCode := strconv.Quote(strings.TrimSpace(code))
 		result, err := consumeLoginEmailCode.Run(ctx, db.Redis, []string{
 			db.PrefixedKey(getEmailCodeKey("login", scope)),
-			db.PrefixedKey(fmt.Sprintf("email_code:login_attempts:%d", user.ID)),
+			db.PrefixedKey(fmt.Sprintf("email_code:login_attempts:{%d}", user.ID)),
 		}, encodedCode, maxLoginEmailAttempts, int(emailCodeExpiry/time.Second)).Int()
 		if err != nil {
 			logger.ErrorF(ctx, "[User] Failed to verify login email code for user %d: %v", user.ID, err)
