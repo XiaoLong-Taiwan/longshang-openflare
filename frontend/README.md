@@ -2,7 +2,7 @@
 
 Web console frontend for the OpenFlare distributed edge gateway, SmartDNS, tunnel, and compute control plane.
 
-> **Modified distribution.** XiaoLong-Taiwan maintains longshang-openflare and has modified upstream OpenFlare. See [NOTICE](../NOTICE) and the [Elastic License 2.0](../LICENSE).
+> **Modified distribution.** XiaoLong-Taiwan maintains longshang-openflare and has modified upstream OpenFlare. See [NOTICE](../NOTICE) and the [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](../LICENSE).
 
 [中文](./README_zh.md) | English
 

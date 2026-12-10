@@ -24,6 +24,12 @@ sidebar: false
 
 ## [Unreleased]
 
+## [v4.3.5.0] - 2026-12-10
+
+- 以 fork 的 v4.3.2.0 為基礎，選擇性納入上游截至 v4.3.5 的變更。
+- GeoIP 設定新增 InternetData，可免金鑰查詢 IP 所屬國家。
+- 本版採用 GNU Affero General Public License v3.0 only（`AGPL-3.0-only`）。
+
 ## [v4.3.2.0] - 2026-12-06
 
 - Pages 遠端來源與舊版一次性 URL 匯入預設只允許連線至公網位址，重新導向也會檢查。使用內網產物的管理員須明確選用受信任內網政策，TLS 憑證驗證可另行設定。
@@ -51,7 +57,7 @@ sidebar: false
 
 ## [v4.2.2.2] - 2026-11-29
 
-- 同步上游改用 Elastic License 2.0 前的最後一批更新，保留 Apache-2.0。
+- 同步上游许可证变更前的最后一批更新，保留 Apache-2.0。
 - Pages 的版本同步不再阻塞其他 Edge 設定更新，部署包下載支援有條件的範圍請求。
 - 改善節點、Tunnel 與網路工具的錯誤回報，並修正發布流程誤判附註標籤已變更的問題。
 
@@ -191,7 +197,7 @@ sidebar: false
 
 ### 💄 其他
 
-- 开源协议切换为 Elastic License 2.0。
+- 开源协议切换为 AGPL-3.0-only。
 
 ## [v4.2.0] - 2026-11-28
 

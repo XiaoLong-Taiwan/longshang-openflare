@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Elastic-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 package option
 
@@ -96,7 +96,7 @@ func validateGeoIPOption(key, value string) error {
 	if geoip.IsValidProvider(value) {
 		return nil
 	}
-	return fmt.Errorf("%s must be disabled, mmdb, ip-api, geojs or ipinfo", key)
+	return fmt.Errorf("%s must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata", key)
 }
 
 func validateLogRetentionOption(key, value string) error {

@@ -33,7 +33,7 @@ OpenFlare builds on open-source software and public network datasets. We thank a
 
 ## Attribution & License Notices
 
-- XiaoLong-Taiwan maintains longshang-openflare, a distribution based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare). This distribution uses the [Elastic License 2.0 (ELv2)](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE). See [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE) for attribution and the modification notice.
+- XiaoLong-Taiwan maintains longshang-openflare, a distribution based on upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare). This distribution uses the [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/LICENSE). See [NOTICE](https://github.com/XiaoLong-Taiwan/longshang-openflare/blob/main/NOTICE) for attribution and the modification notice.
 - This product includes GeoLite2 data created by MaxMind, available from [https://www.maxmind.com](https://www.maxmind.com).
 - Network intelligence features use data from [bgp.tools](https://bgp.tools/) and optionally load [CAIDA AS Relationships](https://www.caida.org/catalog/datasets/as-relationships/) at runtime.
 - All third-party projects and datasets remain subject to their respective copyrights and licenses. Report missing or inaccurate attribution in [this distribution's GitHub Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues).

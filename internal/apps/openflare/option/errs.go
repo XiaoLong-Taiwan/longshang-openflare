@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Elastic-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package option provides option management validation and HTTP error handling.
 package option
@@ -15,7 +15,7 @@ import (
 
 const (
 	errInvalidParams       = "invalid parameters"
-	errGeoIPProvider       = "geolocation provider must be disabled, mmdb, ip-api, geojs or ipinfo"
+	errGeoIPProvider       = "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata"
 	errGeoIPIPEmpty        = "IP address must not be empty"
 	errGeoIPIPInvalid      = "invalid IP address format"
 	errOptionOperationFail = "Failed to process option request"

@@ -1,5 +1,5 @@
 // Copyright 2026 Arctel.net
-// SPDX-License-Identifier: Elastic-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Package geoip provides OpenFlare-compatible GeoIP lookup helpers.
 package geoip
@@ -23,7 +23,7 @@ type LookupView struct {
 }
 
 const (
-	errProviderInvalid = "geolocation provider must be disabled, mmdb, ip-api, geojs or ipinfo"
+	errProviderInvalid = "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata"
 	errIPEmpty         = "IP address must not be empty"
 	errIPInvalid       = "invalid IP address format"
 	errLookupEmpty     = "no IP geolocation result was returned"
