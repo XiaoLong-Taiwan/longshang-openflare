@@ -24,6 +24,8 @@ sidebar: false
 
 ## [Unreleased]
 
+## [v4.3.5.1] - 2026-12-15
+
 - Compute 的 Linux 安装包现随附 `NOTICE`，包含上游署名和修改声明。
 
 ## [v4.3.5.0] - 2026-12-10
