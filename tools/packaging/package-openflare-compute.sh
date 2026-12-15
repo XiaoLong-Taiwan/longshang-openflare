@@ -19,7 +19,7 @@ package="$stage/$name"
 mkdir -p "$package/scripts" dist
 install -m 0755 "$binary" "$package/openflare-compute"
 install -m 0755 scripts/install-openflare-compute.sh "$package/scripts/"
-cp LICENSE "$package/"
+cp LICENSE NOTICE "$package/"
 printf '%s\n' "$version" > "$package/VERSION"
 (cd "$package" && sha256sum openflare-compute scripts/install-openflare-compute.sh > SHA256SUMS)
 tar -C "$stage" -czf "dist/${name}.tar.gz" "$name"

@@ -10,6 +10,8 @@
 
 安装包适用于 Debian 12、Ubuntu 24.04 或使用兼容 glibc 的 amd64、arm64 Linux 主机。系统需运行 systemd，并提供 `curl`、`tar`、`flock`、`sha256sum`、`awk`、`sed` 和 `sort`。Canary 和正式版选择直接读取 GitHub Release API，无需安装 JSON 工具。
 
+新版 Linux 安装包随附 `LICENSE` 和 `NOTICE`，可在归档中查看授权条款、上游署名和修改声明。
+
 在实例详情的 **部署与设置** 中选择部署版本，点击 **复制脚本**，然后在目标主机执行复制的单行命令。首次安装使用控制台提供的主控地址和实例令牌。已安装的主机会按所选版本更新并重启服务，沿用现有配置。
 
 安装脚本默认在 `/run/openflare-compute/function.sock` 启用同机调用 Socket。同机的 Edge 和 Compute 以 Linux 账号 `openflare` 运行。安装脚本默认选正式版，执行器参数放在 `--` 之后。安装 Canary 时在 `--` 之前加 `canary`。
