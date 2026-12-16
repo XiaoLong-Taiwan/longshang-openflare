@@ -69,8 +69,12 @@ type TestSMTPResponse struct {
 	Error   string `json:"error"`
 }
 
+func isIntelligencePolicy(key string) bool {
+	return key == model.ConfigKeyIntelligenceEngineEnabled || key == model.ConfigKeyRequestDetailCaptureEnabled || key == model.ConfigKeyRequestDetailRetentionDays
+}
+
 func createSystemConfig(ctx context.Context, req CreateSystemConfigRequest) error {
-	if isProtectedConfigKey(req.Key) || model.IsRetiredEdgeOption(req.Key) {
+	if isProtectedConfigKey(req.Key) || isIntelligencePolicy(req.Key) {
 		return badRequestError(protectedConfigKeyMessage)
 	}
 
@@ -193,8 +197,21 @@ func updateSystemConfig(ctx context.Context, key string, req UpdateSystemConfigR
 	return nil
 }
 
+func isBooleanConfigValue(value string) bool {
+	return value == "true" || value == "false"
+}
+
 func normalizeSystemConfigUpdate(key string, req *UpdateSystemConfigRequest) error {
 	switch key {
+	case model.ConfigKeyIntelligenceEngineEnabled, model.ConfigKeyRequestDetailCaptureEnabled, model.ConfigKeyRequestDetailRetentionDays:
+		if key != model.ConfigKeyRequestDetailRetentionDays && !isBooleanConfigValue(req.Value) {
+			return badRequestError(key + " must be true or false")
+		}
+		if key == model.ConfigKeyRequestDetailRetentionDays && settings.RequestDetailDays(req.Value) == 0 {
+			return badRequestError("request_detail_retention_days must be an integer from 1 to 30")
+		}
+		visibility := model.ConfigVisibilityHidden
+		req.Visibility = &visibility
 	case model.ConfigKeyOFCPolicy:
 		var policy cpnode.OFCPolicy
 		if err := json.Unmarshal([]byte(req.Value), &policy); err != nil {
@@ -219,7 +236,7 @@ func normalizeSystemConfigUpdate(key string, req *UpdateSystemConfigRequest) err
 		req.Value = origin
 	case model.ConfigKeyNetworkQualityEnabled:
 		req.Value = strings.TrimSpace(req.Value)
-		if req.Value != "true" && req.Value != "false" {
+		if !isBooleanConfigValue(req.Value) {
 			return badRequestError("network_quality_enabled must be true or false")
 		}
 	}

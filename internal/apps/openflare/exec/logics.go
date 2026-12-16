@@ -31,6 +31,12 @@ const (
 	execRetentionDays         = 30
 )
 
+// StatusView reports whether remote shell command dispatch is active on this server.
+type StatusView struct {
+	Enabled  bool `json:"enabled"`
+	DemoMode bool `json:"demo_mode"`
+}
+
 // RunInput specifies a remote command execution request.
 type RunInput struct {
 	Command        string   `json:"command"`
@@ -71,9 +77,19 @@ type RunResponse struct {
 	Results        []TaskResultView `json:"results"`
 }
 
+// GetStatus reports the runtime enablement state of remote shell command execution.
+func GetStatus() StatusView {
+	demoMode := config.Config != nil && config.Config.DemoMode
+	enabled := config.Config != nil && config.Config.EnableWebShell && !demoMode
+	return StatusView{
+		Enabled:  enabled,
+		DemoMode: demoMode,
+	}
+}
+
 // RunCommand persists a remote execution task and dispatches it to target edge nodes.
 func RunCommand(ctx context.Context, userID uint, input RunInput) (*RunResponse, error) {
-	if !config.Config.EnableWebShell {
+	if config.Config == nil || !config.Config.EnableWebShell || config.Config.DemoMode {
 		return nil, ErrWebShellDisabled
 	}
 	requestedClients, err := validateRunInput(input)

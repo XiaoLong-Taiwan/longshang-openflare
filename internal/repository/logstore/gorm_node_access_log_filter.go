@@ -10,29 +10,40 @@ import (
 
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var gormNodeAccessLogFilterDialect = nodeAccessLogFilterDialect{
+	// SQLite 和 PostgreSQL 通用计划无法从绑定参数推断非空，需显式匹配部分索引条件。
+	requestIDExpr: "request_id <> '' AND request_id = ?",
 	lowerHostExpr: "lower(trim(host))",
 	likeOp:        `LIKE ? ESCAPE '\'`,
 	inSliceArg:    true,
-	utcTimes:      false,
 	emptyClause:   "",
 }
 
 // nodeAccessLogOrderClauseGORM 对齐 CH nodeAccessLogOrderClause：默认按 logged_at 排序；
 // 仅支持 status_code/remote_addr/host/path 作为次排序列；其它 SortBy 直接报错（不静默忽略）。
-func nodeAccessLogOrderClauseGORM(sortBy, sortOrder string) (string, error) {
-	direction := normalizeSortDirection(sortOrder)
+func nodeAccessLogOrderClauseGORM(sortBy, sortOrder string) (clause.OrderBy, error) {
+	desc := normalizeSortDirection(sortOrder) == sortOrderDesc
+	columns := []clause.OrderByColumn{}
 	switch strings.TrimSpace(sortBy) {
 	case "", "logged_at":
-		return "logged_at " + direction + ", id " + direction, nil
-	case sortColumnStatusCode, sortColumnRemoteAddr, sortColumnHost, sortColumnPath:
-		column := strings.TrimSpace(sortBy)
-		return column + " " + direction + ", logged_at " + direction + ", id " + direction, nil
+	case sortColumnStatusCode:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnStatusCode}, Desc: desc})
+	case sortColumnRemoteAddr:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnRemoteAddr}, Desc: desc})
+	case sortColumnHost:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnHost}, Desc: desc})
+	case sortColumnPath:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnPath}, Desc: desc})
 	default:
-		return "", fmt.Errorf("unsupported sort_by: %s", sortBy)
+		return clause.OrderBy{}, fmt.Errorf("unsupported sort_by: %s", sortBy)
 	}
+	columns = append(columns,
+		clause.OrderByColumn{Column: clause.Column{Name: "logged_at"}, Desc: desc},
+		clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: desc})
+	return clause.OrderBy{Columns: columns}, nil
 }
 
 // applyNodeAccessLogPagination 镜像 CH ListNodeAccessLogs/IPSummariesNodeAccessLogs 的 0-based 分页：
@@ -57,13 +68,21 @@ func nodeAccessLogValueColumn(column string) (string, bool) {
 }
 
 // buildNodeAccessLogFilterParts 拼装 GORM 节点访问日志过滤条件（无任何条件时返回空串与 nil）。
-func buildNodeAccessLogFilterParts(f analyticsmodel.NodeAccessLogFilter) (string, []any) {
-	return buildNodeAccessLogFilterWithDialect(f, gormNodeAccessLogFilterDialect)
+func buildNodeAccessLogFilterParts(db *gorm.DB, f analyticsmodel.NodeAccessLogFilter) (string, []any) {
+	d := gormNodeAccessLogFilterDialect
+	if f.RemoteAddrRange != nil {
+		d.database = db.Name()
+	}
+	return buildNodeAccessLogFilterWithDialect(f, d)
 }
 
 // applyNodeAccessLogFilter 应用 GORM 节点访问日志过滤条件（与 CH 语义对齐）。
 func applyNodeAccessLogFilter(q *gorm.DB, f analyticsmodel.NodeAccessLogFilter) *gorm.DB {
-	cond, args := buildNodeAccessLogFilterParts(f)
+	if isPostgresDialect(q) {
+		f.Since = ceilLogMicrosecond(f.Since)
+		f.Until = ceilLogMicrosecond(f.Until)
+	}
+	cond, args := buildNodeAccessLogFilterParts(q, f)
 	if cond == "" {
 		return q
 	}

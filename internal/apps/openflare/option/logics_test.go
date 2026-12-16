@@ -10,9 +10,9 @@ import (
 
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/listener"
 	"github.com/Rain-kl/OpenFlare/internal/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -85,27 +85,37 @@ func TestUpdateOptionPersistsToSystemConfig(t *testing.T) {
 	assert.Equal(t, "mmdb", config.Value)
 }
 
-func TestUpdateRejectsRetiredOpenRestyTuning(t *testing.T) {
+func TestRequestDetailOptionsRequireAdminSettings(t *testing.T) {
+	cleanup := setupOptionTestDB(t)
+	defer cleanup()
+	for _, key := range []string{model.ConfigKeyRequestDetailCaptureEnabled, model.ConfigKeyRequestDetailRetentionDays} {
+		v := OpenFlareOption{Key: key, Value: "true"}
+		require.Error(t, UpdateSafeBusinessOptions(t.Context(), []OpenFlareOption{v}))
+		require.Error(t, updateOption(t.Context(), v))
+	}
+}
+
+func TestUpdateRejectsUnknownOptionKey(t *testing.T) {
 	cleanup := setupOptionTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
 
 	require.NoError(t, db.DB(ctx).Create(&model.SystemConfig{
-		Key:        "openresty_events_use",
-		Value:      "epoll",
+		Key:        "unknown_edge_option",
+		Value:      "initial",
 		Type:       "business",
 		Visibility: 0,
 	}).Error)
 
 	err := updateOption(ctx, OpenFlareOption{
-		Key:   "openresty_events_use",
-		Value: "kqueue",
+		Key:   "unknown_edge_option",
+		Value: "updated",
 	})
-	require.ErrorContains(t, err, "OpenResty tuning is retired")
+	require.ErrorContains(t, err, "unknown option key")
 
-	config, err := settings.GetSystemConfigByKey(ctx, "openresty_events_use")
+	config, err := settings.GetSystemConfigByKey(ctx, "unknown_edge_option")
 	require.NoError(t, err)
-	assert.Equal(t, "epoll", config.Value)
+	assert.Equal(t, "initial", config.Value)
 }
 
 func TestLookupGeoIPDisabledProvider(t *testing.T) {

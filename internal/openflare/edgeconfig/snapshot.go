@@ -5,10 +5,13 @@
 package edgeconfig
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -61,15 +64,12 @@ func CertificatePEMDigest(certPEM string) string {
 // Encode encodes an immutable published snapshot for a node.
 // Only public certificate chains are embedded; private keys are fetched separately in memory.
 func Encode(snapshotJSON, supportFilesJSON string) (string, error) {
-	var snapshot Document
-	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
-		return "", fmt.Errorf("decode shared edge snapshot: %w", err)
+	raw := json.RawMessage(snapshotJSON)
+	snapshot, files, err := decodeRelease(raw, supportFilesJSON)
+	if err != nil {
+		return "", err
 	}
-	var files []SupportFile
-	if err := json.Unmarshal([]byte(supportFilesJSON), &files); err != nil {
-		return "", fmt.Errorf("decode shared edge assets: %w", err)
-	}
-	assets, err := sharedEdgeAssets(snapshot, files)
+	assets, err := sharedEdgeAssets(snapshot, supportFilesByPath(files))
 	if err != nil {
 		return "", err
 	}
@@ -80,16 +80,32 @@ func Encode(snapshotJSON, supportFilesJSON string) (string, error) {
 	data, err := json.Marshal(Envelope{
 		SchemaVersion: 1, ContractVersion: ContractVersion,
 		RequiredCapabilities: capabilities,
-		Snapshot:             json.RawMessage(snapshotJSON), Assets: assets,
+		Snapshot:             raw, Assets: assets,
 	})
 	return string(data), err
 }
 
-func sharedEdgeAssets(snapshot Document, files []SupportFile) (Assets, error) {
+func decodeRelease(raw json.RawMessage, supportFilesJSON string) (*Document, []SupportFile, error) {
+	var snapshot Document
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, nil, fmt.Errorf("decode shared edge snapshot: %w", err)
+	}
+	var files []SupportFile
+	if err := json.Unmarshal([]byte(supportFilesJSON), &files); err != nil {
+		return nil, nil, fmt.Errorf("decode shared edge assets: %w", err)
+	}
+	return &snapshot, files, nil
+}
+
+func supportFilesByPath(files []SupportFile) map[string]string {
 	byPath := make(map[string]string, len(files))
 	for _, file := range files {
 		byPath[file.Path] = file.Content
 	}
+	return byPath
+}
+
+func sharedEdgeAssets(snapshot *Document, byPath map[string]string) (Assets, error) {
 	assets := Assets{
 		Certificates:             make(map[string]CertificateAsset),
 		StaticCacheExtensions:    snapshot.Settings.CacheStaticExtensions,
@@ -133,18 +149,11 @@ func sharedEdgeAssets(snapshot Document, files []SupportFile) (Assets, error) {
 // ActiveCertificateDigests returns certificate IDs and public PEM SHA-256 digests
 // referenced by enabled HTTPS routes in a published release.
 func ActiveCertificateDigests(snapshotJSON, supportFilesJSON string) (map[uint]string, error) {
-	var snapshot Document
-	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
-		return nil, fmt.Errorf("decode shared edge snapshot: %w", err)
+	snapshot, files, err := decodeRelease(json.RawMessage(snapshotJSON), supportFilesJSON)
+	if err != nil {
+		return nil, err
 	}
-	var files []SupportFile
-	if err := json.Unmarshal([]byte(supportFilesJSON), &files); err != nil {
-		return nil, fmt.Errorf("decode shared edge assets: %w", err)
-	}
-	byPath := make(map[string]string, len(files))
-	for _, file := range files {
-		byPath[file.Path] = file.Content
-	}
+	byPath := supportFilesByPath(files)
 	digests := make(map[uint]string)
 	for _, route := range snapshot.Routes {
 		if !route.Enabled || !route.EnableHTTPS {
@@ -168,17 +177,110 @@ func ActiveCertificateDigests(snapshotJSON, supportFilesJSON string) (map[uint]s
 	return digests, nil
 }
 
-// PublishedPagesProjects extracts the Pages project scope from a site snapshot.
-func PublishedPagesProjects(snapshotJSON string) (map[uint]struct{}, error) {
+// SiteIndex contains only routing, Pages and WAF identities, never the full
+// configuration, its secrets or the contents of the matching requests.
+type SiteIndex struct {
+	PagesProjects map[uint]struct{}
+	routes        map[string]uint64
+	wafGroupIDs   []uint
+	wafGroupErr   error
+}
+
+// IndexPublishedSites compiles resource lookups from a single immutable release.
+func IndexPublishedSites(snapshotJSON string) (*SiteIndex, error) {
 	var snapshot Document
 	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
 		return nil, err
 	}
-	projects := make(map[uint]struct{})
+	index := &SiteIndex{PagesProjects: make(map[uint]struct{}), routes: make(map[string]uint64)}
+	// A malformed IP match must fail IP group delivery without disabling
+	// independent Pages and access-log lookups for the same release.
+	index.wafGroupIDs, index.wafGroupErr = referencedIPGroups(snapshot.WAF.RuleGroups)
 	for _, route := range snapshot.Routes {
-		if route.Enabled && route.PagesDeployment != nil && route.PagesDeployment.ProjectID != 0 {
-			projects[route.PagesDeployment.ProjectID] = struct{}{}
+		if !route.Enabled {
+			continue
+		}
+		if route.PagesDeployment != nil && route.PagesDeployment.ProjectID != 0 {
+			index.PagesProjects[route.PagesDeployment.ProjectID] = struct{}{}
+		}
+		for _, domain := range route.Domains {
+			key := siteHost(domain)
+			if key == "" {
+				continue
+			}
+			id := uint64(route.ID)
+			if previous, exists := index.routes[key]; exists && previous != id {
+				// Ambiguity must not pick an owner by array order, nor fall
+				// through to a less specific wildcard.
+				id = 0
+			}
+			index.routes[key] = id
 		}
 	}
-	return projects, nil
+	return index, nil
+}
+
+// RouteID follows the Edge exact and one-label wildcard precedence.
+// Zero covers unclaimed, ambiguous and malformed names.
+func (index *SiteIndex) RouteID(host string) uint64 {
+	key := siteHost(host)
+	if key == "" || strings.ContainsAny(key, "*:/") || strings.Contains(key, "..") {
+		return 0
+	}
+	if id, found := index.routes[key]; found {
+		return id
+	}
+	label, suffix, found := strings.Cut(key, ".")
+	if !found || label == "" || suffix == "" {
+		return 0
+	}
+	return index.routes["*."+suffix]
+}
+
+func siteHost(host string) string {
+	host = strings.TrimRight(strings.TrimSpace(host), ".")
+	for i := range len(host) {
+		if host[i] <= ' ' || host[i] >= 0x7f {
+			return ""
+		}
+	}
+	return strings.ToLower(host)
+}
+
+// WAFIPGroupIDs returns the immutable references, not the mutable membership.
+func (index *SiteIndex) WAFIPGroupIDs() ([]uint, error) {
+	return slices.Clone(index.wafGroupIDs), index.wafGroupErr
+}
+
+func referencedIPGroups(groups []WAFRuleGroup) ([]uint, error) {
+	ids := make(map[uint]struct{})
+	add := func(values []uint) {
+		for _, id := range values {
+			if id != 0 {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	for _, group := range groups {
+		// Active releases may still contain flattened references during an upgrade.
+		add(group.IPWhitelistGroups)
+		add(group.IPBlacklistGroups)
+		for nodeID, node := range group.Graph.Nodes {
+			if node.Type != "ip_match" {
+				continue
+			}
+			var config struct {
+				IPs        []string `json:"ips"`
+				CIDRs      []string `json:"cidrs"`
+				IPGroupIDs []uint   `json:"ip_group_ids"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(node.Config))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&config); err != nil {
+				return nil, fmt.Errorf("invalid IP match configuration in active WAF rule %d, node %s: %w", group.ID, nodeID, err)
+			}
+			add(config.IPGroupIDs)
+		}
+	}
+	return slices.Sorted(maps.Keys(ids)), nil
 }

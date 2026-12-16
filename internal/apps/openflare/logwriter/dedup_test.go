@@ -12,7 +12,20 @@ import (
 
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/batchwriter"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
+	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 )
+
+func TestUnknownRequestCommitIsNotRetried(t *testing.T) {
+	t.Parallel()
+	var calls int
+	flush := withFlushRetries(func(context.Context, []analyticsmodel.NodeAccessLog) error {
+		calls++
+		return errors.Join(logstore.ErrRequestCommitUnknown, errors.New("interrupted"))
+	})
+	if err := flush(t.Context(), []analyticsmodel.NodeAccessLog{{}}); !errors.Is(err, logstore.ErrRequestCommitUnknown) || calls != 1 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
 
 func TestDedupSetMarkIfNew(t *testing.T) {
 	t.Parallel()
@@ -182,5 +195,25 @@ func TestFlushErrorHandlerUnmarksKeys(t *testing.T) {
 
 	if !dedup.markIfNew(key) {
 		t.Fatal("key still marked after flush error unmark; want available for retry")
+	}
+}
+
+func TestCapacityWireReplayAndSameTickIdentities(t *testing.T) {
+	a := analyticsmodel.NodeMetricSnapshot{NodeID: "r2", CapturedAt: time.Unix(100, 0), ID: 10, CapacityNaturalIdentity: true}
+	b := a
+	b.ID = 11
+	b.CreatedAt = time.Now()
+	if metricSnapshotKey(a) != metricSnapshotKey(b) {
+		t.Fatal("a replay with a new transport ID must keep its source key")
+	}
+	b.NetworkRxBytes++
+	if metricSnapshotKey(a) == metricSnapshotKey(b) {
+		t.Fatal("differing observations must reach storage")
+	}
+	a.CapacityNaturalIdentity = false
+	b = a
+	b.ID++
+	if metricSnapshotKey(a) == metricSnapshotKey(b) {
+		t.Fatal("two real source IDs at the same time are distinct")
 	}
 }

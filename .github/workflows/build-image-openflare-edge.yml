@@ -85,6 +85,9 @@ jobs:
             docker/Dockerfile.edge
             components/edge
             components/shared/probe
+            components/shared/mesh
+            components/shared/ofc
+            components/shared/security
             components/shared/compute-call
             components/shared/rathole-client
             components/tunnel

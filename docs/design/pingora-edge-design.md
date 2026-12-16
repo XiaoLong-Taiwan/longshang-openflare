@@ -23,6 +23,8 @@ systemd (Type=notify, Restart=always, RestartSec=5)
 
 * **控制循环互斥与就绪通知**：控制面通过 `$STATE_DIR/control.lock` 的文件锁（`flock`）确保同一状态目录同时仅存在一个活跃控制环路；当 HTTP 与 TLS 监听器全部进入监听状态后，写入 `$STATE_DIR/ready.json`（包含 `pid` 与 `binary_version`），同时作为 systemd `Type=notify` 与 Docker `HEALTHCHECK` 的就绪凭据。
 * **存活恢复与无缝重载**：控制面持续检测数据面存活与监听状态，数据面异常退出时自动重新拉起；控制面进程异常退出时由 systemd 以 5 秒间隔自动重启。收到线程数或监听器等启动期变更时，Pingora 数据面以 2 秒连接排空宽限期（`grace_period_seconds = 2`）优雅退出，并在非自更新切换场景下通过 `exec()`（剥离 `--upgrade` 参数）重新绑定监听套接字，确保新套接字选项生效。
+* **可选离线 HTTPS**：配置状态目录之外独立提供的 32 字节密钥后，Edge 以 AES-256-GCM 保存通过认证的 TLS 私钥。默认授权 3600 秒，节点可配置；授权未过期且证书有效时，即使控制端不可用也能冷启动 HTTPS。未启用时保留仅内存私钥，冷启动仍需控制端重新下发。
+
 * **本地快照与冷启动恢复**：节点运行期将已校验快照持久化至 `$STATE_DIR/snapshot.json`（及上一健康版本 `snapshot.previous.json`）。控制面失联期间，运行中节点继续沿用内存路由与私钥提供服务；若节点在控制面不可达时冷启动，HTTP 路由与静态策略可从本地快照立即恢复，待控制面恢复连通后再按需拉取 HTTPS 私钥恢复 TLS 握手，无需重启进程。
 
 ---
@@ -36,13 +38,16 @@ systemd (Type=notify, Restart=always, RestartSec=5)
 
 ---
 
-## 3. 全内存态 TLS 私钥与紧急隔离
+## 3. TLS 私钥与紧急隔离
 
-自配置契约 v4（`CONTRACT_VERSION = 4`，声明能力 `shared-snapshot-v1`、`tls-sni-h2-v1`、`policy-runtime-v1`、`tls-memory-keys-v1`）起，OpenFlare Edge 取消所有边缘磁盘私钥落盘：
+自配置契约 v4（`CONTRACT_VERSION = 4`，声明能力 `shared-snapshot-v1`、`tls-sni-h2-v1`、`policy-runtime-v1`、`tls-memory-keys-v1`）起，OpenFlare Edge **默认**不在边缘磁盘保存 TLS 私钥；只有明确配置独立离线密钥后，才可加密保存限时授权的密钥快照：
 
 1. **快照脱敏落盘**：控制面下发配置快照及节点本地持久化 `snapshot.json` 仅保留证书公钥链（`cert_pem`）与 SHA-256 指纹（`cert_sha256`），不包含 `key_pem`。
 2. **内存密钥环与 `zeroize` 擦除**：节点通过 `POST /api/v1/agent/tls/keys`（响应禁用 HTTP 缓存）按活跃发布范围拉取私钥，解析并存入内存容器 `CertificateKeyRing`（按 `(cert_id, cert_sha256)` 索引）。临时 PEM 缓冲包裹于 `zeroize::Zeroizing<String>`，解析完成后自动归零；每次快照切换调用 `retain_for()` 清理已下线或已轮换的旧密钥。
-3. **证书下发审计与紧急隔离（`of_node_cert_deliveries`）**：控制面记录每台节点曾经在内存拉取过的证书公钥指纹、释放序号与下发次数。发现节点主机疑似失陷时，管理员可在控制台触发「紧急隔离」：
+3. **可选加密离线密钥**：离线密钥参数指向状态目录之外单独管理的 32 字节原始密钥文件，不得向组和其他用户开放读取。节点使用 0700 目录、0600 密文文件，绑定节点/控制端、快照版本与摘要、证书标识与摘要。授权有效期不超过最后一次认证时刻加配置时长及证书有效期，重启不能延长；缩短本地时长立即生效，增大时长需要控制端重新认证。TLS 新握手禁用会话恢复，并在每次新 HTTPS 请求检查有效期。紧急隔离和明确的凭证撤销响应会清除内存密钥、写入撤销标记并尝试移除密文文件。
+
+   **安全边界**：离线节点无法立即接收证书撤销。没有可信单调时钟/硬件存储时，重启后的系统时间与持久化数据同时回滚无法可靠识别；磁盘只读或耗尽导致撤销标记和删除失败时，也无法保证重启后的撤销状态。已建立的流不会在离线期限到达时强制中止。建议使用独立只读凭证挂载，怀疑失陷时从独立凭证源吊销密钥。
+4. **证书下发审计与紧急隔离（`of_node_cert_deliveries`）**：控制面记录每台节点曾经在内存拉取过的证书公钥指纹、释放序号与下发次数。发现节点主机疑似失陷时，管理员可在控制台触发「紧急隔离」：
    * 节点模块保存隔离状态并轮换 `X-Agent-Token`，随后通知鉴权缓存清除旧凭据；
    * 通过 WebSocket 推送 `quarantined` 指令，节点调用 `CertificateKeyRing::clear()` 立即清零内存中的全部私钥；
    * 自动将绑定该节点的 DNS 指向分组切换至备用节点（`FailoverQuarantinedNode`）；
@@ -61,9 +66,12 @@ systemd (Type=notify, Restart=always, RestartSec=5)
 | `tunnel-routing.v1` | L7 内网穿透使用的已验证 Edge 附着列表 | 按摘要按需拉取 |
 | `waf.ip-group.v1/<id>` | 生效快照引用的 WAF IP 组规则集 | 小对象内联，大对象按需拉取 |
 
-资源提供者在 `internal/apps/openflare/agent/config_sync.go` 统一注册，内联限制为单资源 `8 KiB`、单份清单 `32 KiB`。节点统一调用 `GET /api/v1/agent/config/pull?key=<资源键>&sha256=<摘要>` 拉取远端资源（若控制端资源已变更则返回 HTTP `409` 触发重读），忽略未知资源键。
+资源提供者在 `internal/apps/openflare/agent/config_sync.go` 统一注册，内联限制为单资源 `32 KiB`、单份清单 `64 KiB`。节点统一调用 `GET /api/v1/agent/config/pull?key=<资源键>&sha256=<摘要>` 拉取远端资源（若控制端资源已变更则返回 HTTP `409` 触发重读），忽略未知资源键。
 
-* **状态对账与局部回退**：心跳同时上报 `latest_config_version` 与 `current_version`。候选快照在摘要、结构和证书校验后原子切换。Pages 归档由独立后台循环准备，继续使用该项目最后一次已就绪的版本。若快照校验或应用失败，节点保持最后一份健康快照，并在后续心跳跳过同一失败修订的重拉，直至新修订发布、节点重启或控制端触发强制同步。
+* **同一份清单共用一次发布标识**：`sites.v1`、`pages-delivery.v1` 与 `waf.ip-group.v1/<id>` 在同一次清单生成中共用一次「当前 Pingora 发布」的读取，保证三者描述同一份发布；单资源拉取不继承该结果，始终按拉取时刻生效的发布校验摘要。
+* **IP 组编码按源数据复用**：WAF IP 组只有在源数据（含成员顺序）完全一致时才复用上一次的编码结果，省去重复序列化与校验和计算；需要驻留的源数据总量超过 `20 MiB` 时（被禁用组仍保留原始成员列表）不再缓存，仅返回本次结果。
+
+* **状态对账与局部回退**：心跳同时上报 `latest_config_version` 与 `current_version`。候选快照在摘要、结构和证书校验后原子切换。Pages 归档由独立后台循环准备，继续使用该项目最后一次已就绪的版本。若快照校验或不可重试的应用错误发生，节点保持最后一份健康快照，并在后续心跳跳过同一失败修订的重拉，直至新修订发布、节点重启或控制端触发强制同步。磁盘空间或配额不足属于暂时故障，不会阻止该修订在后续心跳自动重试。 普通启动时若已恢复快照但无法写入就绪文件，代理继续运行并重试保存；保存成功前不发送 systemd 就绪通知。服务管理器的启动超时及试运行升级的确认规则保持不变。
 
 ---
 
@@ -78,14 +86,14 @@ systemd (Type=notify, Restart=always, RestartSec=5)
 
 ### 5.2 基于 TinyUFO 的 HTTP 响应缓存
 
-`components/edge/src/proxy/cache.rs` 通过 [pingap-cache](https://github.com/vicanso/pingap) 接入 TinyUFO 存储后端：
+`components/edge/src/proxy/cache.rs` 通过共享引擎 `openflare-ofc`（`components/shared/ofc`）接入 TinyUFO 内存热层与分段磁盘存储：
 
 * **OFC 存储**：HTTP 响应与 Pages 共享节点的数据块缓存，默认持久存储容量为 `500 MiB`，目录为 `$STATE_DIR/ofc`。HTTP 缓存保留站点规则和响应 TTL，默认对象上限为 `16 MiB`。 [性能策略](../guide/performance-policies.md#缓存存储设置)
 * **缓存键隔离与隐私**：缓存主键由站点快照摘要、单对象大小上限、协议、Host 与完整请求 URI 哈希生成，确保存储文件名与写入日志仅保留不可逆散列 ID，不同快照或限额之间互不串扰。
 
 ### 5.3 访问日志缓冲与磁盘 Spool
 
-请求访问明细先写入内存有界队列 `AccessLogBuffer`（容量 `2048` 条、`16 MiB` 信号量预算），每满 `256` 条或间隔 `100 ms` 批量刷写至带文件锁（`access-logs.lock`）的 `$STATE_DIR/access-logs.jsonl`（权限 `0600`）。磁盘 spool 严格限制在 `2048` 条与 `4 MiB` 上限内，防止断网期间磁盘写满；心跳每次最多提取 `1024` 条上报并在控制面返回 HTTP 200 后截断已确认前缀。
+访问明细的缓冲容量、刷写阈值、磁盘 spool 上限与心跳上报口径见[边缘可观测性与流量统计架构](./observability-design.md#21-采集与发送机制)。
 
 ### 5.4 公网 IP 探测与自更新通道
 
@@ -112,7 +120,8 @@ OpenFlare Edge 使用本发行版统一版本标签发布，详见[版本与发�
 | `components/edge/src/control/` | 节点注册与 `identity.json` 持久化、心跳、WebSocket 事件消费、`config_sync`、`node_ip` 探测与三槽位自更新 |
 | `components/edge/src/config.rs` | 候选快照校验、本地冷恢复、`CertificateKeyRing` 全内存私钥管理与原子切换 |
 | `components/edge/src/proxy/` | Pingora 监听与 2s 优雅退出、TLS SNI/ALPN、请求管线、直连与 `tunnel-routing.v1` 回源、TinyUFO 缓存与源站错误页 |
-| `components/edge/src/policy/` | 站点认证、Basic Auth、PoW 校验、WAF DAG 与 `zentinel-modsec` CRS 执行、限流与 Service Worker |
+| `components/edge/src/policy/` | 站点认证、Basic Auth、PoW 校验、WAF DAG 编排、限流与 Service Worker（安全检测与 SCEF 评分委派 `openflare-security`） |
 | `components/edge/src/pages/`、`geoip.rs`、`telemetry/` | Pages 拉取校验与 Range/ETag 服务、GeoIP MMDB 自动更新、`AccessLogBuffer`/`AccessLogSpool`、`HostCollector` 与实时日志流 |
 | `components/shared/probe/` | `ProbeSupervisor` 与 `probe-worker` 隔离探测执行器、双向 SSRF 校验及发包预算 |
+| `components/shared/security/` | `openflare-security` 公共检测与风险评估库：策略模式 `DetectionEngine` 抽象（`ZentinelEngine` / `CompositeEngine` / `FixtureEngine`）、vendored OWASP CRS 4.30、有界请求体预处理、脱敏请求预览、IP/UA/路径特征原语及 SCEF v2.1 P0 四层证据评分策略引擎 |
 | `internal/openflare/edgeconfig/`、`internal/apps/openflare/agent/` | 控制面快照编译、`/tls/keys` 私钥下发与 `config_sync v1` 资源提供者 |

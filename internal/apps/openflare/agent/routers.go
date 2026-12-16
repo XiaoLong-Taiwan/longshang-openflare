@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -59,28 +60,49 @@ func abortAgentErrorWithContext(ctx context.Context, c *gin.Context, err error) 
 	return true
 }
 
+// Reject retired envelopes, even when mixed with valid batches. Ignoring
+// unknown JSON fields would otherwise turn a partial upload into a success.
+func bindEdgeReport(c *gin.Context) (*protocol.RegisterNodeRequest, bool) {
+	var report struct {
+		protocol.RegisterNodeRequest
+		Direct   json.RawMessage `json:"access_logs"`
+		Buffered json.RawMessage `json:"buffered"`
+	}
+	if !httpx.BindJSON(c, &report) {
+		return nil, false
+	}
+	if report.Direct != nil || report.Buffered != nil {
+		response.AbortBadRequest(c, errEdgeSchemaUnsupported)
+		return nil, false
+	}
+	report.IP = resolveReportedNodeIP(report.IP, requestClientIP(c))
+	return &report.RegisterNodeRequest, true
+}
+
 // RegisterHandler registers or discovers an agent node.
 // @Summary 注册或发现 Agent 节点
-// @Description 使用节点 access token 重新注册，或使用全局 discovery token 发现新节点；请求头需携带 X-Agent-Token。支持当前配置契约的 OpenFlare Edge 使用原节点 Token 注册时，可接替已登记的 OpenResty 节点。
+// @Description 使用节点 access token 重新注册，或使用全局 discovery token 发现新节点；请求头需携带 X-Agent-Token。
 // @Tags openflare-agent
 // @Accept json
 // @Produce json
 // @Security AgentTokenAuth
-// @Param body body protocol.RegisterNodeRequest true "节点上报数据；registration_key 为首次注册重试凭证"
-// @Success 200 {object} response.Any{data=agent.RegistrationResponseDocs} "注册成功"
+// @Param body body protocol.RegisterNodeRequest true "schema_version=3，access_log_batches 为 []；registration_key 为首次注册重试凭证"
+// @Success 200 {object} response.Any{data=protocol.RegisterNodeResponse} "注册成功"
 // @Failure 400 {object} response.Any "参数错误"
 // @Failure 401 {object} response.Any "Token 无效"
 // @Failure 403 {object} response.Any "节点已隔离"
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/nodes/register [post]
 func RegisterHandler(c *gin.Context) {
-	var request protocol.RegisterNodeRequest
-	if !httpx.BindJSON(c, &request) {
+	request, ok := bindEdgeReport(c)
+	if !ok {
+		return
+	}
+	if len(request.AccessLogBatches) != 0 || request.AccessLogDetails != nil {
+		response.AbortBadRequest(c, errAccessBatchInvalid)
 		return
 	}
 	payload := request.NodePayload
-	payload.IP = resolveReportedNodeIP(payload.IP, requestClientIP(c))
-
 	var (
 		result *protocol.RegisterNodeResponse
 		err    error
@@ -98,7 +120,8 @@ func RegisterHandler(c *gin.Context) {
 
 // HeartbeatHandler records agent heartbeat state.
 // @Summary Agent 心跳上报
-// @Description 上报节点状态、指标、健康事件与可选执行器容量，返回远程控制配置与活跃配置元信息
+// @Description 上报节点状态、指标、健康事件与可选执行器容量，返回远程控制配置与活跃配置元信息。
+// @Description schema_version=3，必须提交 access_log_batches 数组（空闲时为 []）。仅移除 access_log_receipts 中已确认的本次批次。
 // @Tags openflare-agent
 // @Accept json
 // @Produce json
@@ -111,19 +134,17 @@ func RegisterHandler(c *gin.Context) {
 // @Failure 500 {object} response.Any "内部错误"
 // @Router /api/v1/agent/nodes/heartbeat [post]
 func HeartbeatHandler(c *gin.Context) {
-	var payload protocol.NodePayload
-	if !httpx.BindJSON(c, &payload) {
+	report, ok := bindEdgeReport(c)
+	if !ok {
 		return
 	}
-	payload.IP = resolveReportedNodeIP(payload.IP, requestClientIP(c))
-
 	authNode, ok := NodeFromContext(c)
 	if !ok {
 		response.AbortUnauthorized(c, errInvalidAgentToken)
 		return
 	}
 
-	heartbeat, err := HeartbeatNode(c.Request.Context(), authNode, payload)
+	heartbeat, err := HeartbeatNode(c.Request.Context(), authNode, report.NodePayload)
 	if abortAgentError(c, err) {
 		return
 	}
@@ -335,10 +356,15 @@ func abortPinnedPagesError(ctx context.Context, c *gin.Context, pkg pages.Pinned
 
 func allowPagesProject(ctx context.Context, c *gin.Context, projectID uint) bool {
 	node, ok := NodeFromContext(c)
-	if !ok || node.Engine != enginePingora {
-		return true
+	if !ok {
+		response.AbortUnauthorized(c, errInvalidAgentToken)
+		return false
 	}
-	allowed, err := pingoraPagesProjectAllowed(ctx, node.OwnerUserID, projectID)
+	if node.Engine != enginePingora {
+		response.AbortForbidden(c, errPingoraNodeRequired)
+		return false
+	}
+	allowed, err := edgePagesProjectAllowed(ctx, node.OwnerUserID, projectID)
 	if abortAgentErrorWithContext(ctx, c, err) {
 		return false
 	}
@@ -445,7 +471,7 @@ func ReportExecResultHandler(c *gin.Context) {
 	}
 	if err := ofexec.RecordResult(c.Request.Context(), authNode.NodeID, payload); err != nil {
 		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
+		case errors.Is(err, ofexec.ErrTaskNotFound), errors.Is(err, gorm.ErrRecordNotFound):
 			response.AbortNotFound(c, "remote execution task was not found")
 		case ofexec.IsValidationError(err):
 			response.AbortBadRequest(c, err.Error())

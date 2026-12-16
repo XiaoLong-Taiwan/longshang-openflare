@@ -29,7 +29,7 @@ OpenFlare separates its control plane from its data plane. For network traffic f
 | Component | Entry level | Production recommended | Notes |
 | --- | --- | --- | --- |
 | OpenFlare Server | 1 vCPU / 2 GB RAM / 20 GB disk | 2 vCPU / 4 GB RAM / 50 GB+ disk | Scale disk by database growth and log retention |
-| OpenFlare Edge | 1 vCPU / 512 MB RAM / 2 GB disk | 2 vCPU / 2 GB RAM / 10 GB+ disk | Scale by concurrent connections, TLS handshakes, WAF load, and disk cache |
+| OpenFlare Edge | 1 vCPU / 512 MB RAM / 2 GB disk | 2 vCPU / 2 GB RAM / 10 GB+ disk | Scale by concurrent connections, TLS handshakes, WAF load, disk cache, and tunnel ingress |
 | OpenFlare DNS | 1 vCPU / 256 MB RAM / 1 GB disk | 2 vCPU / 512 MB RAM / 5 GB disk | Memory holds zone snapshots, answer cache, and GeoIP databases |
 | OpenFlared | 1 vCPU / 256 MB RAM / 1 GB disk | 1 vCPU / 512 MB RAM / 5 GB disk | Runs on private hosts with low overhead |
 

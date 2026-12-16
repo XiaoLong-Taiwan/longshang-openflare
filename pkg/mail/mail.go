@@ -8,8 +8,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	netmail "net/mail"
 	"net/netip"
@@ -121,29 +123,17 @@ func SendMailHTML(ctx context.Context, cfg Config, to string, subject, body stri
 	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 
-	// Header & MIME settings for HTML email
-	header := make(map[string]string)
-	header["From"] = SanitizeHeaderValue(cfg.Username)
-	header["To"] = SanitizeHeaderValue(to)
-	header["Subject"] = SanitizeHeaderValue(subject)
-	header["MIME-Version"] = "1.0"
-	header["Content-Type"] = "text/html; charset=UTF-8"
-
-	var message strings.Builder
-	for k, v := range header {
-		fmt.Fprintf(&message, "%s: %s\r\n", k, v)
-	}
-	message.WriteString("\r\n" + body)
+	message := buildHTMLMessage(cfg.Username, to, subject, body)
 
 	auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
 
 	// If using SSL port 465, we connection via TLS dial
 	if cfg.Port == smtpSSLPort {
-		return sendMailViaSSL(ctx, addr, auth, cfg, to, message.String())
+		return sendMailViaSSL(ctx, addr, auth, cfg, to, message)
 	}
 
 	// For standard port (587 / 25), use smtp.SendMail directly (handles STARTTLS automatically if server supports it)
-	err := smtp.SendMail(addr, auth, cfg.Username, []string{to}, []byte(message.String()))
+	err := smtp.SendMail(addr, auth, cfg.Username, []string{to}, []byte(message))
 	if err != nil {
 		return fmt.Errorf(errSendMailFailed, err)
 	}
@@ -285,22 +275,10 @@ func SendMailWithLog(ctx context.Context, cfg Config, to string, subject, body s
 	}
 	logLine("S", "354 Start mail input")
 
-	// Header & MIME settings for HTML email
-	header := make(map[string]string)
-	header["From"] = SanitizeHeaderValue(cfg.Username)
-	header["To"] = SanitizeHeaderValue(to)
-	header["Subject"] = SanitizeHeaderValue(subject)
-	header["MIME-Version"] = "1.0"
-	header["Content-Type"] = "text/html; charset=UTF-8"
-
-	var message strings.Builder
-	for k, v := range header {
-		fmt.Fprintf(&message, "%s: %s\r\n", k, v)
-	}
-	message.WriteString("\r\n" + body)
+	message := buildHTMLMessage(cfg.Username, to, subject, body)
 
 	logLine("System", "Sending message body...")
-	if _, err = w.Write([]byte(message.String())); err != nil {
+	if _, err = w.Write([]byte(message)); err != nil {
 		_ = w.Close()
 		logLine("Error", "Writing message body failed: %v", err)
 		return logBuf.String(), err
@@ -313,4 +291,20 @@ func SendMailWithLog(ctx context.Context, cfg Config, to string, subject, body s
 	logLine("System", "Mail sent successfully!")
 
 	return logBuf.String(), nil
+}
+
+func buildHTMLMessage(from, to, subject, body string) string {
+	var message strings.Builder
+	fmt.Fprintf(&message, "From: %s\r\nTo: %s\r\nSubject: %s\r\n", SanitizeHeaderValue(from), SanitizeHeaderValue(to), mime.QEncoding.Encode("UTF-8", SanitizeHeaderValue(subject)))
+	message.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+	encoded := base64.StdEncoding.EncodeToString([]byte(body))
+	const mimeLineLength = 76
+	for len(encoded) > mimeLineLength {
+		message.WriteString(encoded[:mimeLineLength])
+		message.WriteString("\r\n")
+		encoded = encoded[mimeLineLength:]
+	}
+	message.WriteString(encoded)
+	message.WriteString("\r\n")
+	return message.String()
 }

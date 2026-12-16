@@ -1,0 +1,30 @@
+# Multi-path 421 probes against hosts without a published site route.
+type: leaky
+name: openflare/unrouted-probing
+description: Multi-path HTTP 421 probes against unmatched hosts from a single IP
+filter: "evt.Meta.service == 'http' && evt.Meta.http_status == '421' && evt.Meta.site_routed == 'false'"
+groupby: "evt.Meta.source_ip + '/' + evt.Meta.target_fqdn"
+distinct: "evt.Meta.http_path"
+capacity: 7
+leakspeed: "10s"
+blackhole: 5m
+labels:
+  remediation: false
+  behavior: "http:scan"
+  classification:
+    - attack.T1595
+---
+# Group authentication failures by the digest of the query-free path.
+type: leaky
+name: openflare/client-error-burst
+description: Repeated authentication failures on one endpoint
+filter: "evt.Meta.service == 'http' && evt.Meta.http_status == '401' && evt.Meta.site_routed == 'true' && evt.Parsed.static_ressource == 'false'"
+groupby: "evt.Meta.source_ip + '/' + evt.Meta.target_fqdn + '/' + evt.Meta.http_path"
+capacity: 30
+leakspeed: "2s"
+blackhole: 5m
+labels:
+  remediation: false
+  behavior: "http:abuse"
+  classification:
+    - attack.T1110

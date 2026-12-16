@@ -1,3 +1,7 @@
+---
+sidebar: false
+---
+
 # Changelog
 
 The [Simplified Chinese changelog](../../changelog/index.md) retains the release history from upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare).

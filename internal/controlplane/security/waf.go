@@ -6,6 +6,8 @@ package security
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/security/internal/store"
@@ -31,6 +33,69 @@ var ErrWAFGroupGlobal = store.ErrWAFGroupGlobal
 // ListWAFRuleGroups returns all WAF rule groups.
 func ListWAFRuleGroups(ctx context.Context) ([]*WAFRuleGroup, error) {
 	return store.ListWAFRuleGroups(ctx)
+}
+
+// WAFFlowNodeMeta describes one node's display metadata inside a WAF rule graph.
+type WAFFlowNodeMeta struct {
+	Type  string
+	Label string
+}
+
+// WAFFlowMeta describes a WAF rule group's name and indexed node metadata.
+type WAFFlowMeta struct {
+	Name  string
+	Nodes map[string]WAFFlowNodeMeta
+}
+
+// ResolveWAFFlowMeta resolves rule group names and node labels/types for the supplied flow IDs.
+func ResolveWAFFlowMeta(ctx context.Context, flowIDs []uint) (map[uint]WAFFlowMeta, error) {
+	unique := make([]uint, 0, len(flowIDs))
+	seen := make(map[uint]struct{}, len(flowIDs))
+	for _, id := range flowIDs {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return map[uint]WAFFlowMeta{}, nil
+	}
+	summaries, err := store.ListWAFRuleGroupSummariesByIDs(ctx, unique)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[uint]WAFFlowMeta, len(summaries))
+	for _, summary := range summaries {
+		meta := WAFFlowMeta{Name: summary.Name}
+		if raw := strings.TrimSpace(summary.Graph); raw != "" {
+			var parsed struct {
+				Nodes []struct {
+					ID    string `json:"id"`
+					Type  string `json:"type"`
+					Label string `json:"label"`
+				} `json:"nodes"`
+			}
+			if json.Unmarshal([]byte(raw), &parsed) == nil && len(parsed.Nodes) > 0 {
+				meta.Nodes = make(map[string]WAFFlowNodeMeta, len(parsed.Nodes))
+				for _, node := range parsed.Nodes {
+					id := strings.TrimSpace(node.ID)
+					if id == "" {
+						continue
+					}
+					meta.Nodes[id] = WAFFlowNodeMeta{
+						Type:  strings.TrimSpace(node.Type),
+						Label: strings.TrimSpace(node.Label),
+					}
+				}
+			}
+		}
+		result[summary.ID] = meta
+	}
+	return result, nil
 }
 
 // GetWAFRuleGroupByID returns a rule group by primary key.
@@ -68,14 +133,43 @@ func SetWAFSiteRuleGroup(ctx context.Context, routeID, groupID uint, bind bool) 
 	})
 }
 
+// DecodeWAFIPList reads stored members in their original order.
+func DecodeWAFIPList(raw string) ([]string, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return []string{}, nil
+	}
+	// Writers store compact JSON. Use its separators only as a capacity
+	// hint; json.Unmarshal still handles whitespace, escapes and errors.
+	var items []string
+	if separators := strings.Count(text, `","`); separators > 0 {
+		items = make([]string, 0, separators+1)
+	}
+	if err := json.Unmarshal([]byte(text), &items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 // ListWAFIPGroups returns all IP groups.
 func ListWAFIPGroups(ctx context.Context) ([]*WAFIPGroup, error) {
 	return store.ListWAFIPGroups(ctx)
 }
 
-// ListWAFIPGroupsByIDs returns IP groups matching ids.
-func ListWAFIPGroupsByIDs(ctx context.Context, ids []uint) ([]*WAFIPGroup, error) {
-	return store.ListWAFIPGroupsByIDs(ctx, ids)
+// RuntimeIPGroup is the IP group projection shared by site publication and heartbeats.
+type RuntimeIPGroup = store.RuntimeIPGroup
+
+// ListRuntimeIPGroups returns referenced groups in ID order.
+func ListRuntimeIPGroups(ctx context.Context, ids []uint) ([]RuntimeIPGroup, error) {
+	return store.ListRuntimeIPGroups(ctx, ids)
+}
+
+// RiskGroupKey identifies the built-in high-risk IP group synced from IP profile scores.
+const RiskGroupKey = store.RiskGroupKey
+
+// RiskIPGroup returns the built-in risk group, independent of its display name.
+func RiskIPGroup(ctx context.Context) (*WAFIPGroup, error) {
+	return store.RiskIPGroup(ctx)
 }
 
 // GetWAFIPGroupByID returns one IP group by primary key.
@@ -98,8 +192,18 @@ func ListDueWAFIPGroups(ctx context.Context, now time.Time) ([]*WAFIPGroup, erro
 	return store.ListDueWAFIPGroups(ctx, now)
 }
 
-// UpdateWAFIPGroupSyncResult persists IP group sync outcome fields.
-func UpdateWAFIPGroupSyncResult(ctx context.Context, group *WAFIPGroup) error {
+// ListEnabledCustomAutomaticWAFIPGroups returns enabled custom automatic IP groups with tracked members.
+func ListEnabledCustomAutomaticWAFIPGroups(ctx context.Context) ([]*WAFIPGroup, error) {
+	return store.ListEnabledCustomAutomaticWAFIPGroups(ctx)
+}
+
+// UpdateWAFIPGroupMembers updates only ip_list and ext_ips when the group has not changed concurrently.
+func UpdateWAFIPGroupMembers(ctx context.Context, group *WAFIPGroup) (bool, error) {
+	return store.UpdateWAFIPGroupMembers(ctx, group)
+}
+
+// UpdateWAFIPGroupSyncResult returns false when a newer group state superseded the sync.
+func UpdateWAFIPGroupSyncResult(ctx context.Context, group *WAFIPGroup) (bool, error) {
 	return store.UpdateWAFIPGroupSyncResult(ctx, group)
 }
 

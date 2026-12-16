@@ -28,6 +28,13 @@ const (
 // ErrWAFGroupGlobal identifies flows that cannot be managed through site bindings.
 var ErrWAFGroupGlobal = errors.New("global WAF flow applies independently of site bindings")
 
+// WAFRuleGroupSummary is a minimal read projection of a rule group's name and graph.
+type WAFRuleGroupSummary struct {
+	ID    uint
+	Name  string
+	Graph string
+}
+
 // ListWAFRuleGroups returns all WAF rule groups ordered by global status and ID.
 func ListWAFRuleGroups(ctx context.Context) ([]*WAFRuleGroup, error) {
 	conn := db.DB(ctx)
@@ -39,6 +46,20 @@ func ListWAFRuleGroups(ctx context.Context) ([]*WAFRuleGroup, error) {
 		return nil, err
 	}
 	return groups, nil
+}
+
+// ListWAFRuleGroupSummariesByIDs returns name and raw graph for the supplied rule group IDs.
+func ListWAFRuleGroupSummariesByIDs(ctx context.Context, ids []uint) ([]WAFRuleGroupSummary, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	conn := db.DB(ctx)
+	if conn == nil {
+		return nil, db.ErrDatabaseNotInitialized
+	}
+	var rows []WAFRuleGroupSummary
+	err := conn.Model(&wafRuleGroupRow{}).Select("id", "name", "graph").Where("id IN ?", ids).Find(&rows).Error
+	return rows, err
 }
 
 // GetWAFRuleGroupByID returns a rule group by primary key.
@@ -168,20 +189,54 @@ func ListWAFIPGroups(ctx context.Context) ([]*WAFIPGroup, error) {
 	return groups, nil
 }
 
-// ListWAFIPGroupsByIDs returns IP groups matching the supplied IDs.
-func ListWAFIPGroupsByIDs(ctx context.Context, ids []uint) ([]*WAFIPGroup, error) {
+// EnabledIPGroupMembers returns only the fields needed to label observed IPs.
+func EnabledIPGroupMembers(ctx context.Context) ([]WAFIPGroup, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return nil, db.ErrDatabaseNotInitialized
+	}
+	var groups []WAFIPGroup
+	err := conn.Model(&wafIPGroupRow{}).Select("id", "name", "ip_list").
+		Where("enabled = ?", true).Order("id").Find(&groups).Error
+	return groups, err
+}
+
+// RuntimeIPGroup contains exactly the inputs to the published IP group.
+type RuntimeIPGroup struct {
+	ID      uint
+	Name    string
+	Type    string
+	Enabled bool
+	IPList  string
+}
+
+// ListRuntimeIPGroups returns referenced groups in ID order.
+func ListRuntimeIPGroups(ctx context.Context, ids []uint) ([]RuntimeIPGroup, error) {
 	if len(ids) == 0 {
-		return []*WAFIPGroup{}, nil
+		return nil, nil
 	}
 	conn := db.DB(ctx)
 	if conn == nil {
 		return nil, db.ErrDatabaseNotInitialized
 	}
-	var groups []*WAFIPGroup
-	if err := conn.Model(&wafIPGroupRow{}).Where("id IN ?", ids).Find(&groups).Error; err != nil {
-		return nil, err
+	var groups []RuntimeIPGroup
+	err := conn.Model(&wafIPGroupRow{}).Select("id", "name", "type", "enabled", "ip_list").
+		Where("id IN ?", ids).Order("id").Find(&groups).Error
+	return groups, err
+}
+
+// RiskGroupKey identifies the built-in high-risk IP group synced from IP profile scores.
+const RiskGroupKey = "high_risk"
+
+// RiskIPGroup reads the assessment policy without loading unrelated subscriptions.
+func RiskIPGroup(ctx context.Context) (*WAFIPGroup, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return nil, db.ErrDatabaseNotInitialized
 	}
-	return groups, nil
+	var group WAFIPGroup
+	err := conn.Model(&wafIPGroupRow{}).Where("builtin_key = ?", RiskGroupKey).First(&group).Error
+	return &group, err
 }
 
 // GetWAFIPGroupByID returns one IP group by primary key.
@@ -212,7 +267,34 @@ func UpdateWAFIPGroup(ctx context.Context, group *WAFIPGroup) error {
 	if conn == nil {
 		return db.ErrDatabaseNotInitialized
 	}
-	return conn.Model(&wafIPGroupRow{}).Where("id = ?", group.ID).Updates(map[string]any{
+	query := conn.Model(&wafIPGroupRow{}).Where("id = ?", group.ID)
+	if group.BuiltinKey == RiskGroupKey {
+		// Policy change (enabled or threshold) clears stale members and makes the group due on the next tick.
+		res := conn.Model(&wafIPGroupRow{}).Where("id = ? AND (enabled <> ? OR auto_config <> ?)", group.ID, group.Enabled, group.AutoConfig).
+			Select("Enabled", "AutoConfig", "SyncIntervalMinutes", "IPList", "ExtIPs", "LastSyncedAt", "NextSyncAt", "LastSyncStatus", "LastSyncMessage").
+			Updates(wafIPGroupRow{
+				Enabled:             group.Enabled,
+				AutoConfig:          group.AutoConfig,
+				SyncIntervalMinutes: group.SyncIntervalMinutes,
+				IPList:              "[]",
+				ExtIPs:              "[]",
+			})
+		if res.Error != nil || res.RowsAffected > 0 {
+			return res.Error
+		}
+		// Schedule-only change preserves current members and makes the group due on the next tick.
+		return conn.Model(&wafIPGroupRow{}).Where("id = ? AND sync_interval_minutes <> ?", group.ID, group.SyncIntervalMinutes).
+			Select("SyncIntervalMinutes", "NextSyncAt").
+			Updates(wafIPGroupRow{SyncIntervalMinutes: group.SyncIntervalMinutes}).Error
+	}
+	if group.BuiltinKey != "" {
+		// Official subscriptions only expose scheduling controls. A changed
+		// schedule is due on the next tick; never write back old members.
+		return query.Where("(enabled <> ? OR sync_interval_minutes <> ?)", group.Enabled, group.SyncIntervalMinutes).
+			Select("Enabled", "SyncIntervalMinutes", "NextSyncAt").
+			Updates(wafIPGroupRow{Enabled: group.Enabled, SyncIntervalMinutes: group.SyncIntervalMinutes}).Error
+	}
+	return query.Updates(map[string]any{
 		colName:                     group.Name,
 		colType:                     group.Type,
 		colEnabled:                  group.Enabled,
@@ -243,21 +325,73 @@ func ListDueWAFIPGroups(ctx context.Context, now time.Time) ([]*WAFIPGroup, erro
 	return groups, err
 }
 
-// UpdateWAFIPGroupSyncResult persists IP group sync outcome fields.
-func UpdateWAFIPGroupSyncResult(ctx context.Context, group *WAFIPGroup) error {
+// ListEnabledCustomAutomaticWAFIPGroups returns enabled custom automatic IP groups that currently hold tracked member entries.
+func ListEnabledCustomAutomaticWAFIPGroups(ctx context.Context) ([]*WAFIPGroup, error) {
 	conn := db.DB(ctx)
 	if conn == nil {
-		return db.ErrDatabaseNotInitialized
+		return nil, db.ErrDatabaseNotInitialized
 	}
-	return conn.Model(&wafIPGroupRow{}).Where("id = ?", group.ID).Updates(map[string]any{
-		"ip_list":             group.IPList,
-		"ext_ips":             group.ExtIPs,
-		"last_synced_at":      group.LastSyncedAt,
-		"next_sync_at":        group.NextSyncAt,
-		"last_sync_status":    group.LastSyncStatus,
-		"last_sync_message":   group.LastSyncMessage,
-		"subscription_format": group.SubscriptionFormat,
-	}).Error
+	var groups []*WAFIPGroup
+	err := conn.Model(&wafIPGroupRow{}).Where(
+		"enabled = ? AND type = ? AND builtin_key = '' AND ext_ips <> '[]'",
+		true, "automatic",
+	).Order("id asc").Find(&groups).Error
+	return groups, err
+}
+
+func withCustomGroupOptimisticLock(conn, query *gorm.DB, updatedAt time.Time) *gorm.DB {
+	if conn.Name() == "sqlite" && updatedAt.Nanosecond() == 0 {
+		// SQLite CURRENT_TIMESTAMP on imports uses plain UTC seconds, while
+		// application writes include the offset. Match only that exact second.
+		return query.Where("updated_at IN (?, ?)", updatedAt, updatedAt.UTC().Format(time.DateTime))
+	}
+	// The administrator can edit a custom source, members or type mid-fetch.
+	return query.Where("updated_at = ?", updatedAt)
+}
+
+// UpdateWAFIPGroupMembers updates only ip_list and ext_ips when the group's updated_at still matches.
+func UpdateWAFIPGroupMembers(ctx context.Context, group *WAFIPGroup) (bool, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return false, db.ErrDatabaseNotInitialized
+	}
+	if group == nil {
+		return false, errors.New("waf ip group is nil")
+	}
+	query := withCustomGroupOptimisticLock(conn, conn.Model(&wafIPGroupRow{}).Where("id = ?", group.ID), group.UpdatedAt)
+	result := query.Updates(map[string]any{
+		"ip_list": group.IPList,
+		"ext_ips": group.ExtIPs,
+	})
+	return result.RowsAffected != 0, result.Error
+}
+
+// UpdateWAFIPGroupSyncResult returns false when a newer group state superseded the sync.
+func UpdateWAFIPGroupSyncResult(ctx context.Context, group *WAFIPGroup) (bool, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return false, db.ErrDatabaseNotInitialized
+	}
+	query := conn.Model(&wafIPGroupRow{}).Where("id = ?", group.ID)
+	if group.BuiltinKey != "" {
+		// Do not let an older sync or a previous policy replace a newer snapshot.
+		query = query.Where("enabled = ? AND auto_config = ? AND sync_interval_minutes = ? AND (last_synced_at IS NULL OR last_synced_at < ?)",
+			true, group.AutoConfig, group.SyncIntervalMinutes, group.LastSyncedAt)
+	} else {
+		query = withCustomGroupOptimisticLock(conn, query, group.UpdatedAt)
+	}
+	if group.LastSyncStatus == "failed" {
+		query = query.Omit("ip_list", "ext_ips")
+	}
+	result := query.Updates(map[string]any{
+		"ip_list":           group.IPList,
+		"ext_ips":           group.ExtIPs,
+		"last_synced_at":    group.LastSyncedAt,
+		"next_sync_at":      group.NextSyncAt,
+		"last_sync_status":  group.LastSyncStatus,
+		"last_sync_message": group.LastSyncMessage,
+	})
+	return result.RowsAffected != 0, result.Error
 }
 
 // DeleteWAFIPGroup deletes an IP group by ID.

@@ -203,6 +203,7 @@ func Metrics(c *gin.Context) {
 		for _, stat := range bwStats {
 			fmt.Fprintf(&b, "openflare_batchwriter_queue_depth{writer=%q} %d\n", stat.Name, stat.Depth)
 		}
+		writeWriterGauges(&b, bwStats)
 		b.WriteString("# HELP openflare_batchwriter_dropped_total Total dropped entries per ClickHouse batch writer.\n")
 		b.WriteString("# TYPE openflare_batchwriter_dropped_total counter\n")
 		for _, stat := range bwStats {
@@ -216,6 +217,29 @@ func Metrics(c *gin.Context) {
 	}
 
 	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(b.String()))
+}
+
+func writeWriterGauges(b *strings.Builder, stats []analytics.BatchWriterStats) {
+	b.WriteString("# HELP openflare_batchwriter_running Whether the local writer pipeline is running.\n# TYPE openflare_batchwriter_running gauge\n")
+	for _, stat := range stats {
+		running := 0
+		if stat.Running {
+			running = 1
+		}
+		fmt.Fprintf(b, "openflare_batchwriter_running{writer=%q} %d\n", stat.Name, running)
+	}
+	b.WriteString("# HELP openflare_batchwriter_buffered_bytes Retained data bytes including in-flight work.\n# TYPE openflare_batchwriter_buffered_bytes gauge\n")
+	for _, stat := range stats {
+		if stat.MeasuresBacklog {
+			fmt.Fprintf(b, "openflare_batchwriter_buffered_bytes{writer=%q} %d\n", stat.Name, stat.BufferedBytes)
+		}
+	}
+	b.WriteString("# HELP openflare_batchwriter_oldest_milliseconds Age of oldest buffered entry including in-flight work.\n# TYPE openflare_batchwriter_oldest_milliseconds gauge\n")
+	for _, stat := range stats {
+		if stat.MeasuresBacklog {
+			fmt.Fprintf(b, "openflare_batchwriter_oldest_milliseconds{writer=%q} %d\n", stat.Name, stat.OldestMS)
+		}
+	}
 }
 
 func writeGauge(b *strings.Builder, name, help string, value float64) {

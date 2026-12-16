@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/geoip"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/websocket"
 	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 )
 
 const (
@@ -45,12 +47,16 @@ type IPGroupInput struct {
 
 // IPGroupExtIPView is an external IP entry in API responses.
 type IPGroupExtIPView struct {
-	IP         string `json:"ip"`
-	CapturedAt string `json:"captured_at"`
+	Score      *int     `json:"score,omitempty"`
+	Confidence *float64 `json:"confidence,omitempty"`
+	IP         string   `json:"ip"`
+	CapturedAt string   `json:"captured_at"`
 }
 
 // IPGroupView is the API view for a WAF IP group.
 type IPGroupView struct {
+	MemberCountries         *map[string]string `json:"member_countries,omitempty"` // ISO codes from the local MMDB; absent if not requested or unavailable.
+	BuiltinKey              string             `json:"builtin_key,omitempty"`
 	ID                      uint               `json:"id"`
 	Name                    string             `json:"name"`
 	Type                    string             `json:"type"`
@@ -82,6 +88,8 @@ type IPGroupSyncResult struct {
 }
 
 type ipGroupExtIP struct {
+	Score      *int      `json:"score,omitempty"`
+	Confidence *float64  `json:"confidence,omitempty"`
 	IP         string    `json:"ip"`
 	CapturedAt time.Time `json:"captured_at"`
 }
@@ -109,6 +117,10 @@ func ListIPGroups(ctx context.Context) ([]IPGroupView, error) {
 
 // GetIPGroup returns a WAF IP group by id.
 func GetIPGroup(ctx context.Context, id uint) (*IPGroupView, error) {
+	return getIPGroup(ctx, id, false)
+}
+
+func getIPGroup(ctx context.Context, id uint, countries bool) (*IPGroupView, error) {
 	group, err := cpsecurity.GetWAFIPGroupByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -120,6 +132,17 @@ func GetIPGroup(ctx context.Context, id uint) (*IPGroupView, error) {
 	view, err := buildIPGroupView(group, referenceCounts[group.ID])
 	if err != nil {
 		return nil, err
+	}
+	if countries {
+		found, lookupErr := geoip.MemberCountries(ctx, view.IPList)
+		if lookupErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			logger.WarnF(ctx, "[WAF] group member country lookup unavailable: %v", lookupErr)
+		} else {
+			view.MemberCountries = &found
+		}
 	}
 	return &view, nil
 }
@@ -159,6 +182,9 @@ func DeleteIPGroup(ctx context.Context, id uint) error {
 	group, err := cpsecurity.GetWAFIPGroupByID(ctx, id)
 	if err != nil {
 		return err
+	}
+	if group.BuiltinKey != "" {
+		return &RuleValidationError{Err: errors.New("built-in IP groups cannot be deleted")}
 	}
 	counts, err := loadIPGroupReferenceCounts(ctx)
 	if err != nil {
@@ -262,18 +288,6 @@ func normalizeIPList(items []string) ([]string, error) {
 	return sortedUnique(normalized), nil
 }
 
-func decodeStringList(raw string) ([]string, error) {
-	text := strings.TrimSpace(raw)
-	if text == "" {
-		return []string{}, nil
-	}
-	var items []string
-	if err := json.Unmarshal([]byte(text), &items); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 func validateSubscriptionURL(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Host == "" {
@@ -332,6 +346,12 @@ func nextIPGroupSyncAt(groupType string, enabled bool, interval int, current *ti
 }
 
 func buildIPGroup(group *cpsecurity.WAFIPGroup, input IPGroupInput) (*cpsecurity.WAFIPGroup, error) {
+	if group != nil && group.BuiltinKey != "" {
+		if group.Type == wafIPGroupTypeSubscription {
+			return updateOfficialSubscription(group, input)
+		}
+		return updateRiskGroup(group, input)
+	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return nil, errors.New("IP group name must not be empty")
@@ -400,7 +420,7 @@ func buildIPGroupView(group *cpsecurity.WAFIPGroup, referenceCount int) (IPGroup
 	if group == nil {
 		return IPGroupView{}, errors.New("waf ip group is nil")
 	}
-	ips, err := decodeStringList(group.IPList)
+	ips, err := cpsecurity.DecodeWAFIPList(group.IPList)
 	if err != nil {
 		return IPGroupView{}, err
 	}
@@ -415,11 +435,13 @@ func buildIPGroupView(group *cpsecurity.WAFIPGroup, referenceCount int) (IPGroup
 	viewExtIPs := make([]IPGroupExtIPView, 0, len(extIPs))
 	for _, extIP := range extIPs {
 		viewExtIPs = append(viewExtIPs, IPGroupExtIPView{
+			Score: extIP.Score, Confidence: extIP.Confidence,
 			IP:         extIP.IP,
 			CapturedAt: extIP.CapturedAt.Format(time.RFC3339),
 		})
 	}
 	view := IPGroupView{
+		BuiltinKey:              group.BuiltinKey,
 		ID:                      group.ID,
 		Name:                    group.Name,
 		Type:                    group.Type,

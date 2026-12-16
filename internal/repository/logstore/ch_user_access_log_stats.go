@@ -12,7 +12,7 @@ import (
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
-func (s *clickhouseUserAccessLogStore) GetDailyTrend(ctx context.Context, days int) ([]analyticsmodel.DailyTrend, error) {
+func (s *clickhouseUserAccessLogStore) GetDailyTrend(ctx context.Context, start time.Time, days int) ([]analyticsmodel.DailyTrend, error) {
 	if days < 1 {
 		days = 7
 	}
@@ -21,48 +21,36 @@ func (s *clickhouseUserAccessLogStore) GetDailyTrend(ctx context.Context, days i
 		return nil, err
 	}
 
-	now := time.Now()
-	startTime := now.AddDate(0, 0, -(days - 1)).Truncate(dayDuration)
 	tableName := analyticsmodel.UserAccessLog{}.TableName()
 	query := fmt.Sprintf(`
-		SELECT toDate(created_at) AS date, count() AS count
+		SELECT toString(toDate(created_at, 'UTC')) AS date, count() AS count
 		FROM %s
-		WHERE created_at >= ?
+		WHERE created_at >= %s
 		GROUP BY date
 		ORDER BY date ASC
-	`, tableName)
+	`, tableName, chLogTimeParam)
 
-	rows, err := conn.Query(ctx, query, startTime)
+	rows, err := conn.Query(ctx, query, chLogTimeBoundary(start))
 	if err != nil {
 		return nil, fmt.Errorf("get daily trend: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	trendMap := make(map[string]uint64, days)
-	for i := range days {
-		dateStr := now.AddDate(0, 0, -i).Format("2006-01-02")
-		trendMap[dateStr] = 0
-	}
+	counts := make(map[string]uint64, days)
 	for rows.Next() {
 		var (
-			date  time.Time
+			date  string
 			count uint64
 		)
 		if err := rows.Scan(&date, &count); err != nil {
 			return nil, fmt.Errorf("scan daily trend row: %w", err)
 		}
-		trendMap[date.Format("2006-01-02")] = count
+		counts[date] = count
 	}
-
-	result := make([]analyticsmodel.DailyTrend, 0, days)
-	for i := days - 1; i >= 0; i-- {
-		dateStr := now.AddDate(0, 0, -i).Format("2006-01-02")
-		result = append(result, analyticsmodel.DailyTrend{
-			Date:  dateStr,
-			Count: trendMap[dateStr],
-		})
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read daily trend: %w", err)
 	}
-	return result, nil
+	return fillDailyTrend(start, days, counts), nil
 }
 
 func (s *clickhouseUserAccessLogStore) GetBrowserDistribution(ctx context.Context, startTime time.Time) ([]analyticsmodel.BrowserShare, error) {
@@ -75,13 +63,13 @@ func (s *clickhouseUserAccessLogStore) GetBrowserDistribution(ctx context.Contex
 	query := fmt.Sprintf(`
 		SELECT user_agent, count() AS count
 		FROM %s
-		WHERE created_at >= ?
+		WHERE created_at >= %s
 		GROUP BY user_agent
 		ORDER BY count DESC
 		LIMIT ?
-	`, tableName)
+	`, tableName, chLogTimeParam)
 
-	rows, err := conn.Query(ctx, query, startTime, topUserAgents)
+	rows, err := conn.Query(ctx, query, chLogTimeBoundary(startTime), topUserAgents)
 	if err != nil {
 		return nil, fmt.Errorf("get browser distribution: %w", err)
 	}
@@ -124,13 +112,13 @@ func (s *clickhouseUserAccessLogStore) GetTopActiveUsers(ctx context.Context, st
 	query := fmt.Sprintf(`
 		SELECT user_id, count() AS count
 		FROM %s
-		WHERE created_at >= ? AND user_id > 0
+		WHERE created_at >= %s AND user_id > 0
 		GROUP BY user_id
 		ORDER BY count DESC
 		LIMIT ?
-	`, tableName)
+	`, tableName, chLogTimeParam)
 
-	rows, err := conn.Query(ctx, query, startTime, limit)
+	rows, err := conn.Query(ctx, query, chLogTimeBoundary(startTime), limit)
 	if err != nil {
 		return nil, fmt.Errorf("get top active users: %w", err)
 	}

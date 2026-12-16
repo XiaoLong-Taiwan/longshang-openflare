@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/tunnel"
 	cpnode "github.com/Rain-kl/OpenFlare/internal/controlplane/node"
@@ -33,8 +35,8 @@ const (
 	tunnelRoutingKey       = "tunnel-routing.v1"
 	tunnelIngressKey       = "tunnel-ingress.v1"
 	ipGroupPrefix          = "waf.ip-group.v1/"
-	maxInlineConfigBytes   = 8 << 10
-	maxManifestInlineBytes = 32 << 10
+	maxInlineConfigBytes   = 32 << 10
+	maxManifestInlineBytes = 64 << 10
 )
 
 var (
@@ -45,7 +47,7 @@ var (
 type configResource struct {
 	protocol.ConfigResource
 	pull func(context.Context) (string, error)
-	body string
+	body []byte
 }
 
 type configProvider struct {
@@ -63,10 +65,7 @@ var configProviders = []configProvider{
 	{key: tunnelRoutingKey, describe: describeTunnelRouting},
 	{key: tunnelIngressKey, describe: describeTunnelIngress},
 	{key: ofcNeighborsKey, describe: describeOFCNeighbors},
-	{key: ofcTopologyKey, describe: describeOFCTopology},
-	{key: ofcProbeKey, describe: describeOFCProbe},
 	{key: ofcGraphKey, describe: describeOFCGraph},
-	{key: ofcFillOwnersKey, describe: describeOFCFillOwners},
 	{key: computeKey, describe: describeComputeAssignments},
 	{key: ipGroupPrefix, prefix: true, describe: describeIPGroups},
 }
@@ -80,9 +79,22 @@ func describeTunnelIngress(ctx context.Context, node *cpnode.OpenFlareNode) (map
 	return map[string]configResource{tunnelIngressKey: resource}, err
 }
 
+type manifestSiteKey struct{}
+
+// Site, Pages and WAF must describe the same release. Independent pulls
+// always resolve the current primary identity before checking the digest.
+func configSiteMetadata(ctx context.Context) (*protocol.ActiveConfigMeta, error) {
+	if load, ok := ctx.Value(manifestSiteKey{}).(func() (*protocol.ActiveConfigMeta, error)); ok {
+		return load()
+	}
+	return publication.ActiveSiteMetadata(ctx)
+}
+
 func configManifest(ctx context.Context, node *cpnode.OpenFlareNode, latestSiteRevision string) *protocol.ConfigManifest {
-	ctx = db.WithPrimaryReads(ctx)
-	ctx = withOFCSwapSnapshot(withOFCPolicy(ctx, node), node)
+	primary := db.WithPrimaryReads(ctx)
+	ctx = context.WithValue(primary, manifestSiteKey{}, sync.OnceValues(func() (*protocol.ActiveConfigMeta, error) {
+		return publication.ActiveSiteMetadata(primary)
+	}))
 	manifest := &protocol.ConfigManifest{Version: protocol.EdgeConfigSyncVersion,
 		PagesDeliverySupported: node.Engine == enginePingora && node.NodeType == nodeTypeEdge,
 		Resources:              make(map[string]protocol.ConfigResource)}
@@ -108,61 +120,66 @@ func configManifest(ctx context.Context, node *cpnode.OpenFlareNode, latestSiteR
 	return manifest
 }
 
-func pullConfigResource(ctx context.Context, node *cpnode.OpenFlareNode, key, digest string) (string, error) {
+func pullConfigResource(ctx context.Context, node *cpnode.OpenFlareNode, key, digest string) ([]byte, error) {
 	ctx = db.WithPrimaryReads(ctx)
 	for _, provider := range configProviders {
 		if provider.key != key && (!provider.prefix || !strings.HasPrefix(key, provider.key)) {
 			continue
 		}
-		if strings.HasPrefix(key, "ofc-") {
-			ctx = withOFCSwapSnapshot(withOFCPolicy(ctx, node), node)
-		}
 		resources, err := provider.describe(ctx, node)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		resource, exists := resources[key]
 		if !exists {
-			return "", errConfigResourceNotFound
+			return nil, errConfigResourceNotFound
 		}
 		if resource.SHA256 != digest {
-			return "", errConfigResourceChanged
+			return nil, errConfigResourceChanged
 		}
-		body := resource.body
+		body := bytes.Clone(resource.body) // A caller must not mutate a shared encoded resource.
 		if resource.pull != nil {
-			body, err = resource.pull(ctx)
+			payload, err := resource.pull(ctx)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
+			body = []byte(payload)
+		} else if resource.InlineJSON != "" {
+			body = []byte(resource.InlineJSON)
 		}
 		if resourceDigest(body) != digest {
-			return "", errConfigResourceChanged
+			return nil, errConfigResourceChanged
 		}
 		return body, nil
 	}
-	return "", errConfigResourceNotFound
+	return nil, errConfigResourceNotFound
 }
 
 func inlineResource(data any, revision string) (configResource, error) {
-	encoded, err := json.Marshal(data)
+	resource, err := encodedResource(data, revision)
+	if len(resource.body) <= maxInlineConfigBytes {
+		resource.InlineJSON = string(resource.body)
+		resource.body = nil
+	}
+	return resource, err
+}
+
+func encodedResource(data any, revision string) (configResource, error) {
+	body, err := json.Marshal(data)
 	if err != nil {
 		return configResource{}, err
 	}
-	body := string(encoded)
 	ref := protocol.ConfigResource{SHA256: resourceDigest(body), Revision: revision}
-	if len(body) <= maxInlineConfigBytes {
-		ref.InlineJSON = body
-	}
 	return configResource{ConfigResource: ref, body: body}, nil
 }
 
-func resourceDigest(body string) string {
+func resourceDigest[T string | []byte](body T) string {
 	digest := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(digest[:])
 }
 
 func describeSiteSnapshot(ctx context.Context, _ *cpnode.OpenFlareNode) (map[string]configResource, error) {
-	meta, err := publication.ActiveSiteMetadata(ctx)
+	meta, err := configSiteMetadata(ctx)
 	if isActiveConfigNotFound(err) {
 		return nil, nil
 	}
@@ -187,7 +204,7 @@ func describePagesDelivery(ctx context.Context, node *cpnode.OpenFlareNode) (map
 	if node.Engine != enginePingora || node.NodeType != nodeTypeEdge {
 		return nil, nil
 	}
-	meta, err := publication.ActiveSiteMetadata(ctx)
+	meta, err := configSiteMetadata(ctx)
 	if isActiveConfigNotFound(err) {
 		return nil, nil
 	}
@@ -202,9 +219,8 @@ func describePagesDelivery(ctx context.Context, node *cpnode.OpenFlareNode) (map
 	if err != nil {
 		return nil, err
 	}
-	resource, err := inlineResource(catalog, meta.Version)
 	// Send only the digest on heartbeats. The Edge fetches changed catalogs asynchronously.
-	resource.InlineJSON = ""
+	resource, err := encodedResource(catalog, meta.Version)
 	return map[string]configResource{pagesDeliveryKey: resource}, err
 }
 
@@ -227,29 +243,9 @@ func describePerformancePolicy(ctx context.Context, node *cpnode.OpenFlareNode) 
 			}
 		}
 		policy.Settings[performance.OFCPeerPortKey] = node.OFCPeerListenPort
-		// Older Edge binaries require this field to deserialize performance.v1.
-		const legacyDefaultCacheCapacityMiB = 128
-		maxObjMiB, _ := policy.Settings["cache_max_object_mib"].(int)
-		policy.Settings["cache_capacity_mib"] = max(legacyDefaultCacheCapacityMiB, maxObjMiB)
 	}
 	resource, err := inlineResource(policy, "")
 	return map[string]configResource{performanceKey: resource}, err
-}
-
-func describeIPGroups(ctx context.Context, _ *cpnode.OpenFlareNode) (map[string]configResource, error) {
-	groups, err := validatedAgentWAFIPGroups(ctx, nil, true, enginePingora)
-	if err != nil {
-		return nil, err
-	}
-	resources := make(map[string]configResource, len(groups))
-	for _, group := range groups {
-		resource, err := inlineResource(group, group.Checksum)
-		if err != nil {
-			return nil, err
-		}
-		resources[ipGroupPrefix+strconv.FormatUint(uint64(group.ID), 10)] = resource
-	}
-	return resources, nil
 }
 
 func describeTunnelRouting(ctx context.Context, node *cpnode.OpenFlareNode) (map[string]configResource, error) {

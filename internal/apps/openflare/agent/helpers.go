@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
@@ -27,27 +28,27 @@ import (
 )
 
 const (
-	openrestyStatusHealthy   = "healthy"
-	openrestyStatusUnhealthy = "unhealthy"
-	openrestyStatusUnknown   = "unknown"
-	releaseChannelStable     = "stable"
-	maxDatabaseTextLength    = 16000
+	edgeStatusHealthy     = "healthy"
+	edgeStatusUnhealthy   = "unhealthy"
+	edgeStatusUnknown     = "unknown"
+	releaseChannelStable  = "stable"
+	maxDatabaseTextLength = 16000
 
 	defaultAgentHeartbeatInterval = 3000 // 默认心跳间隔 3 秒（毫秒）
 	enginePingora                 = "pingora"
-	engineOpenResty               = "openresty"
 	nodeTypeEdge                  = "edge_node"
+	accessReceiptCapability       = "access-log-receipts-v1"
 	unspecifiedNodeIP             = "0.0.0.0"
 )
 
-func normalizeOpenrestyStatus(status string) string {
+func normalizeEdgeStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case openrestyStatusHealthy:
-		return openrestyStatusHealthy
-	case openrestyStatusUnhealthy:
-		return openrestyStatusUnhealthy
+	case edgeStatusHealthy:
+		return edgeStatusHealthy
+	case edgeStatusUnhealthy:
+		return edgeStatusUnhealthy
 	default:
-		return openrestyStatusUnknown
+		return edgeStatusUnknown
 	}
 }
 
@@ -55,67 +56,49 @@ func normalizeNodePayload(payload protocol.NodePayload) protocol.NodePayload {
 	payload.Name = strings.TrimSpace(payload.Name)
 	payload.IP = strings.TrimSpace(payload.IP)
 	payload.Version = strings.TrimSpace(payload.Version)
-	payload.ExtVersion = strings.TrimSpace(payload.ExtVersion)
 	payload.CurrentVersion = strings.TrimSpace(payload.CurrentVersion)
 	payload.LastError = truncateForDatabase(payload.LastError, maxDatabaseTextLength)
-	payload.OpenrestyStatus = normalizeOpenrestyStatus(payload.OpenrestyStatus)
-	payload.OpenrestyMessage = truncateForDatabase(payload.OpenrestyMessage, maxDatabaseTextLength)
+	payload.EdgeStatus = normalizeEdgeStatus(payload.EdgeStatus)
+	payload.EdgeMessage = truncateForDatabase(payload.EdgeMessage, maxDatabaseTextLength)
 	payload.Engine = normalizeEngine(payload.Engine)
 	if payload.ContractVersion < 0 {
 		payload.ContractVersion = 0
 	}
-	normalizeEdgeHealthPayload(&payload)
 	return payload
 }
 
-func normalizeEdgeHealthPayload(payload *protocol.NodePayload) {
-	if payload == nil || payload.EdgeHealth == nil {
-		return
-	}
-	if s := strings.TrimSpace(payload.EdgeHealth.Status); s != "" && (payload.OpenrestyStatus == "" || payload.OpenrestyStatus == openrestyStatusUnknown) {
-		payload.OpenrestyStatus = normalizeOpenrestyStatus(s)
-	}
-	if m := strings.TrimSpace(payload.EdgeHealth.Message); m != "" && payload.OpenrestyMessage == "" {
-		payload.OpenrestyMessage = truncateForDatabase(m, maxDatabaseTextLength)
-	}
-	payload.EdgeHealth.Connections = max(payload.EdgeHealth.Connections, 0)
-	payload.EdgeHealth.Status = payload.OpenrestyStatus
-	payload.EdgeHealth.Message = payload.OpenrestyMessage
+func normalizeEngine(engine string) string {
+	return strings.ToLower(strings.TrimSpace(engine))
 }
 
-func normalizeEngine(engine string) string {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case enginePingora:
-		return enginePingora
-	default:
-		return engineOpenResty
+func validateEdgeReport(payload protocol.NodePayload) error {
+	if payload.SchemaVersion != protocol.EdgeSchemaVersion {
+		return newAgentValidationError(errEdgeSchemaUnsupported)
 	}
+	if !validAccessBatches(payload.AccessLogBatches) {
+		return newAgentValidationError(errAccessBatchInvalid)
+	}
+	return validateNodePayload(payload)
 }
 
 func validateNodePayload(payload protocol.NodePayload) error {
 	if payload.IP == "" {
-		return errPayload(errIPRequired)
+		return newAgentValidationError(errIPRequired)
 	}
 	if net.ParseIP(payload.IP) == nil {
-		return errPayload(errIPInvalid)
+		return newAgentValidationError(errIPInvalid)
 	}
 	if payload.Version == "" {
-		return errPayload(errAgentVersionRequired)
+		return newAgentValidationError(errAgentVersionRequired)
 	}
 	if payload.Engine != enginePingora {
-		return errPayload(errPingoraNodeRequired)
+		return newAgentValidationError(errPingoraNodeRequired)
 	}
 	if payload.ContractVersion != edgeconfig.ContractVersion || payload.ConfigSyncVersion != protocol.EdgeConfigSyncVersion {
-		return errPayload(errPingoraContractUnsupported)
+		return newAgentValidationError(errPingoraContractUnsupported)
 	}
 	return nil
 }
-
-type payloadError string
-
-func (e payloadError) Error() string { return string(e) }
-
-func errPayload(message string) error { return payloadError(message) }
 
 func applyNodeRuntime(ctx context.Context, node *cpnode.OpenFlareNode, payload protocol.NodePayload, preserveName bool) {
 	if !preserveName || strings.TrimSpace(node.Name) == "" {
@@ -132,9 +115,12 @@ func applyNodeRuntime(ctx context.Context, node *cpnode.OpenFlareNode, payload p
 		node.ASNOrg = ""
 	}
 	node.Version = strings.TrimSpace(payload.Version)
-	node.ExtVersion = strings.TrimSpace(payload.ExtVersion)
+	if node.NodeType == nodeTypeEdge {
+		node.ExtVersion = payload.Engine
+	}
 	node.Engine = normalizeEngine(payload.Engine)
 	node.ContractVersion = payload.ContractVersion
+	updateNodeCapability(ctx, node, accessReceiptCapability, payload.AccessLogBatches != nil)
 	updateNodeCapability(ctx, node, cpnode.EdgeUpdateCapability, payload.EdgeUpdateSupported)
 	updateNodeCapability(ctx, node, protocol.ComputeExecutorCapability, payload.ComputeExecutorSupported)
 	report := payload.TunnelIngress
@@ -145,10 +131,10 @@ func applyNodeRuntime(ctx context.Context, node *cpnode.OpenFlareNode, payload p
 		node.TunnelIngressLivePort = report.Port
 	}
 	applyOFCPeerAndCapabilities(ctx, node, payload.OFCPeer)
-	node.OpenrestyStatus = normalizeOpenrestyStatus(payload.OpenrestyStatus)
-	node.OpenrestyMessage = truncateForDatabase(payload.OpenrestyMessage, maxDatabaseTextLength)
-	if payload.EdgeHealth != nil {
-		node.OpenrestyConnections = max(payload.EdgeHealth.Connections, 0)
+	node.EdgeStatus = normalizeEdgeStatus(payload.EdgeStatus)
+	node.EdgeMessage = truncateForDatabase(payload.EdgeMessage, maxDatabaseTextLength)
+	if payload.EdgeConnections != nil {
+		node.EdgeConnections = max(*payload.EdgeConnections, 0)
 	}
 	node.Status = nodeStatusOnline
 	node.CurrentVersion = strings.TrimSpace(payload.CurrentVersion)
@@ -168,10 +154,6 @@ func applyNodeRuntime(ctx context.Context, node *cpnode.OpenFlareNode, payload p
 func applyOFCPeerAndCapabilities(ctx context.Context, node *cpnode.OpenFlareNode, peer *protocol.OFCPeerAdvertisement) {
 	applyOFCPeer(ctx, node, peer)
 	hasPeer := node.OFCPeerPort != 0 && peer != nil
-	updateNodeCapability(ctx, node, ofcProbeCapability, hasPeer && peer.ProbeSupported)
-	updateNodeCapability(ctx, node, ofcTopologyCapability, hasPeer && peer.TopologySupported)
-	updateNodeCapability(ctx, node, ofcTopologyGraphCapability, hasPeer && peer.TopologyGraphSupported)
-	updateNodeCapability(ctx, node, ofcThreeHopRevision, hasPeer && peer.ThreeHopSupported)
 	updateNodeCapability(ctx, node, protocol.EdgeMeshComputeCapability, hasPeer && peer.ComputeSupported)
 }
 
@@ -184,15 +166,25 @@ func applyComputeHostOnboarding(node *cpnode.OpenFlareNode, payload protocol.Nod
 	}
 }
 
-func truncateForDatabase(value string, maxVal int) string {
-	if maxVal <= 0 {
+func truncateForDatabase(value string, maxRunes int) string {
+	if maxRunes <= 0 {
 		return ""
 	}
-	runes := []rune(strings.TrimSpace(value))
-	if len(runes) <= maxVal {
-		return string(runes)
+	value = strings.TrimSpace(value)
+	if len(value) > maxRunes {
+		for i := range value {
+			if maxRunes == 0 {
+				value = value[:i]
+				break
+			}
+			maxRunes--
+		}
 	}
-	return string(runes[:maxVal])
+	if !utf8.ValidString(value) {
+		return string([]rune(value))
+	}
+	// A short field must not retain its original URI or discarded suffix.
+	return strings.Clone(value)
 }
 
 func resolveReportedNodeIP(reportedIP string, remoteAddr string) string {
@@ -278,7 +270,7 @@ func normalizeApplyLogPayload(payload protocol.ApplyLogPayload) protocol.ApplyLo
 	payload.NodeID = strings.TrimSpace(payload.NodeID)
 	payload.Version = strings.TrimSpace(payload.Version)
 	payload.Result = strings.ToLower(strings.TrimSpace(payload.Result))
-	payload.Message = truncateForDatabase(strings.TrimSpace(payload.Message), maxDatabaseTextLength)
+	payload.Message = truncateForDatabase(payload.Message, maxDatabaseTextLength)
 	payload.Checksum = strings.TrimSpace(payload.Checksum)
 	payload.MainConfigChecksum = strings.TrimSpace(payload.MainConfigChecksum)
 	payload.RouteConfigChecksum = strings.TrimSpace(payload.RouteConfigChecksum)

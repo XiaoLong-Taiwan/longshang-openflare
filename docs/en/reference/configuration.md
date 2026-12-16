@@ -37,13 +37,7 @@ Supported configuration sources, fields, environment variables, and defaults acr
 CONFIG_PATH=/path/to/custom-config.yaml ./bin/openflare-server all
 ```
 
-Supported subcommands:
-- `all`: runs API + Worker + Scheduler in one process (default).
-- `api`: runs control-plane HTTP/WebSocket API only.
-- `worker`: runs Asynq background worker only.
-- `scheduler`: runs cron scheduler only.
-- `reset-passwd`: resets an account password (`--user`, `--password`).
-- `rotate-credentials`: dry-runs (default) or transactionally re-encrypts (`--apply`) DB credentials before changing `app.session_secret`.
+All `openflare-server` subcommands (`all` / `api` / `worker` / `scheduler` / `reset-passwd` / `rotate-credentials`) and their arguments are listed in [Command Reference](./cli.md#control-plane-service-openflare-server).
 
 ---
 
@@ -246,6 +240,8 @@ Stored in `w_system_configs` and dynamically invalidated across replicas and nod
 | `netintel_caida_enabled` | `bool` | Enable CAIDA AS relationship enrichment | `false` |
 | `netintel_auto_probe_enabled` | `bool` | Enable periodic inter-node quality probing | `true` |
 
+> `ip2location` uses the IP2Location.io API without an API key, which is limited to 1,000 lookups per day. The 48-hour cache applies only to successful results from control plane lookups (`GetGeoInfo`). Admin lookups (`LookupGeoInfoWithProvider`) request the upstream API every time, so repeated admin queries still count toward the daily quota. OpenFlare uses IP2Location.io [IP geolocation](https://www.ip2location.io) web service.
+
 ### 5. Uptime Kuma Monitoring Sync
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
@@ -295,7 +291,10 @@ Applies to reverse-proxy routes only (see [Origin Error Page Design](../design/o
 | `log_retention_days_postgres` | `int` | PostgreSQL access log retention (days) | `30` |
 | `log_retention_days_sqlite` | `int` | SQLite access log retention (days) | `30` |
 | `log_retention_days_clickhouse` | `int` | ClickHouse access log retention (days) | `30` |
+| `request_detail_capture_enabled` | `bool` | Encrypt and save full details for security matches (administrator session required) | `false` |
+| `request_detail_retention_days` | `int` | Retention for new request details, 1–30 days. Existing deadlines stay fixed. | `3` |
 | `metric_retention_days` | `int` | Node telemetry retention across all backends (days) | `3` |
+| `ofc_policy` | `json` | OFC mesh topology adaptation policy (currently `adaptive_topology` only); **internal, protected, admin API writes only** | `{}` |
 
 ---
 
@@ -321,6 +320,14 @@ Applies to reverse-proxy routes only (see [Origin Error Page Design](../design/o
 | `--state-dir` | `OPENFLARE_EDGE_STATE_DIR` | Persistent state dir (Docker default `/var/lib/openflare-edge`) |
 | `--http-listen` | `OPENFLARE_EDGE_HTTP_LISTEN` | HTTP bind socket (`127.0.0.1:8080` CLI, `0.0.0.0:8080` Docker, `0.0.0.0:80` installer) |
 | `--tls-listen` | `OPENFLARE_EDGE_TLS_LISTEN` | HTTPS bind socket (`0.0.0.0:8443` Docker, `0.0.0.0:443` installer) |
+| `--http3-listen` | `OPENFLARE_EDGE_HTTP3_LISTEN` | Optional HTTP/3 UDP listener (disabled by default); requires an HTTPS/TCP `--tls-listen` listener |
+| `--http3-advertise-port` | `OPENFLARE_EDGE_HTTP3_ADVERTISE_PORT` | Public UDP port announced in `Alt-Svc` when Docker/NAT maps the listener port; defaults to the H3 listener port and requires `--http3-listen` |
+| `--offline-tls-key-file` | `OPENFLARE_EDGE_OFFLINE_TLS_KEY_FILE` | Standalone 32-byte key file enabling encrypted offline HTTPS cold start |
+| `--offline-tls-lease-secs` | `OPENFLARE_EDGE_OFFLINE_TLS_LEASE_SECS` | Offline trust lease in seconds (default `3600`) |
+| `--ofc-peer-port` | - | Initial Edge mesh UDP port before the controller sends the node policy (default `19943`) |
+| `--compute-control-socket` | - | Local executor control socket; only for nodes hosting an executor |
+| `--compute-invoke-socket` | - | Local executor invocation socket serving compute site traffic |
+| `--host-fingerprint` | - | Host fingerprint override matching a local Compute daemon |
 | `--upgrade` | - | Enforce active snapshot recovery during upgrades |
 
 ---
@@ -331,7 +338,7 @@ Applies to reverse-proxy routes only (see [Origin Error Page Design](../design/o
 
 | CLI Flag | Env Var | Description & Default |
 | --- | --- | --- |
-| `--controller-url` | `OPENFLARE_DNS_CONTROLLER_URL` (fallback `OPENFLARE_SERVER_URL`) | Control-plane URL (required) |
+| `--controller-url` | `OPENFLARE_DNS_CONTROLLER_URL` | Control-plane URL (required, no env fallback) |
 | `--token` | `OPENFLARE_DNS_TOKEN` | Dedicated instance token |
 | `--discovery-token` | `OPENFLARE_DNS_DISCOVERY_TOKEN` | Auto-discovery enrollment token |
 | `--token-file` | `OPENFLARE_DNS_TOKEN_FILE` | Path to token file |
@@ -354,7 +361,7 @@ CLI flags and env vars supported by the Rust `openflared` binary:
 
 | CLI Flag | Env Var | Description & Default |
 | --- | --- | --- |
-| `--server-url` | `OPENFLARE_SERVER_URL` | Control-plane URL (required) |
+| `--server-url` | `OPENFLARE_SERVER_URL` | Control-plane URL; optional when using an `oftok1_` bootstrap token (URL is embedded) |
 | `--token` / `--token-file` | `OPENFLARE_TUNNEL_TOKEN` / `OPENFLARE_TUNNEL_TOKEN_FILE` | Tunnel token or token file |
 | `--bootstrap-token` | `OPENFLARE_TUNNEL_BOOTSTRAP_TOKEN` | Tunnel bootstrap token |
 | `--state-dir` | `OPENFLARE_TUNNEL_STATE_DIR` | Persistent state dir (`/var/lib/openflared`) |

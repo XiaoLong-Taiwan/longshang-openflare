@@ -8,13 +8,13 @@ export const attackCategories = [
   'ssrf',
   'xxe',
   'crlf_injection',
+  'csrf',
   'java_injection',
   'java_deserialization',
   'php_injection',
   'php_deserialization',
-  'asp_injection',
   'template_injection',
-  'csrf',
+  'generic_injection',
   'malformed_http',
 ] as const;
 
@@ -31,12 +31,21 @@ export const attackRuleActions = ['off', 'enabled', 'observe'] as const;
 export type AttackRuleAction = (typeof attackRuleActions)[number];
 export type AttackRuleOverrides = Partial<Record<number, AttackRuleAction>>;
 
+export const defaultAttackBlockThreshold = 70;
+export const minAttackBlockThreshold = 1;
+export const maxAttackBlockThreshold = 1000;
+
 export type AttackGroupInput = {
   name: string;
   levels: Partial<Record<AttackCategory, AttackLevel>>;
   rule_overrides?: AttackRuleOverrides;
+  block_threshold?: number;
 };
-export type AttackGroup = AttackGroupInput & { id: number; updated_at: string };
+export type AttackGroup = AttackGroupInput & {
+  id: number;
+  block_threshold: number;
+  updated_at: string;
+};
 
 export const whitelistPathMatches = [
   'exact',
@@ -51,6 +60,11 @@ export type RequestWhitelistInput = {
   path: string;
 };
 export type RequestWhitelistEntry = RequestWhitelistInput & { id: number };
+
+export type AttackFamilyContribution = {
+  family_id: string;
+  units: number;
+};
 
 export type AttackLog = {
   id: string;
@@ -68,8 +82,31 @@ export type AttackLog = {
   flow_id: number;
   flow_name: string;
   flow_node_id: string;
+  flow_node_name?: string;
+  flow_node_type?: string;
   attack_group_id?: number;
   attack_group_name?: string;
+  anomaly_score?: number;
+  snapshot_id?: string;
+  policy_id?: string;
+  scale_id?: string;
+  inspection_status?: string;
+  calibration_status?: string;
+  raw_units?: number;
+  raw_block_boundary?: number;
+  protection_contract_version?: string;
+  protected_patterns_matched?: string[];
+  inspection_capability?: string;
+  inspection_failure_reason?: string;
+  decision_branch?: string;
+  display_score?: number;
+  max_evidence_weight?: number;
+  group_count?: number;
+  family_contributions?: AttackFamilyContribution[];
+  candidate_decision?: string;
+  actual_action?: string;
+  decision_reason?: string;
+  score_complete?: boolean;
   rules?: {
     id: number;
     category: AttackCategory;

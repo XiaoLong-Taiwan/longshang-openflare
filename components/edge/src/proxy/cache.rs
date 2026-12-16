@@ -1,10 +1,12 @@
 mod ofc;
 
-use crate::protocol::config::{CachePolicy, RouteCache};
-use crate::runtime::performance::Cache;
-use async_trait::async_trait;
+use crate::config::MatchedRoute;
+use crate::protocol::config::{CachePolicy, CustomHeader, RouteCache};
+use crate::runtime::performance::{Cache, LivePolicy};
 use http::header;
-use ofc::HttpStorage;
+pub(crate) use ofc::HTTP_CACHE_SERVICE;
+use ofc::{HttpStorage, LookupPolicy};
+use openflare_mesh::{Mesh, RpcHandler};
 use pingora::{
     cache::{
         cache_control::{CacheControl, InterpretCacheControl},
@@ -15,21 +17,18 @@ use pingora::{
         RespCacheable, VarianceBuilder,
     },
     proxy::Session,
-    server::ShutdownWatch,
-    services::background::BackgroundService,
     Result,
 };
 use pingora_http::{RequestHeader, ResponseHeader};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::time::{interval, MissedTickBehavior};
+use url::Url;
 
 const MIB: usize = 1024 * 1024;
 const DEFAULT_MAX_OBJECT_MIB: usize = 16;
-const INDEX_INACTIVITY: Duration = Duration::from_secs(48 * 60 * 60);
 static CACHE_LOCK: LazyLock<CacheLock> = LazyLock::new(|| CacheLock::new(Duration::from_secs(60)));
 
 pub(super) struct EdgeCache {
@@ -38,35 +37,89 @@ pub(super) struct EdgeCache {
 }
 
 impl EdgeCache {
-    pub(super) fn new(blocks: Arc<crate::ofc::Cache>) -> Self {
+    pub(super) fn new(
+        blocks: Arc<openflare_ofc::Cache>,
+        mesh: Arc<OnceLock<Arc<Mesh>>>,
+        performance: LivePolicy,
+    ) -> Self {
         let settings = blocks.settings();
         Self {
-            storage: Box::leak(Box::new(HttpStorage::new(blocks))),
+            storage: Box::leak(Box::new(HttpStorage::new(blocks, Some(mesh), Some(performance)))),
             max_object_bytes: HttpStorage::max_object_bytes(
                 settings.ofc_memory_capacity_mib,
-                settings.ofc_disk_capacity_mib - settings.ofc_archive_capacity_mib,
+                settings.ofc_disk_capacity_mib,
             ),
         }
     }
 
-    pub(super) fn index_cleanup(&self) -> IndexCleanup {
-        IndexCleanup(self.storage)
+    pub(super) fn rpc_handler(&self) -> Arc<dyn RpcHandler> {
+        self.storage.rpc_handler()
     }
 
-    pub(super) fn bind_resource(
+    pub(super) fn bind_request(
         &self,
         key: &mut CacheKey,
         route: u64,
         host: &str,
         request: &RequestHeader,
+        max_object_bytes: usize,
+        distributed_allowed: bool,
     ) {
-        self.storage
-            .bind_resource(key, route, resource_id(route, host, request));
+        self.storage.bind_request(
+            key,
+            route,
+            resource_id(route, host, request),
+            LookupPolicy {
+                max_object_bytes,
+                distributed_allowed,
+                first_block_index: first_range_block(request),
+            },
+        );
     }
 
-    pub(super) fn notify_write(&self, route: u64, host: &str, request: &RequestHeader) {
-        self.storage
-            .notify_write(route, resource_id(route, host, request));
+    pub(super) fn invalidate_after_response(
+        &self,
+        session: &Session,
+        response: &ResponseHeader,
+        matched: &MatchedRoute,
+        host: &str,
+        changed_vary: bool,
+    ) {
+        let route = matched.route();
+        let Some(cache) = route.cache.as_ref().filter(|_| !route.is_pages()) else {
+            return;
+        };
+        let request = session.req_header();
+        let wrote = !request.method.is_safe()
+            && (response.status.is_success() || response.status.is_redirection());
+        let invalidate_current = changed_vary
+            || (session.cache.enabled()
+                && session.cache.maybe_cache_meta().is_some()
+                && response_forbids_caching(response));
+        if !wrote && !invalidate_current {
+            return;
+        }
+
+        let policy = matched.snapshot().config.cache.as_ref();
+        let cacheable = |path: &str| {
+            policy.is_some_and(|policy| path_matches(cache, &policy.static_extensions, path))
+        };
+        let notify = |target: &[u8], eligible| {
+            let id = resource_id_for_target(route.id, host, target);
+            self.storage.notify_write(route.id, id, eligible);
+        };
+        notify(
+            raw_request_target(request),
+            invalidate_current || cacheable(request.uri.path()),
+        );
+        if wrote {
+            for target in invalidation_targets(request, response, host) {
+                let path = std::str::from_utf8(&target)
+                    .ok()
+                    .map(|s| s.split('?').next().unwrap_or(s));
+                notify(&target, path.is_some_and(cacheable));
+            }
+        }
     }
 
     pub(super) fn enable(
@@ -76,16 +129,7 @@ impl EdgeCache {
         route: &RouteCache,
         tuning: Option<&Cache>,
     ) {
-        let req = session.req_header();
-        if self.max_object_bytes == 0
-            || tuning.is_some_and(|tuning| !tuning.cache_enabled)
-            || req.method != http::Method::GET
-            || req.headers.contains_key("authorization")
-            || req.headers.contains_key("upgrade")
-            || req.headers.contains_key("range")
-            || CacheControl::from_req_headers(req).is_some_and(|control| control.no_store())
-            || !path_matches(route, &policy.static_extensions, req.uri.path())
-        {
+        if !self.allows_request(session.req_header(), policy, route, tuning) {
             return;
         }
         let mut timeouts = CacheOptionOverrides::default();
@@ -102,6 +146,23 @@ impl EdgeCache {
         session
             .cache
             .set_max_file_size_bytes((max_object * MIB).min(self.max_object_bytes));
+    }
+
+    fn allows_request(
+        &self,
+        req: &RequestHeader,
+        policy: &CachePolicy,
+        route: &RouteCache,
+        tuning: Option<&Cache>,
+    ) -> bool {
+        self.max_object_bytes != 0
+            && tuning.is_none_or(|tuning| tuning.cache_enabled)
+            && req.method == http::Method::GET
+            && !req.headers.contains_key("authorization")
+            && !req.headers.contains_key("proxy-authorization")
+            && !req.headers.contains_key("upgrade")
+            && !CacheControl::from_req_headers(req).is_some_and(|control| control.no_store())
+            && path_matches(route, &policy.static_extensions, req.uri.path())
     }
 }
 
@@ -161,25 +222,49 @@ fn ttl(response: &ResponseHeader) -> Option<Duration> {
     (!ttl.is_zero()).then_some(ttl)
 }
 
-pub(super) fn only_if_cached(request: &RequestHeader) -> bool {
-    CacheControl::from_req_headers(request).is_some_and(|control| control.only_if_cached())
+pub(super) fn allows_distributed_request(request: &RequestHeader) -> bool {
+    group_request(request) && !request_prohibits_stale(request)
 }
 
-pub(super) struct IndexCleanup(&'static HttpStorage);
+pub(super) fn request_prohibits_stale(request: &RequestHeader) -> bool {
+    request_requires_revalidation_static(request)
+        || CacheControl::from_req_headers(request).is_some_and(|control| control.no_store())
+}
 
-#[async_trait]
-impl BackgroundService for IndexCleanup {
-    async fn start(&self, mut shutdown: ShutdownWatch) {
-        let mut ticker = interval(Duration::from_secs(3600));
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => return,
-                _ = ticker.tick() => self.0.sweep(INDEX_INACTIVITY),
-            }
-        }
+fn response_forbids_caching(response: &ResponseHeader) -> bool {
+    if response.headers.contains_key(header::SET_COOKIE)
+        || response.headers.get_all(header::VARY).iter().any(|value| {
+            value
+                .to_str()
+                .map_or(true, |value| value.split(',').any(|name| name.trim() == "*"))
+        })
+    {
+        return true;
     }
+    CacheControl::from_resp_headers(response)
+        .is_some_and(|control| control.has_key("private") || control.has_key("no-store"))
+}
+
+pub(super) fn response_allows_distributed(response: &ResponseHeader) -> bool {
+    !response_forbids_caching(response)
+        && !CacheControl::from_resp_headers(response).is_some_and(|control| control.has_key("no-cache"))
+}
+
+fn request_requires_revalidation_static(request: &RequestHeader) -> bool {
+    let control = CacheControl::from_req_headers(request)
+        .or_else(|| CacheControl::from_req_headers_named("pragma", request));
+    control.is_some_and(|control| {
+        control.no_cache()
+            || control
+                .max_age()
+                .ok()
+                .flatten()
+                .is_some_and(|seconds| seconds == 0)
+    })
+}
+
+pub(super) fn only_if_cached(request: &RequestHeader) -> bool {
+    CacheControl::from_req_headers(request).is_some_and(|control| control.only_if_cached())
 }
 
 fn suffix_matches(path: &str, rules: &[String]) -> bool {
@@ -193,49 +278,177 @@ fn suffix_matches(path: &str, rules: &[String]) -> bool {
         })
 }
 
+fn has_dot_dot_segment(path: &str) -> bool {
+    let contains_traversal = |candidate: &str| {
+        candidate.contains('\\')
+            || candidate
+                .split('/')
+                .any(|segment| segment == ".." || segment == ".")
+    };
+    if contains_traversal(path) {
+        return true;
+    }
+    let decoded = crate::policy::percent_decode(path);
+    decoded != path && contains_traversal(&decoded)
+}
+
 fn path_matches(route: &RouteCache, static_extensions: &[String], path: &str) -> bool {
     match route.policy.as_str() {
         "all" | "url" => true,
-        "path_exact" => route.rules.iter().any(|rule| path == rule),
-        "path_prefix" => route.rules.iter().any(|rule| path.starts_with(rule)),
+        "path_exact" => !has_dot_dot_segment(path) && route.rules.iter().any(|rule| path == rule),
+        "path_prefix" => {
+            !has_dot_dot_segment(path) && route.rules.iter().any(|rule| path.starts_with(rule))
+        }
         "suffix" => suffix_matches(path, &route.rules),
         _ => suffix_matches(path, static_extensions),
     }
 }
 
-pub(super) fn key(
+fn raw_request_target(request: &RequestHeader) -> &[u8] {
+    let raw = request.raw_path();
+    if raw.starts_with(b"/") {
+        raw
+    } else {
+        request
+            .uri
+            .path_and_query()
+            .map_or(request.uri.path().as_bytes(), |value| {
+                value.as_str().as_bytes()
+            })
+    }
+}
+
+fn first_range_block(request: &RequestHeader) -> usize {
+    let Some(raw) = request
+        .headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return 0;
+    };
+    let Some((unit, spec)) = raw.trim().split_once('=') else {
+        return 0;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return 0;
+    }
+    let first = spec.split(',').next().unwrap_or_default().trim();
+    let Some((start, _)) = first.split_once('-') else {
+        return 0;
+    };
+    let start = start.trim();
+    if start.is_empty() {
+        return 0;
+    }
+    start
+        .parse::<u64>()
+        .ok()
+        .and_then(|offset| usize::try_from(offset / openflare_ofc::BLOCK_SIZE as u64).ok())
+        .unwrap_or(0)
+}
+
+fn invalidation_targets(
     request: &RequestHeader,
-    scheme: &str,
+    response: &ResponseHeader,
     host: &str,
-    digest: &str,
-    max_object_bytes: usize,
-) -> CacheKey {
-    let request_uri = request
+) -> Vec<Vec<u8>> {
+    let self_target = raw_request_target(request);
+    let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
+    let req_port = request
         .uri
-        .path_and_query()
-        .map_or(request.uri.path(), |value| value.as_str());
-    // Keep the URL and query parameters out of the primary cache key,
-    // including its query, so storage logs and filenames carry only opaque IDs.
-    // Limiting the size also selects a namespace that can only contain admitted sizes.
-    CacheKey::new(
-        hash_key(format!(
-            "{digest}|{max_object_bytes}|{scheme}|{host}|{request_uri}"
-        )),
-        "",
-    )
+        .authority()
+        .and_then(|auth| auth.port_u16())
+        .or_else(|| {
+            request
+                .headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<http::uri::Authority>().ok())
+                .and_then(|auth| auth.port_u16())
+        });
+    let mut targets = Vec::new();
+    for name in [header::LOCATION, header::CONTENT_LOCATION] {
+        for value in response.headers.get_all(&name) {
+            let Ok(raw) = value.to_str() else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let target = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+                trimmed
+                    .split('#')
+                    .next()
+                    .unwrap_or(trimmed)
+                    .as_bytes()
+                    .to_vec()
+            } else {
+                let parsed = if trimmed.starts_with("//") {
+                    Url::parse(&format!("http:{trimmed}")).ok()
+                } else {
+                    Url::parse(trimmed).ok()
+                };
+                let Some(url) = parsed else {
+                    continue;
+                };
+                if !matches!(url.scheme(), "http" | "https") {
+                    continue;
+                }
+                let Some(url_host) = url.host_str() else {
+                    continue;
+                };
+                if !url_host
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(&normalized_host)
+                {
+                    continue;
+                }
+                if let (Some(expected_port), Some(actual_port)) = (req_port, url.port()) {
+                    if expected_port != actual_port {
+                        continue;
+                    }
+                }
+                let mut target = url.path().as_bytes().to_vec();
+                if let Some(query) = url.query() {
+                    target.push(b'?');
+                    target.extend_from_slice(query.as_bytes());
+                }
+                target
+            };
+            if target != self_target && !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
+pub(super) fn key(request: &RequestHeader, scheme: &str, host: &str, digest: &str) -> CacheKey {
+    let target = raw_request_target(request);
+    let mut raw = Vec::with_capacity(digest.len() + scheme.len() + host.len() + target.len() + 3);
+    raw.extend_from_slice(digest.as_bytes());
+    raw.push(b'|');
+    raw.extend_from_slice(scheme.as_bytes());
+    raw.push(b'|');
+    raw.extend_from_slice(host.as_bytes());
+    raw.push(b'|');
+    raw.extend_from_slice(target);
+    // Keep URL/query out of storage logs while omitting per-node capacity bounds so
+    // heterogeneous edge peers compute identical keys and enforce size caps on admission.
+    CacheKey::new(hash_key(raw), "")
 }
 
 fn resource_id(route: u64, host: &str, request: &RequestHeader) -> ofc::ResourceId {
+    resource_id_for_target(route, host, raw_request_target(request))
+}
+
+fn resource_id_for_target(route: u64, host: &str, target: &[u8]) -> ofc::ResourceId {
     let mut digest = Sha256::new();
     digest.update(route.to_be_bytes());
     digest.update(host.as_bytes());
     digest.update([0]);
-    digest.update(
-        request
-            .uri
-            .path_and_query()
-            .map_or(request.uri.path(), |value| value.as_str()),
-    );
+    digest.update(target);
     digest.finalize()[..16]
         .try_into()
         .expect("fixed hash prefix")
@@ -282,29 +495,46 @@ pub(super) fn response(
     validation: Option<&ResponseHeader>,
     response_delay: Duration,
 ) -> RespCacheable {
+    response_for_request(
+        session.req_header(),
+        response,
+        policy,
+        compute,
+        validation,
+        response_delay,
+    )
+}
+
+fn response_for_request(
+    req: &RequestHeader,
+    response: &ResponseHeader,
+    policy: &CachePolicy,
+    compute: bool,
+    validation: Option<&ResponseHeader>,
+    response_delay: Duration,
+) -> RespCacheable {
     if (compute && !allows_public_response(response))
-        || response.status == http::StatusCode::PARTIAL_CONTENT
+        || !matches!(
+            response.status.as_u16(),
+            200 | 203 | 204 | 300 | 301 | 302 | 303 | 307 | 308 | 404 | 405 | 410 | 414 | 501
+        )
         || response.headers.contains_key(header::CONTENT_RANGE)
-        || response.headers.contains_key("set-cookie")
-        || response.headers.get_all("vary").iter().any(|value| {
-            value.to_str().map_or(true, |value| {
-                value.split(',').any(|name| name.trim() == "*")
-            })
-        })
+        || response_forbids_caching(response)
+        || validation.is_some_and(response_forbids_caching)
     {
         return RespCacheable::Uncacheable(NoCacheReason::OriginNotCache);
     }
-    let static_response =
-        suffix_matches(session.req_header().uri.path(), &policy.static_extensions)
-            && !response
-                .headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| {
-                    let media_type = value.split(';').next().unwrap_or_default().trim();
-                    media_type.eq_ignore_ascii_case("text/html")
-                        || media_type.eq_ignore_ascii_case("application/xhtml+xml")
-                });
+    let static_response = !req.headers.contains_key(header::COOKIE)
+        && suffix_matches(req.uri.path(), &policy.static_extensions)
+        && !response
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                let media_type = value.split(';').next().unwrap_or_default().trim();
+                media_type.eq_ignore_ascii_case("text/html")
+                    || media_type.eq_ignore_ascii_case("application/xhtml+xml")
+            });
     let mut response = response.clone();
     if let Some(validation) = validation {
         // Pingora merges the policy and validators from a 304. Age and Date
@@ -326,18 +556,22 @@ pub(super) fn response(
         }
     }
     let controls = CacheControl::from_resp_headers(&response);
+    let zero_max_age = controls.as_ref().is_some_and(|control| {
+        let s_maxage = control.s_maxage().ok().flatten();
+        s_maxage == Some(0) || (s_maxage.is_none() && control.max_age().ok().flatten() == Some(0))
+    });
     let defaults = CacheMetaDefaults::new(
         if static_response {
             static_ttl
         } else {
             |_| None
         },
-        if !compute && policy.stale_updating {
+        if !compute && !zero_max_age && policy.stale_updating {
             60
         } else {
             0
         },
-        if !compute && policy.stale_on_error {
+        if !compute && !zero_max_age && policy.stale_on_error {
             60
         } else {
             0
@@ -346,7 +580,7 @@ pub(super) fn response(
     let result = filters::resp_cacheable(
         controls.as_ref(),
         response,
-        session.req_header().headers.contains_key("authorization"),
+        req.headers.contains_key("authorization"),
         &defaults,
     );
     let RespCacheable::Cacheable(mut meta) = result else {
@@ -400,7 +634,11 @@ fn apply_response_age(
         .unwrap_or_default();
     meta.expire_at(epoch.checked_add(lifetime)?);
     meta.set_epoch_override(epoch);
-    if controls.is_some_and(CacheControl::no_cache) {
+    if controls.is_some_and(|control| {
+        control.no_cache()
+            || control.has_key("must-revalidate")
+            || control.has_key("proxy-revalidate")
+    }) {
         meta.disable_serve_stale();
     }
     Some(())
@@ -426,8 +664,27 @@ fn static_ttl(status: http::StatusCode) -> Option<Duration> {
     Some(Duration::from_secs(seconds))
 }
 
-pub(super) fn variance(meta: &CacheMeta, request: &RequestHeader) -> Option<HashBinary> {
-    variance_with(meta, |name| vary_values(request, name))
+pub(super) fn variance(
+    meta: &CacheMeta,
+    request: &RequestHeader,
+    custom_headers: &[CustomHeader],
+) -> Option<HashBinary> {
+    variance_with(meta, |name| {
+        if let Some(custom) = custom_headers
+            .iter()
+            .rev()
+            .find(|header| header.key.eq_ignore_ascii_case(name))
+        {
+            return custom
+                .value
+                .as_bytes()
+                .iter()
+                .copied()
+                .chain([0])
+                .collect();
+        }
+        vary_values(request, name)
+    })
 }
 
 fn variance_with(meta: &CacheMeta, values: impl Fn(&str) -> Vec<u8>) -> Option<HashBinary> {
@@ -452,7 +709,17 @@ fn variance_with(meta: &CacheMeta, values: impl Fn(&str) -> Vec<u8>) -> Option<H
 
 pub(super) fn status(session: &Session) -> &'static str {
     match session.cache.phase() {
-        CachePhase::Hit => "HIT",
+        CachePhase::Hit => {
+            if session
+                .cache
+                .maybe_cache_meta()
+                .is_some_and(|meta| meta.extensions().get::<ofc::RemoteMeshHit>().is_some())
+            {
+                "HIT_MESH"
+            } else {
+                "HIT"
+            }
+        }
         CachePhase::Miss => "MISS",
         CachePhase::Stale => "STALE",
         CachePhase::StaleUpdating => "UPDATING",
@@ -469,20 +736,49 @@ mod tests {
     use pingora::cache::key::CacheHashKey;
 
     #[test]
-    fn cache_keys_isolate_host_query_snapshot_and_size_limit() {
+    fn cache_keys_isolate_host_query_snapshot_across_heterogeneous_nodes() {
         let request = RequestHeader::build("GET", b"/route?ticket=secret", None).unwrap();
         let other = RequestHeader::build("GET", b"/route?ticket=other", None).unwrap();
-        let base = key(&request, "https", "one.example", "snapshot-a", 4096);
+        let base = key(&request, "https", "one.example", "snapshot-a");
         for changed in [
-            key(&request, "http", "one.example", "snapshot-a", 4096),
-            key(&request, "https", "two.example", "snapshot-a", 4096),
-            key(&other, "https", "one.example", "snapshot-a", 4096),
-            key(&request, "https", "one.example", "snapshot-b", 4096),
-            key(&request, "https", "one.example", "snapshot-a", 8192),
+            key(&request, "http", "one.example", "snapshot-a"),
+            key(&request, "https", "two.example", "snapshot-a"),
+            key(&other, "https", "one.example", "snapshot-a"),
+            key(&request, "https", "one.example", "snapshot-b"),
         ] {
             assert_ne!(base.combined(), changed.combined());
         }
+        assert_eq!(
+            base.combined(),
+            key(&request, "https", "one.example", "snapshot-a").combined()
+        );
         assert_eq!(base.primary_key().len(), 16);
+    }
+
+    #[test]
+    fn stale_serving_respects_revalidation_and_must_revalidate_directives() {
+        let mut req = RequestHeader::build("GET", b"/asset.js", None).unwrap();
+        assert!(allows_distributed_request(&req));
+        assert!(!request_prohibits_stale(&req));
+
+        req.insert_header("Cookie", "sid=secret").unwrap();
+        assert!(!allows_distributed_request(&req));
+
+        let mut reval = RequestHeader::build("GET", b"/asset.js", None).unwrap();
+        reval.insert_header("Cache-Control", "max-age=0").unwrap();
+        assert!(request_prohibits_stale(&reval));
+        assert!(!allows_distributed_request(&reval));
+
+        let mut header = ResponseHeader::build(200, None).unwrap();
+        header
+            .insert_header("Cache-Control", "public, max-age=10, must-revalidate")
+            .unwrap();
+        let controls = CacheControl::from_resp_headers(&header);
+        let now = SystemTime::now();
+        let mut meta = CacheMeta::new(now + Duration::from_secs(10), now, 60, 60, header);
+        apply_response_age(&mut meta, controls.as_ref(), Duration::ZERO).unwrap();
+        assert_eq!(meta.stale_while_revalidate_sec(), 0);
+        assert_eq!(meta.stale_if_error_sec(), 0);
     }
 
     #[test]
@@ -490,10 +786,178 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let path = state.path().join("http-cache");
         std::fs::write(&path, b"legacy").unwrap();
-        let settings = crate::ofc::Settings::default();
-        let blocks = Arc::new(crate::ofc::Cache::new(settings, Default::default()));
-        let cache = EdgeCache::new(blocks);
+        let settings = openflare_ofc::Settings::default();
+        let blocks = Arc::new(openflare_ofc::Cache::new(settings, Default::default()));
+        let cache = EdgeCache::new(
+            blocks,
+            Arc::default(),
+            LivePolicy::new(crate::runtime::performance::NodePolicy::default()),
+        );
         assert!(cache.max_object_bytes > DEFAULT_MAX_OBJECT_MIB * MIB);
         assert_eq!(std::fs::read(path).unwrap(), b"legacy");
+    }
+
+    #[test]
+    fn enforces_status_whitelist_zero_max_age_cookie_and_custom_header_vary() {
+        let policy = CachePolicy {
+            stale_on_error: true,
+            stale_updating: true,
+            static_extensions: vec!["js".into(), "css".into()],
+        };
+        let route = RouteCache {
+            policy: "all".into(),
+            rules: vec![],
+        };
+        let blocks = Arc::new(openflare_ofc::Cache::new(
+            openflare_ofc::Settings::default(),
+            Default::default(),
+        ));
+        let edge_cache = EdgeCache::new(
+            blocks,
+            Arc::default(),
+            LivePolicy::new(crate::runtime::performance::NodePolicy::default()),
+        );
+
+        let mut proxy_auth_req = RequestHeader::build("GET", b"/app.js", None).unwrap();
+        assert!(edge_cache.allows_request(&proxy_auth_req, &policy, &route, None));
+        proxy_auth_req
+            .insert_header("Proxy-Authorization", "Basic abc")
+            .unwrap();
+        assert!(!edge_cache.allows_request(&proxy_auth_req, &policy, &route, None));
+
+        // Non-cacheable statuses (401/403/429/500) must be rejected even with public max-age.
+        let req = RequestHeader::build("GET", b"/app.js", None).unwrap();
+        for status in [401, 403, 429, 500, 502, 503] {
+            let mut resp = ResponseHeader::build(status, None).unwrap();
+            resp.insert_header("Cache-Control", "public, max-age=60")
+                .unwrap();
+            assert!(!response_for_request(&req, &resp, &policy, false, None, Duration::ZERO).is_cacheable());
+        }
+
+        // max-age=0 must not inherit 60s default SWR/SIE.
+        let mut zero_resp = ResponseHeader::build(200, None).unwrap();
+        zero_resp
+            .insert_header("Cache-Control", "public, max-age=0")
+            .unwrap();
+        let meta = match response_for_request(&req, &zero_resp, &policy, false, None, Duration::ZERO)
+        {
+            RespCacheable::Cacheable(meta) => meta,
+            RespCacheable::Uncacheable(_) => panic!("expected zero max-age cache meta"),
+        };
+        assert_eq!(meta.stale_while_revalidate_sec(), 0);
+        assert_eq!(meta.stale_if_error_sec(), 0);
+
+        // Cookie disables heuristic static_ttl caching when origin sends no Cache-Control.
+        let mut cookie_req = RequestHeader::build("GET", b"/app.js", None).unwrap();
+        cookie_req.insert_header("Cookie", "sid=secret").unwrap();
+        let plain_js = ResponseHeader::build(200, None).unwrap();
+        assert!(
+            !response_for_request(&cookie_req, &plain_js, &policy, false, None, Duration::ZERO)
+                .is_cacheable()
+        );
+        assert!(
+            response_for_request(&req, &plain_js, &policy, false, None, Duration::ZERO)
+                .is_cacheable()
+        );
+
+        // Revalidation response carrying Set-Cookie / private / no-store / Vary: * turns uncacheable.
+        let mut reval_set_cookie = ResponseHeader::build(304, None).unwrap();
+        reval_set_cookie
+            .insert_header("Set-Cookie", "sid=new")
+            .unwrap();
+        assert!(response_forbids_caching(&reval_set_cookie));
+        let mut ok_public = ResponseHeader::build(200, None).unwrap();
+        ok_public
+            .insert_header("Cache-Control", "public, max-age=60")
+            .unwrap();
+        assert!(
+            !response_for_request(
+                &req,
+                &ok_public,
+                &policy,
+                false,
+                Some(&reval_set_cookie),
+                Duration::ZERO
+            )
+            .is_cacheable()
+        );
+
+        // Vary incorporates route.custom_headers overrides over client-supplied headers.
+        let mut vary_resp = ResponseHeader::build(200, None).unwrap();
+        vary_resp.insert_header("Vary", "X-Env").unwrap();
+        let meta = CacheMeta::new(
+            SystemTime::now() + Duration::from_secs(60),
+            SystemTime::now(),
+            0,
+            0,
+            vary_resp,
+        );
+        let mut r1 = RequestHeader::build("GET", b"/x", None).unwrap();
+        r1.insert_header("X-Env", "client-a").unwrap();
+        let mut r2 = RequestHeader::build("GET", b"/x", None).unwrap();
+        r2.insert_header("X-Env", "client-b").unwrap();
+        assert_ne!(variance(&meta, &r1, &[]), variance(&meta, &r2, &[]));
+        let custom = [CustomHeader {
+            key: "x-env".into(),
+            value: "edge-prod".into(),
+        }];
+        assert_eq!(variance(&meta, &r1, &custom), variance(&meta, &r2, &custom));
+    }
+
+    #[test]
+    fn allows_range_requests_rejects_traversal_and_computes_rfc9111_invalidation_targets() {
+        let policy = CachePolicy {
+            stale_on_error: false,
+            stale_updating: false,
+            static_extensions: vec!["bin".into()],
+        };
+        let route = RouteCache {
+            policy: "path_prefix".into(),
+            rules: vec!["/assets".into()],
+        };
+        let blocks = Arc::new(openflare_ofc::Cache::new(
+            openflare_ofc::Settings::default(),
+            Default::default(),
+        ));
+        let edge_cache = EdgeCache::new(
+            blocks,
+            Arc::default(),
+            LivePolicy::new(crate::runtime::performance::NodePolicy::default()),
+        );
+
+        let mut range_req = RequestHeader::build("GET", b"/assets/video.bin", None).unwrap();
+        range_req.insert_header("Range", "bytes=131072-196607").unwrap();
+        assert!(edge_cache.allows_request(&range_req, &policy, &route, None));
+        assert_eq!(first_range_block(&range_req), 2);
+
+        let mut suffix_req = RequestHeader::build("GET", b"/assets/video.bin", None).unwrap();
+        suffix_req.insert_header("Range", "bytes=-512").unwrap();
+        assert_eq!(first_range_block(&suffix_req), 0);
+
+        let encoded = RequestHeader::build("GET", b"/assets/a%2Fb", None).unwrap();
+        let plain = RequestHeader::build("GET", b"/assets/a/b", None).unwrap();
+        assert_ne!(
+            key(&encoded, "https", "example.com", "r1").combined(),
+            key(&plain, "https", "example.com", "r1").combined()
+        );
+
+        assert!(!path_matches(&route, &policy.static_extensions, "/assets/../secret"));
+        assert!(!path_matches(&route, &policy.static_extensions, "/assets/%2e%2e/secret"));
+        assert!(path_matches(&route, &policy.static_extensions, "/assets/app.js"));
+
+        let mut post = RequestHeader::build("POST", b"/items?page=1", None).unwrap();
+        post.insert_header("Host", "api.example.com").unwrap();
+        let mut resp = ResponseHeader::build(201, None).unwrap();
+        resp.insert_header("Location", "https://api.example.com/items/42?v=1#frag")
+            .unwrap();
+        resp.insert_header("Content-Location", "/items/summary").unwrap();
+        resp.append_header("Location", "https://other.example.net/items/99")
+            .unwrap();
+        resp.append_header("Content-Location", "/items?page=1")
+            .unwrap();
+        assert_eq!(
+            invalidation_targets(&post, &resp, "api.example.com"),
+            vec![b"/items/42?v=1".to_vec(), b"/items/summary".to_vec()]
+        );
     }
 }

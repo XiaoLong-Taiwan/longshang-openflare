@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { DottedGlobe } from './dotted-globe';
 import { buildCountryHeat, type CountryHeat } from './country-heat';
+import { type DashboardRangeHours, dashboardRangeKey } from './dashboard-utils';
 import { useMapPalette } from './use-map-palette';
 import { escapeChartHtml } from '@/components/data/chart-theme';
 import { Button } from '@/components/ui/button';
@@ -25,8 +26,8 @@ import type {
 } from '@/lib/services/openflare';
 
 import {
+  getEdgeStatusLabel,
   getNodeStatusLabel,
-  getOpenrestyStatusLabel,
 } from '../../nodes/components/node-utils';
 import countryCentroidsJson from './data/country-centroids.json';
 import { ensureWorldMapRegistered } from './world-map-registry';
@@ -58,7 +59,7 @@ type MapNodeDatum = {
   errorCount: number;
   activeEventCount: number;
   status: DashboardNodeHealth['status'];
-  openrestyStatus: DashboardNodeHealth['openresty_status'];
+  edgeStatus: DashboardNodeHealth['edge_status'];
   value: [number, number, number];
   itemStyle: {
     color: string;
@@ -83,7 +84,7 @@ function buildNodeDetailHref(id?: number | null) {
 function getNodeTone(node: DashboardNodeHealth): Tone {
   if (
     node.status === 'offline' ||
-    node.openresty_status === 'unhealthy' ||
+    node.edge_status === 'unhealthy' ||
     node.active_event_count > 0
   ) {
     return 'danger';
@@ -194,12 +195,16 @@ function getNodeCoordinates(node: DashboardNodeHealth, index: number) {
 function FlatWorldMap({
   nodes,
   countryHeat,
+  hours = 24,
 }: {
   nodes: DashboardNodeHealth[];
   countryHeat: Map<string, CountryHeat>;
+  hours?: DashboardRangeHours;
 }) {
   const t = useTranslations('dashboard.map');
+  const tRange = useTranslations('dashboard.range');
   const tn = useTranslations('nodes');
+  const rangeLabel = tRange(dashboardRangeKey(hours));
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
   const themePalette = useMapPalette();
@@ -316,7 +321,7 @@ function FlatWorldMap({
           errorCount: node.error_count,
           activeEventCount: node.active_event_count,
           status: node.status,
-          openrestyStatus: node.openresty_status,
+          edgeStatus: node.edge_status,
           value: [
             coordinates[0],
             coordinates[1],
@@ -347,6 +352,7 @@ function FlatWorldMap({
     const sourceColor = themePalette?.source ?? '#3b82f6';
     const sourceTooltip = (name: string, value: number) =>
       `<strong>${escapeChartHtml(name)}</strong><br />${t('sourceRequests', {
+        range: rangeLabel,
         count: value.toLocaleString(getFormattingLocale()),
       })}`;
     const countryRegions = [...countryHeat.values()]
@@ -411,8 +417,8 @@ function FlatWorldMap({
               events: data.activeEventCount,
               status: getNodeStatusLabel(data.status, tn),
             })}</div>`,
-            `<div>${t('openrestyStatus', {
-              status: getOpenrestyStatusLabel(data.openrestyStatus, tn),
+            `<div>${t('edgeStatus', {
+              status: getEdgeStatusLabel(data.edgeStatus, tn),
             })}</div>`,
           ].join('');
         },
@@ -501,6 +507,7 @@ function FlatWorldMap({
     isDark,
     mapNodes,
     mapPalette,
+    rangeLabel,
     t,
     themePalette,
     tn,
@@ -556,6 +563,7 @@ function FlatWorldMap({
 export function WorldStageMap(props: {
   nodes: DashboardNodeHealth[];
   sourceCountries: DistributionItem[];
+  hours?: DashboardRangeHours;
 }) {
   const t = useTranslations('dashboard.map');
   const tn = useTranslations('nodes');
@@ -612,8 +620,8 @@ export function WorldStageMap(props: {
                     events: node.active_event_count,
                     status: getNodeStatusLabel(node.status, tn),
                   }),
-                  t('openrestyStatus', {
-                    status: getOpenrestyStatusLabel(node.openresty_status, tn),
+                  t('edgeStatus', {
+                    status: getEdgeStatusLabel(node.edge_status, tn),
                   }),
                 ].join(' · '),
               };
@@ -621,7 +629,11 @@ export function WorldStageMap(props: {
             countryHeat={countryHeat}
           />
         ) : (
-          <FlatWorldMap nodes={props.nodes} countryHeat={countryHeat} />
+          <FlatWorldMap
+            nodes={props.nodes}
+            countryHeat={countryHeat}
+            hours={props.hours}
+          />
         )}
       </div>
     </div>

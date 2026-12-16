@@ -4,15 +4,18 @@
 package v1
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/Rain-kl/OpenFlare/internal/apps/admin"
 	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/apply_log"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/dashboard"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/logwriter"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/observability"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/option"
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
+	"github.com/Rain-kl/OpenFlare/internal/infra/task"
 	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/gin-gonic/gin"
 )
@@ -89,6 +92,20 @@ func registerOpenFlareSystemRoutes(apiGroup *gin.RouterGroup) {
 	{
 		httpx.RegisterCollection(accessLogRoute, "GET", observability.GetAccessLogsHandler)
 		accessLogRoute.GET("/overview", observability.GetAccessLogOverviewHandler)
+		accessLogRoute.GET("/:request_id/detail", oauth.DisallowTokenAuth(), observability.GetRequestDetailHandler)
+		accessLogRoute.GET("/intelligence", oauth.DisallowTokenAuth(), observability.IntelligenceHandler(logwriter.DetectorRunning, func(ctx context.Context) bool {
+			return task.HasActiveWorkers(ctx, task.QueueDefault)
+		}))
+		accessLogRoute.GET("/intelligence/trend", oauth.DisallowTokenAuth(), observability.AssessmentTrendHandler)
+		accessLogRoute.POST("/intelligence/replay", oauth.DisallowTokenAuth(), observability.ReplayIntelligenceHandler)
+		accessLogRoute.POST("/intelligence/pause", oauth.DisallowTokenAuth(), observability.PauseIntelligenceHandler)
+		accessLogRoute.POST("/intelligence/start", oauth.DisallowTokenAuth(), observability.StartIntelligenceHandler)
+		accessLogRoute.GET("/ip-profiles", oauth.DisallowTokenAuth(), observability.IPProfilesHandler)
+		accessLogRoute.GET("/ip-profiles/stats", oauth.DisallowTokenAuth(), observability.IPProfileStatsHandler)
+		accessLogRoute.GET("/temporal-evidence", oauth.DisallowTokenAuth(), observability.TemporalEvidenceHandler)
+		accessLogRoute.GET("/site-posture", oauth.DisallowTokenAuth(), observability.SitePostureHandler)
+		accessLogRoute.GET("/incidents", oauth.DisallowTokenAuth(), observability.SecurityIncidentsHandler)
+		accessLogRoute.GET("/requests", oauth.DisallowTokenAuth(), observability.SearchRequestsHandler)
 		accessLogRoute.GET("/folds", observability.GetFoldedAccessLogsHandler)
 		accessLogRoute.GET("/folds/ip-summary", observability.GetFoldedAccessLogIPsHandler)
 		accessLogRoute.GET("/ip-summary", observability.GetAccessLogIPSummariesHandler)

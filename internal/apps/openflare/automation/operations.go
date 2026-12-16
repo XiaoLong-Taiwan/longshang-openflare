@@ -7,18 +7,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/node"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/performance"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/proxy_route"
+	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/waf"
 	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
+	cpcompute "github.com/Rain-kl/OpenFlare/internal/controlplane/compute"
+	dnsaccount "github.com/Rain-kl/OpenFlare/internal/controlplane/dns/account"
+	cppages "github.com/Rain-kl/OpenFlare/internal/controlplane/pages"
+	cpperf "github.com/Rain-kl/OpenFlare/internal/controlplane/performance"
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/publication"
 	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
 	"github.com/Rain-kl/OpenFlare/internal/model"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -27,9 +37,14 @@ import (
 const (
 	connectionOperation = "openflare_connection_info"
 	nodeListOperation   = "openflare_node_list"
-	nodeGetOperation    = "openflare_node_get"
 	edgeNodeType        = "edge_node"
 	boolTrueString      = "true"
+	stateCreated        = "created"
+	stateUpdated        = "updated"
+	stateDeleted        = "deleted"
+	stateQueued         = "queued"
+	errCodeNotFound     = "NOT_FOUND"
+	errCodeConflict     = "CONFLICT"
 )
 
 type operationFunc func(context.Context, identity, map[string]string) (any, *operationError)
@@ -69,12 +84,14 @@ type NodeSummary struct {
 	LatestApplyAt       *time.Time `json:"latest_apply_at,omitempty"`
 }
 
-// NodePage contains one page of node summaries.
+// NodePage contains one page of node summaries and optional health or single-node detail.
 type NodePage struct {
-	Total    int64         `json:"total"`
-	Results  []NodeSummary `json:"results"`
-	Page     int           `json:"page"`
-	PageSize int           `json:"page_size"`
+	Total    int64               `json:"total"`
+	Results  []NodeSummary       `json:"results"`
+	Health   []NodeHealthSummary `json:"health,omitempty"`
+	Detail   *NodeHealthSummary  `json:"detail,omitempty"`
+	Page     int                 `json:"page"`
+	PageSize int                 `json:"page_size"`
 }
 
 // Catalog lists contracts available to the authenticated credential.
@@ -85,48 +102,26 @@ type Catalog struct {
 
 func bindings() []binding {
 	handlers := map[string]operationFunc{
-		connectionOperation:             connectionInfo,
-		nodeListOperation:               listNodes,
-		nodeGetOperation:                getNode,
-		"openflare_zone_list":           listZones,
-		"openflare_zone_create":         createZone,
-		"openflare_domain_list":         listDomains,
-		"openflare_domain_create":       createDomain,
-		"openflare_certificate_list":    listCertificates,
-		"openflare_site_list":           listSites,
-		"openflare_site_overview":       siteOverview,
-		"openflare_site_create":         createSite,
-		"openflare_site_bind_domain":    bindDomain,
-		"openflare_site_set_upstreams":  setUpstreams,
-		"openflare_logs_list":           listAccessLogs,
-		"openflare_metrics_traffic":     trafficMetrics,
-		"openflare_node_metrics":        nodeMetrics,
-		"openflare_performance_list":    listPerformance,
-		"openflare_performance_set":     setPerformance,
-		"openflare_site_get_settings":   getSiteSettings,
-		"openflare_site_patch_settings": patchSiteSettings,
-		"openflare_site_set_auth":       setSiteAuth,
-		"openflare_site_get_pow":        getSitePoW,
-		"openflare_site_set_pow":        setSitePoW,
-		"openflare_waf_list":            listWAFFlows,
-		"openflare_site_set_waf":        setSiteWAF,
-		"openflare_attack_group_list":   listAttackGroups,
-		"openflare_attack_group_create": createAttackGroup,
-		"openflare_attack_group_update": updateAttackGroup,
-		"openflare_attack_group_delete": deleteAttackGroup,
-		"openflare_ip_group_list":       listIPGroups,
-		"openflare_ip_group_get":        getIPGroup,
-		"openflare_node_health":         nodeHealth,
-		"openflare_ping_task_list":      listPingTasks,
-		"openflare_ping_task_create":    createPingTask,
-		"openflare_ping_task_update":    updatePingTask,
-		"openflare_ping_task_delete":    deletePingTask,
-		"openflare_ping_task_reorder":   reorderPingTasks,
-		"openflare_node_ping_metrics":   nodePingMetrics,
-		"openflare_exec_run":            runRemoteExec,
-		"openflare_exec_list":           listRemoteExecTasks,
-		"openflare_exec_get":            getRemoteExecTask,
+		connectionOperation: connectionInfo,
+		nodeListOperation:   listNodes,
 	}
+	registerSiteBindings(handlers)
+	registerOriginBindings(handlers)
+	registerTLSBindings(handlers)
+	registerSecurityBindings(handlers)
+	registerIPGroupBindings(handlers)
+	registerNodeBindings(handlers)
+	registerPingBindings(handlers)
+	registerExecBindings(handlers)
+	registerPerformanceBindings(handlers)
+	registerObservabilityBindings(handlers)
+	registerComputeBindings(handlers)
+	registerPagesBindings(handlers)
+	registerTunnelBindings(handlers)
+	registerSmartDNSBindings(handlers)
+	registerCloudflareBindings(handlers)
+	registerNetToolsBindings(handlers)
+	registerPlatformBindings(handlers)
 	var result []binding
 	for _, operation := range automationcontract.Operations() {
 		handler, exists := handlers[operation.ID]
@@ -168,22 +163,31 @@ func decodeBodyFields(operationID string, input map[string]string, dst any) erro
 	return nil
 }
 
-func recordID(input map[string]string, key string) (uint, error) {
-	value, err := strconv.ParseUint(input[key], 10, 63)
-	if err != nil || value == 0 || uint64(uint(value)) != value {
+const (
+	paramCertificateID = "certificate_id"
+	paramGroupID       = "group_id"
+)
+
+func parseBodyID(value, key string) (uint, error) {
+	parsed, err := httpx.ParseUint(value)
+	if err != nil || parsed == 0 || uint64(parsed) > math.MaxInt64 {
 		return 0, errors.New(key + " must be a positive decimal record ID")
 	}
-	return uint(value), nil
+	return parsed, nil
+}
+
+func recordID(input map[string]string, key string) (uint, error) {
+	return parseBodyID(input[key], key)
 }
 
 func parseRecordIDList(rawIDs []string, errMsg string) ([]uint, error) {
 	ids := make([]uint, 0, len(rawIDs))
 	for _, value := range rawIDs {
-		parsed, err := strconv.ParseUint(value, 10, 63)
-		if err != nil || parsed == 0 || uint64(uint(parsed)) != parsed || strconv.FormatUint(parsed, 10) != value {
+		parsed, err := httpx.ParseUint(value)
+		if err != nil || parsed == 0 || uint64(parsed) > math.MaxInt64 || strconv.FormatUint(uint64(parsed), 10) != value {
 			return nil, errors.New(errMsg)
 		}
-		ids = append(ids, uint(parsed))
+		ids = append(ids, parsed)
 	}
 	return ids, nil
 }
@@ -201,15 +205,74 @@ func inputInt(input map[string]string, key string) int {
 	return value
 }
 
+type statusCodedError interface {
+	error
+	StatusCode() int
+}
+
 func resourceFailure(ctx context.Context, operation string, err error) *operationError {
+	var coded statusCodedError
+	if errors.As(err, &coded) {
+		switch coded.StatusCode() {
+		case http.StatusBadRequest:
+			return invalidArguments(coded)
+		case http.StatusForbidden:
+			return &operationError{http.StatusForbidden, "FORBIDDEN", coded.Error()}
+		case http.StatusNotFound:
+			return &operationError{http.StatusNotFound, errCodeNotFound, coded.Error()}
+		case http.StatusConflict:
+			return &operationError{http.StatusConflict, errCodeConflict, coded.Error()}
+		}
+	}
+	if status, msg, matched := cppages.ClassifyError(err); matched {
+		switch status {
+		case http.StatusBadRequest:
+			return invalidArguments(errors.New(msg))
+		case http.StatusNotFound:
+			return &operationError{http.StatusNotFound, errCodeNotFound, msg}
+		case http.StatusConflict:
+			return &operationError{http.StatusConflict, errCodeConflict, msg}
+		}
+	}
+	var dnsInvalid dnsaccount.InvalidInput
+	if errors.As(err, &dnsInvalid) {
+		return invalidArguments(dnsInvalid)
+	}
+	var wafValidation *waf.RuleValidationError
+	if errors.As(err, &wafValidation) {
+		return invalidArguments(wafValidation)
+	}
 	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, cpsite.ErrZoneDomainNotFound):
-		return &operationError{http.StatusNotFound, "NOT_FOUND", "A referenced record does not exist. Resolve its ID with the corresponding list operation."}
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, exec.ErrTaskNotFound), errors.Is(err, cpsite.ErrZoneDomainNotFound),
+		errors.Is(err, cpcompute.ErrNotFound), errors.Is(err, cpcompute.ErrSourceAsset):
+		return &operationError{http.StatusNotFound, errCodeNotFound, "A referenced record does not exist. Resolve its ID with the corresponding list operation."}
 	case errors.Is(err, cpsite.ErrZoneDomainBoundToAnotherRoute):
 		return &operationError{http.StatusConflict, "DOMAIN_ALREADY_BOUND", "The domain already belongs to another site."}
+	case errors.Is(err, waf.ErrIPGroupReferenced), errors.Is(err, waf.ErrIPGroupSyncConflict), errors.Is(err, cpperf.ErrInheritedPerformancePolicy),
+		errors.Is(err, cpcompute.ErrIntentChanged), errors.Is(err, cpcompute.ErrProjectInUse),
+		errors.Is(err, cpcompute.ErrRuntimeState):
+		return &operationError{http.StatusConflict, errCodeConflict, err.Error()}
+	case errors.Is(err, proxy_route.ErrInvalidDirectSite), errors.Is(err, proxy_route.ErrInvalidSiteSettings),
+		performance.IsInvalidPolicy(err), errors.Is(err, cpperf.ErrInvalidPerformancePolicyNodes),
+		errors.Is(err, cpcompute.ErrInvalidName), errors.Is(err, cpcompute.ErrInvalidPackage),
+		errors.Is(err, cpcompute.ErrInvalidSource), errors.Is(err, cpcompute.ErrInvalidTargetNodes),
+		errors.Is(err, cpcompute.ErrSourceFetch):
+		return invalidArguments(err)
 	default:
 		return operationFailed(ctx, operation, err)
 	}
+}
+
+func optionalRecordID(input map[string]string, key string) (*uint, error) {
+	raw, exists := input[key]
+	if !exists || raw == "" {
+		return nil, nil
+	}
+	id, err := recordID(input, key)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 func (operation binding) permitted(actor identity) bool {
@@ -267,8 +330,8 @@ func connectionInfo(ctx context.Context, actor identity, _ map[string]string) (a
 }
 
 // @ID openflare_node_list
-// @Summary List nodes by page
-// @Description List nodes in the current instance with their record IDs, registration identifiers, health, and current configuration versions. Use search to find candidate records before requesting details. This operation is read-only.
+// @Summary List edge and compute nodes or inspect one node and its health
+// @Description Return managed node summaries with status and apply versions, pass node_record_id for full detail including desired_site_version and health events, or pass include_health=true to include runtime_health, config_sync, and active_events for each node.
 // @Tags automation
 // @Produce json
 // @Security AutomationBearer
@@ -276,16 +339,39 @@ func connectionInfo(ctx context.Context, actor identity, _ map[string]string) (a
 // @Param page_size query integer false "Number of records per page" minimum(1) maximum(100) default(20)
 // @Param search query string false "Literal substring of the node name, registration identifier, IP address, region or operating system, at most 256 bytes" maxlength(256)
 // @Param status query string false "Filter by current health. Omit for all statuses." Enums(pending,online,offline,quarantined)
-// @Param node_type query string false "Filter by node type. Omit for all types." Enums(edge_node)
+// @Param node_type query string false "Filter by node type. Omit for all types." Enums(edge_node,compute_node)
+// @Param node_record_id query string false "Optional decimal node record ID to inspect one node with desired version and health state"
+// @Param include_health query boolean false "Include runtime health, snapshot sync state, and active events for returned nodes" default(false)
 // @Success 200 {object} OperationResponse{data=NodePage}
 // @Failure 400 {object} OperationResponse
 // @Failure 401 {object} OperationResponse
 // @Failure 403 {object} OperationResponse
 // @Failure 404 {object} OperationResponse
 // @Failure 500 {object} OperationResponse
-// @x-automation {"cli":"node list","scope":"nodes:read","effect":"read"}
+// @x-automation {"cli":"node list","scope":"nodes:read","effect":"read","parameters":{"node_record_id":{"pattern":"^[1-9][0-9]{0,18}$"}}}
 // @Router /api/v1/automation/nodes [get]
 func listNodes(ctx context.Context, _ identity, input map[string]string) (any, *operationError) {
+	nodeID, err := optionalRecordID(input, "node_record_id")
+	if err != nil {
+		return nil, invalidArguments(errors.New("node_record_id is outside the supported range"))
+	}
+	if nodeID != nil {
+		view, err := node.GetNode(ctx, *nodeID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, &operationError{http.StatusNotFound, "NODE_NOT_FOUND", "The requested node record does not exist."}
+		}
+		if err != nil {
+			return nil, operationFailed(ctx, nodeListOperation, err)
+		}
+		reports, failure := nodeHealthForViews(ctx, nodeListOperation, []*node.View{view})
+		if failure != nil {
+			return nil, failure
+		}
+		detail := reports[0]
+		return NodePage{
+			Total: 1, Results: []NodeSummary{detail.Node}, Detail: &detail, Page: 1, PageSize: 1,
+		}, nil
+	}
 	result, failure := nodePage(ctx, nodeListOperation, input)
 	if failure != nil {
 		return nil, failure
@@ -294,7 +380,15 @@ func listNodes(ctx context.Context, _ identity, input map[string]string) (any, *
 	for _, item := range result.Results {
 		results = append(results, summarizeNode(item))
 	}
-	return NodePage{Total: result.Total, Results: results, Page: result.Page, PageSize: result.PageSize}, nil
+	out := NodePage{Total: result.Total, Results: results, Page: result.Page, PageSize: result.PageSize}
+	if input["include_health"] == boolTrueString {
+		reports, failure := nodeHealthForViews(ctx, nodeListOperation, result.Results)
+		if failure != nil {
+			return nil, failure
+		}
+		out.Health = reports
+	}
+	return out, nil
 }
 
 func nodePage(ctx context.Context, operation string, input map[string]string) (*node.ListResult, *operationError) {
@@ -311,46 +405,6 @@ func nodePage(ctx context.Context, operation string, input map[string]string) (*
 			return nil, invalidArguments(errors.New("invalid node pagination or filters"))
 		}
 		return nil, operationFailed(ctx, operation, err)
-	}
-	return result, nil
-}
-
-// @ID openflare_node_get
-// @Summary Get a node by its control-plane record ID
-// @Description Read one node and its latest configuration application summary. For an edge node, compare current_version with desired_site_version to check whether the controller's current site snapshot has been applied. Pass node_record_id from openflare_node_list.
-// @Tags automation
-// @Produce json
-// @Security AutomationBearer
-// @Param node_record_id path string true "Decimal control-plane record ID returned by openflare_node_list"
-// @Success 200 {object} OperationResponse{data=NodeSummary}
-// @Failure 400 {object} OperationResponse
-// @Failure 401 {object} OperationResponse
-// @Failure 403 {object} OperationResponse
-// @Failure 404 {object} OperationResponse
-// @Failure 500 {object} OperationResponse
-// @x-automation {"cli":"node get","scope":"nodes:read","effect":"read","parameters":{"node_record_id":{"pattern":"^[1-9][0-9]{0,18}$"}}}
-// @Router /api/v1/automation/nodes/{node_record_id} [get]
-func getNode(ctx context.Context, _ identity, input map[string]string) (any, *operationError) {
-	id, err := recordID(input, "node_record_id")
-	if err != nil {
-		return nil, invalidArguments(errors.New("node_record_id is outside the supported range"))
-	}
-	view, err := node.GetNode(ctx, id)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, &operationError{http.StatusNotFound, "NODE_NOT_FOUND", "The requested node record does not exist."}
-	}
-	if err != nil {
-		return nil, operationFailed(ctx, nodeGetOperation, err)
-	}
-	result := summarizeNode(view)
-	if view.NodeType == edgeNodeType {
-		active, err := publication.ActiveSiteMetadata(ctx)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, operationFailed(ctx, nodeGetOperation, err)
-		}
-		if err == nil {
-			result.DesiredVersion = active.Version
-		}
 	}
 	return result, nil
 }

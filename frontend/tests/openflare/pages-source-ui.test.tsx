@@ -182,7 +182,9 @@ describe('Pages source UI', () => {
 
     await user.click(screen.getByRole('radio', { name: 'GitHub Release' }));
     expect(screen.getByRole('switch', { name: '自动更新' })).not.toBeChecked();
-    expect(screen.getByLabelText('检查间隔（分钟）')).toHaveValue(1440);
+    expect(
+      document.querySelector<HTMLInputElement>('#pages-github-check-interval'),
+    ).toHaveValue(1440);
   });
 
   it('submits the GitHub latest automatic update settings', async () => {
@@ -208,7 +210,9 @@ describe('Pages source UI', () => {
       'dist.zip',
     );
     await user.click(screen.getByRole('switch', { name: '自动更新' }));
-    const intervalInput = screen.getByLabelText('检查间隔（分钟）');
+    const intervalInput = document.querySelector<HTMLInputElement>(
+      '#pages-github-check-interval',
+    )!;
     await user.clear(intervalInput);
     await user.type(intervalInput, '15');
     await user.click(screen.getByRole('button', { name: '保存 GitHub 来源' }));

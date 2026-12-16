@@ -12,12 +12,14 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
 	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/internal/platform/upgrade"
 )
 
 type startupState struct {
 	mode           string
 	relationalDB   migrator.Report
 	clickHouseDB   migrator.Report
+	appUpgrade     upgrade.ReconcileReport
 	listensForHTTP bool
 }
 
@@ -42,8 +44,14 @@ func formatStartupBanner(state startupState) string {
 		" Database:    " + formatMigration(state.relationalDB),
 		" Analytics:   " + formatMigration(state.clickHouseDB),
 	}
+	if len(state.appUpgrade.AppliedVersions) > 0 {
+		lines = append(lines, " Upgraded:    "+strings.Join(state.appUpgrade.AppliedVersions, " -> "))
+	}
 	if state.listensForHTTP {
 		lines = append(lines, " Listening:   http://"+config.Config.App.Addr)
+	}
+	if config.Config != nil && config.Config.DemoMode {
+		lines = append(lines, " Demo Mode:   enabled (read-only whitelist)")
 	}
 	lines = append(lines, " Mode:        "+state.mode, "")
 	return strings.Join(lines, "\n")

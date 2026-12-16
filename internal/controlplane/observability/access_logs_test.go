@@ -6,40 +6,24 @@ package observability
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
 
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/model"
-	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// accessLogTestDBSeq ensures each test receives an isolated in-memory sqlite DB.
-var accessLogTestDBSeq int64
-
 func setupAccessLogTestEnvironment(t *testing.T) (context.Context, func()) {
 	t.Helper()
-	dsn := fmt.Sprintf("file:cp-access-log-test-%d?mode=memory&cache=shared", atomic.AddInt64(&accessLogTestDBSeq, 1))
-	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		DisableForeignKeyConstraintWhenMigrating: true,
-		Logger:                                   logger.Default.LogMode(logger.Silent),
-	})
-	require.NoError(t, err)
-	require.NoError(t, gdb.AutoMigrate(&analyticsmodel.NodeAccessLog{}, &analyticsmodel.NodeAccessLogDailySummary{}, &model.SystemConfig{}))
-	require.NoError(t, gdb.Create([]model.SystemConfig{
-		{Key: model.ConfigKeyLogDatabase, Value: "sqlite"}, {Key: model.ConfigKeyLogDBMigration},
-	}).Error)
-	db.SetDB(gdb)
-
+	gdb := testdb.OpenMigratedSQLite(t)
+	require.NoError(t, gdb.Where("key = ?", model.ConfigKeyLogDatabase).FirstOrCreate(&model.SystemConfig{Key: model.ConfigKeyLogDatabase, Value: "sqlite"}).Error)
 	logstore.ResetForTest()
 	logstore.SetConfigReader(func(_ context.Context, key string) (string, error) {
 		if key == model.ConfigKeyLogDatabase {
@@ -50,16 +34,7 @@ func setupAccessLogTestEnvironment(t *testing.T) (context.Context, func()) {
 	logstore.SetAccessLogHooks(logstore.AccessLogHooks{})
 	logstore.SetObservabilityHooks(logstore.ObservabilityHooks{})
 
-	ctx := context.Background()
-	store, err := logstore.Active(ctx)
-	require.NoError(t, err)
-	logstore.SetAccessLogHooks(logstore.AccessLogHooks{
-		QueueNodeAccessLogs: func(logs []analyticsmodel.NodeAccessLog) {
-			require.NoError(t, store.AccessLogs.BatchInsertNodeAccessLogs(context.Background(), logs))
-		},
-	})
-	return ctx, func() {
-		logstore.SetAccessLogHooks(logstore.AccessLogHooks{})
+	return context.Background(), func() {
 		logstore.ResetForTest()
 		db.SetDB(nil)
 	}
@@ -74,7 +49,7 @@ func seedAccessLogs(t *testing.T, ctx context.Context, now time.Time) {
 		{NodeID: "node-b", LoggedAt: now.Add(-2 * time.Minute), RemoteAddr: "3.3.3.3", Region: "EU", Host: "b.example.com", Path: "/delta", StatusCode: 200},
 		{NodeID: "node-b", LoggedAt: now.Add(-1 * time.Minute), RemoteAddr: "", Region: "", Host: "b.example.com", Path: "/empty-ip", StatusCode: 200},
 	}
-	require.NoError(t, InsertAccessLogsBatch(ctx, records))
+	require.NoError(t, testhelper.SeedAccessLogs(ctx, records))
 }
 
 func TestListAccessLogsPaginated(t *testing.T) {
@@ -91,7 +66,7 @@ func TestListAccessLogsPaginated(t *testing.T) {
 			Path:       fmt.Sprintf("/path-%02d", index),
 			StatusCode: 200,
 		}
-		require.NoError(t, InsertAccessLogsBatch(ctx, []*model.OpenFlareAccessLog{record}))
+		require.NoError(t, testhelper.SeedAccessLogs(ctx, []*model.OpenFlareAccessLog{record}))
 	}
 
 	query := model.OpenFlareAccessLogQuery{
@@ -149,7 +124,7 @@ func TestDeleteAccessLogsBefore(t *testing.T) {
 	ctx, cleanup := setupAccessLogTestEnvironment(t)
 	defer cleanup()
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	seedAccessLogs(t, ctx, now)
 
 	deleted, err := DeleteAccessLogsBefore(ctx, now.Add(-2*time.Minute))

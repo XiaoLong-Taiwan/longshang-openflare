@@ -18,6 +18,7 @@ import {
   ConfirmDialog,
   ErrorInline,
   LoadingStateWithBorder,
+  Sensitive,
 } from '@/components/common';
 import { Button } from '@/components/ui/button';
 import {
@@ -53,13 +54,13 @@ import {
   formatUsageRatio,
   getApplyLabel,
   getApplyTone,
+  getEdgeStatusLabel,
+  getEdgeStatusTone,
   getErrorMessage,
   getHealthEventLabel,
   getHealthEventTone,
   getNodeStatusLabel,
   getNodeStatusTone,
-  getOpenrestyStatusLabel,
-  getOpenrestyStatusTone,
   isMeaningfulTime,
 } from './node-utils';
 
@@ -480,10 +481,10 @@ export function EdgeNodeProxyTab({ node }: { node: NodeItem }) {
                 tone={getNodeStatusTone(node.status)}
               />
             </NodeInfoRow>
-            <NodeInfoRow label={t('edge.openrestyHealth')}>
+            <NodeInfoRow label={t('edge.edgeHealth')}>
               <NodeStatusBadge
-                label={getOpenrestyStatusLabel(node.openresty_status, t)}
-                tone={getOpenrestyStatusTone(node.openresty_status)}
+                label={getEdgeStatusLabel(node.edge_status, t)}
+                tone={getEdgeStatusTone(node.edge_status)}
               />
             </NodeInfoRow>
             <NodeInfoRow label={t('edge.lastSeen')}>
@@ -492,7 +493,9 @@ export function EdgeNodeProxyTab({ node }: { node: NodeItem }) {
                 : t('na')}
             </NodeInfoRow>
             <NodeInfoRow label={t('edge.ip')}>
-              {node.ip || '—'}
+              <Sensitive className='font-mono tabular-nums' fallback='—'>
+                {node.ip}
+              </Sensitive>
               {node.ip_manual_override ? t('lockedSuffix') : ''}
             </NodeInfoRow>
             <NodeInfoRow label={t('edge.geo')}>
@@ -533,7 +536,7 @@ export function EdgeNodeProxyTab({ node }: { node: NodeItem }) {
             <NodeInfoRow label={t('edge.agentVersion')}>
               {node.version || 'unknown'}
             </NodeInfoRow>
-            <NodeInfoRow label={t('edge.nginxVersion')}>
+            <NodeInfoRow label={t('edge.edgeEngine')}>
               {node.ext_version || 'unknown'}
             </NodeInfoRow>
             <NodeInfoRow label={t('edge.autoUpdate')}>

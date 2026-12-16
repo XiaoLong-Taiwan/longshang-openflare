@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { WAFRuleNode } from '@/lib/services/openflare';
+import { defaultAttackBlockThreshold } from '@/lib/services/openflare/attack-types';
 import {
   attackGroupsQueryKey,
   WafService,
@@ -31,6 +32,9 @@ export function AttackGroupSelect({
   });
   const id = node.config.attack_group_id;
   const groups = query.data ?? [];
+  const selectedGroup = groups.find((group) => group.id === id);
+  const threshold =
+    selectedGroup?.block_threshold ?? defaultAttackBlockThreshold;
   return (
     <Field>
       <FieldLabel htmlFor={`${node.id}-attack-group`}>{t('group')}</FieldLabel>
@@ -55,8 +59,8 @@ export function AttackGroupSelect({
       {query.isError && (
         <FieldDescription role='alert'>{t('loadFailed')}</FieldDescription>
       )}
-      <FieldDescription>
-        {id === undefined ? t('legacy') : t('branches')}
+      <FieldDescription data-testid='attack-group-branches-description'>
+        {id === undefined ? t('legacy') : t('branches', { threshold })}
       </FieldDescription>
       <Button variant='link' className='h-auto self-start p-0' asChild>
         <Link href='/attack-protection'>{t('manage')}</Link>

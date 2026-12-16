@@ -21,7 +21,11 @@ func UpsertOpenFlareNetworkQualityMatrixBatch(ctx context.Context, rows []*OpenF
 	if conn == nil {
 		return db.ErrDatabaseNotInitialized
 	}
-	return upsertNetworkQualityMatrixTx(conn, rows)
+	written, err := upsertNetworkQualityMatrixTx(conn, rows)
+	if err == nil && written > 0 {
+		BumpMatrixVersion(ctx)
+	}
+	return err
 }
 
 // ReplaceOpenFlareNetworkQualityMatrixSnapshot atomically updates measured matrix rows and clears
@@ -31,16 +35,23 @@ func ReplaceOpenFlareNetworkQualityMatrixSnapshot(ctx context.Context, rows []*O
 	if conn == nil {
 		return 0, db.ErrDatabaseNotInitialized
 	}
-	var pruned int64
+	var (
+		written int
+		pruned  int64
+	)
 	err := conn.Transaction(func(tx *gorm.DB) error {
-		if err := upsertNetworkQualityMatrixTx(tx, rows); err != nil {
-			return err
+		var upsertErr error
+		written, upsertErr = upsertNetworkQualityMatrixTx(tx, rows)
+		if upsertErr != nil {
+			return upsertErr
 		}
+		cutoff := staleCutoff.UTC()
 		res := tx.Where(
-			"data_source = ? OR stats_version < ? OR updated_at < ?",
+			"data_source = ? OR stats_version < ? OR (last_observed_at IS NOT NULL AND last_observed_at < ?) OR (last_observed_at IS NULL AND updated_at < ?)",
 			QualityMatrixDataSourcePredicted,
 			StatsVersionHist64,
-			staleCutoff.UTC(),
+			cutoff,
+			cutoff,
 		).Delete(&openFlareNetworkQualityMatrixRow{})
 		if res.Error != nil {
 			return res.Error
@@ -48,46 +59,62 @@ func ReplaceOpenFlareNetworkQualityMatrixSnapshot(ctx context.Context, rows []*O
 		pruned = res.RowsAffected
 		return nil
 	})
+	if err == nil && (written > 0 || pruned > 0) {
+		BumpMatrixVersion(ctx)
+	}
 	return pruned, err
 }
 
-func upsertNetworkQualityMatrixTx(conn *gorm.DB, rows []*OpenFlareNetworkQualityMatrix) error {
-	if len(rows) == 0 {
+func normalizeOptionalUTCTime(t *time.Time) *time.Time {
+	if t == nil || t.IsZero() {
 		return nil
+	}
+	v := t.UTC().Truncate(time.Microsecond)
+	return &v
+}
+
+func upsertNetworkQualityMatrixTx(conn *gorm.DB, rows []*OpenFlareNetworkQualityMatrix) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
 	}
 	filtered := make([]*openFlareNetworkQualityMatrixRow, 0, len(rows))
 	for _, row := range rows {
 		if row == nil || strings.TrimSpace(row.NodeID) == "" || row.ClientASN == 0 {
 			continue
 		}
-		row.NodeID = strings.TrimSpace(row.NodeID)
-		row.ClientCountry = strings.ToUpper(strings.TrimSpace(row.ClientCountry))
-		row.ClientRegion = strings.ToUpper(strings.TrimSpace(row.ClientRegion))
-		if row.IPFamily = strings.ToLower(strings.TrimSpace(row.IPFamily)); row.IPFamily == "" {
-			row.IPFamily = "unknown"
+		norm := *row
+		norm.NodeID = strings.TrimSpace(norm.NodeID)
+		norm.ClientCountry = strings.ToUpper(strings.TrimSpace(norm.ClientCountry))
+		norm.ClientRegion = strings.ToUpper(strings.TrimSpace(norm.ClientRegion))
+		if norm.IPFamily = strings.ToLower(strings.TrimSpace(norm.IPFamily)); norm.IPFamily == "" {
+			norm.IPFamily = "unknown"
 		}
-		if row.AggregationLevel = strings.ToLower(strings.TrimSpace(row.AggregationLevel)); row.AggregationLevel == "" {
-			row.AggregationLevel = QualityAggregationLevelCountry
+		if norm.AggregationLevel = strings.ToLower(strings.TrimSpace(norm.AggregationLevel)); norm.AggregationLevel == "" {
+			norm.AggregationLevel = QualityAggregationLevelCountry
 		}
-		if row.StatsVersion <= 0 {
-			row.StatsVersion = StatsVersionHist64
+		if norm.StatsVersion <= 0 {
+			norm.StatsVersion = StatsVersionHist64
 		}
-		row.ClientASNName = strings.TrimSpace(row.ClientASNName)
-		if strings.TrimSpace(row.TraceASPath) == "" {
-			row.TraceASPath = "[]"
+		norm.ClientASNName = strings.TrimSpace(norm.ClientASNName)
+		if strings.TrimSpace(norm.TraceASPath) == "" {
+			norm.TraceASPath = "[]"
 		}
-		if strings.TrimSpace(row.DataSource) == "" {
-			row.DataSource = QualityMatrixDataSourceMeasured
+		if strings.TrimSpace(norm.DataSource) == "" {
+			norm.DataSource = QualityMatrixDataSourceMeasured
 		}
-		if strings.TrimSpace(row.QualityState) == "" {
-			row.QualityState = QualityStateHealthy
+		if strings.TrimSpace(norm.QualityState) == "" {
+			norm.QualityState = QualityStateHealthy
 		}
-		filtered = append(filtered, (*openFlareNetworkQualityMatrixRow)(row))
+		norm.TCPLastSeenAt = normalizeOptionalUTCTime(norm.TCPLastSeenAt)
+		norm.ProbeLastSeenAt = normalizeOptionalUTCTime(norm.ProbeLastSeenAt)
+		norm.TraceLastSeenAt = normalizeOptionalUTCTime(norm.TraceLastSeenAt)
+		norm.LastObservedAt = normalizeOptionalUTCTime(norm.LastObservedAt)
+		filtered = append(filtered, (*openFlareNetworkQualityMatrixRow)(&norm))
 	}
 	if len(filtered) == 0 {
-		return nil
+		return 0, nil
 	}
-	return conn.Clauses(clause.OnConflict{
+	err := conn.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: colNodeID},
 			{Name: colClientASN},
@@ -140,6 +167,7 @@ func upsertNetworkQualityMatrixTx(conn *gorm.DB, rows []*OpenFlareNetworkQuality
 			colUpdatedAt,
 		}),
 	}).CreateInBatches(filtered, networkQualityBatchSize).Error
+	return len(filtered), err
 }
 
 // ListOpenFlareNetworkQualityMatrix returns filtered, paginated network quality matrix entries.

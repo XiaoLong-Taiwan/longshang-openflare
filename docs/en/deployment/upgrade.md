@@ -13,17 +13,12 @@ Install `jq` on Linux hosts first. The updated installers and updaters use it to
 
 ## Migrating from v3.6.x to v4.0.0
 
-v4.0.0 replaces the legacy OpenResty runtime with the Pingora-based `openflare-edge` gateway. Record each node's dedicated token beforehand and reconfigure legacy performance settings under **Performance policies**.
+The controller and Edge must use the same report schema. **Stage the entire release before switching.** The new controller rejects older registration and heartbeat requests (HTTP 400). Older clients may log only the status code. The new Edge ignores receipts and update instructions from older responses. A node that can no longer send heartbeats cannot rely on the console to upgrade itself.
 
-1. Upgrade OpenFlare Server to v4.0.0+ and wait for automatic migrations and snapshot compilation.
-2. Stop legacy services on each edge host and install `openflare-edge` following [Deploy OpenFlare Edge](./openflare-edge.md) using the original node token (preserving node ID, metrics, and domain bindings):
-
-   ```bash
-   sudo systemctl stop openflare-agent openresty 2>/dev/null || true
-   sudo systemctl disable openflare-agent openresty 2>/dev/null || true
-   ```
-
-3. Verify HTTP/HTTPS traffic on each migrated node before moving to the next host.
+1. Inventory all roles, including offline nodes. Stage matching release artifacts and rollback packages on each host or through an independent deployment channel. Do not let an old image rejoin automatically. The `access-log-receipts-v1` capability alone does not establish schema v3.
+2. Drain traffic in a maintenance window. While the old stack is still running, drain all unreceipted legacy queues and reconcile uncertain database writes. If any such queue cannot be verified, postpone the upgrade. Stop writers and cleanup jobs. Back up both databases and the private Edge state directory, including `identity.json`, `access-logs.jsonl` and `access-logs.inflight.json` when present. Keep the original node identity, permissions and frozen batch bytes.
+3. With old processes stopped, start one new controller to finish migrations and verify the log writer. Start all other roles and Edge nodes from the same release before restoring traffic. Check registration, heartbeat, configuration sync and a test request through to its matching database receipt. HTTP 200 alone is not a receipt. The seven-day receipt window and local buffer limits still apply.
+4. On failure, keep traffic drained, stop the new writers and preserve current state. Reconcile writes and receipts before reverting the controller, all Edge nodes and other roles together. Restore a consistent database and spool checkpoint only after accounting for any later writes. Never clear the spool, regenerate batch IDs or revert just one side.
 
 ## Upgrading to configuration contract v4 (in-memory TLS keys)
 
@@ -60,6 +55,8 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
 ## OpenFlare Edge updates
 
+Console updates require a working heartbeat on the same protocol.
+
 - **Console remote update**: Open **Nodes** > node details and click **Update Edge Node** for a stable or Canary tag, or enable **Auto-update Node** (checks stable tags every 6 hours).
 - **Host script update**: Preserves tokens, snapshots, and GeoIP databases, and adds `CAP_NET_RAW` if missing:
 
@@ -84,6 +81,8 @@ On startup, the Server applies pending goose migrations and recompiles site snap
 
 ## OpenFlared connector updates
 
+Console updates require a working heartbeat on the same protocol.
+
 - **Console remote update**: On non-root Linux systemd hosts, trigger staged updates or enable 6-hour stable checks (`next -> trial -> active`) from Tunnel details under **Tunnels**.
 - **Host script update**:
 
@@ -104,4 +103,4 @@ sudo journalctl -u openflare-dns -n 100 --no-pager
 sudo journalctl -u openflared -n 100 --no-pager
 ```
 
-Each updater preserves existing healthy state or restores the previous binary automatically on startup failure. To pin or roll back manually, rerun the component updater with `--version <TAG>`; existing tokens and state directories stay intact.
+To roll back across protocol versions, follow the coordinated rollback procedure above. To pin or roll back manually, rerun the component updater with `--version <TAG>`; existing tokens and state directories stay intact.

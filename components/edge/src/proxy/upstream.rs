@@ -13,9 +13,9 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use url::Url;
+use url::{Position, Url};
 
 const WEBSOCKET_PEER_GROUP_BIT: u64 = 1 << 63;
 const SITE_TIMEOUT_PEER_GROUP_BIT: u64 = 1 << 62;
@@ -87,48 +87,58 @@ impl ProxyService {
         session: &mut Session,
         ctx: &mut RequestLogContext,
     ) -> Result<Box<HttpPeer>> {
-        let route = ctx
-            .snapshot
+        let matched = ctx
+            .matched
             .as_ref()
-            .and_then(|config| config.route_for_host(&ctx.host))
             .ok_or_else(|| Error::explain(HTTPStatus(503), "configuration is not ready"))?;
-        let websocket_upgrade = is_websocket_upgrade_header(session.req_header());
+        let route = matched.route();
         if route.is_compute() {
             return self.select_compute_upstream(session, ctx).await;
         }
         let origin_timeouts = route.origin_timeouts;
+        let pages_target = ctx.pages_api.as_deref();
+        let websocket_upgrade = (matched.snapshot().config.websocket || pages_target.is_some())
+            && is_websocket_upgrade_header(session.req_header());
         if let Some(tunnel_id) = route.tunnel_id.filter(|_| route.is_tunnel()) {
             return self
                 .select_tunnel_upstream(tunnel_id, origin_timeouts, websocket_upgrade, ctx)
                 .await;
         }
-        let pages_target = route.pages.as_ref().and_then(|deployment| {
-            crate::pages::pages_api_target(deployment, session.req_header().uri.path())
-        });
-        let upstreams = pages_target.map_or_else(|| route.upstreams(), |target| vec![target]);
+        let upstreams = route.upstreams();
+        let count = if pages_target.is_some() {
+            1
+        } else {
+            upstreams.len()
+        };
         let mut last_error = None;
-        while ctx.upstream_index < upstreams.len() {
-            let upstream =
-                &upstreams[ctx.upstream_start.wrapping_add(ctx.upstream_index) % upstreams.len()];
+        while ctx.upstream_index < count {
+            let index = ctx.upstream_start.wrapping_add(ctx.upstream_index) % count;
             ctx.upstream_index += 1;
-            let upstream = normalize_upstream(upstream)
+            let upstream = if let Some(target) = pages_target {
+                target
+            } else {
+                upstreams[index]
+                    .parsed()
+                    .map_err(|error| Error::because(InternalError, "invalid upstream", error))?
+            };
+            let (host, port) = upstream_address(upstream)
                 .map_err(|error| Error::because(InternalError, "invalid upstream", error))?;
-            match tokio::net::lookup_host((upstream.host.as_str(), upstream.port)).await {
+            match tokio::net::lookup_host((host, port)).await {
                 Ok(mut addresses) => {
                     if let Some(address) = addresses.next() {
-                        let tls = upstream.scheme == "https";
+                        let tls = upstream.scheme() == "https";
                         let sni = if route.is_pages() {
-                            upstream.host.as_str()
+                            host
                         } else if !route.origin_host.is_empty() {
                             route
                                 .origin_host
                                 .split(':')
                                 .next()
                                 .unwrap_or(&route.origin_host)
-                        } else if tls && upstream.host.parse::<IpAddr>().is_ok() {
+                        } else if tls && host.parse::<IpAddr>().is_ok() {
                             ctx.host.as_str()
                         } else {
-                            upstream.host.as_str()
+                            host
                         };
                         return Ok(self.configure_peer(
                             address,
@@ -358,14 +368,17 @@ impl ProxyService {
         if ctx.upstream_index == 0 {
             ctx.tunnel_relays = self.tunnel_routing.endpoints_for_tunnel(tunnel_id);
         }
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         while ctx.upstream_index < ctx.tunnel_relays.len() {
             let endpoint = &ctx.tunnel_relays[ctx.upstream_index];
             ctx.upstream_index += 1;
-            if endpoint.mesh_target.is_empty()
-                || endpoint.valid_until_unix <= crate::mesh::route::now_millis() / 1000
-            {
+            if endpoint.mesh_target.is_empty() || endpoint.valid_until_unix <= now_unix {
                 continue;
             }
+            ctx.using_mesh_tunnel = false;
             let mut peer = if endpoint.is_colocated {
                 let Some(address) = self
                     .tunnel_ingress
@@ -398,7 +411,9 @@ impl ProxyService {
                 );
                 // The custom transport is scoped to this tunnel invocation.
                 peer.group_key = rand::random();
+                peer.options.idle_timeout = Some(Duration::ZERO);
                 peer.options.custom_l4 = Some(Arc::new(connector));
+                ctx.using_mesh_tunnel = true;
                 peer
             };
             peer.options.alpn = ALPN::H1;
@@ -460,17 +475,14 @@ impl ProxyService {
             failure.set_retry(can_try_another_path);
             return failure;
         }
-        let has_fallback = ctx
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.route_for_host(&ctx.host))
-            .is_some_and(|route| {
-                if route.is_tunnel() {
-                    ctx.upstream_index < ctx.tunnel_relays.len()
-                } else {
-                    !route.is_pages() && ctx.upstream_index < route.upstreams.len()
-                }
-            });
+        let has_fallback = ctx.matched.as_ref().is_some_and(|matched| {
+            let route = matched.route();
+            if route.is_tunnel() {
+                ctx.upstream_index < ctx.tunnel_relays.len()
+            } else {
+                !route.is_pages() && ctx.upstream_index < route.upstreams.len()
+            }
+        });
         if ctx.using_tunnel_attachment {
             error = Error::because(HTTPStatus(503), "Tunnel attachment is unreachable", error);
         }
@@ -484,13 +496,18 @@ impl ProxyService {
         upstream_request: &mut pingora_http::RequestHeader,
         ctx: &mut RequestLogContext,
     ) -> Result<()> {
-        let Some(route) = ctx
-            .snapshot
-            .as_ref()
-            .and_then(|config| config.route_for_host(&ctx.host))
-        else {
+        let Some(matched) = &ctx.matched else {
             return Ok(());
         };
+        let route = matched.route();
+        let pages_api = ctx.pages_api.as_deref();
+        if !matched.snapshot().config.websocket
+            && pages_api.is_none()
+            && upstream_request.headers.contains_key(http::header::UPGRADE)
+        {
+            upstream_request.remove_header(&http::header::UPGRADE);
+            upstream_request.remove_header(&http::header::CONNECTION);
+        }
         let mut set_header = |name: &'static str, value: &str| {
             upstream_request
                 .insert_header(name, value)
@@ -540,10 +557,28 @@ impl ProxyService {
                 })?;
             upstream_request.insert_header(name, header.value.as_str())?;
         }
+        if route.site_auth_ttl_hours != 0
+            && !route
+                .custom_headers
+                .iter()
+                .any(|header| header.key.eq_ignore_ascii_case("cookie"))
+            && upstream_request.headers.contains_key(http::header::COOKIE)
+        {
+            let cookie = super::request::request_cookie_header(&upstream_request.headers);
+            let filtered_cookie = crate::policy::strip_site_auth_cookie(&cookie);
+            upstream_request.remove_header(&http::header::COOKIE);
+            if !filtered_cookie.is_empty() {
+                upstream_request.insert_header(http::header::COOKIE, filtered_cookie)?;
+            }
+        }
         if let Some(tunnel_id) = route.tunnel_id.filter(|_| route.is_tunnel()) {
             upstream_request.insert_header("x-openflare-tunnel-id", tunnel_id.to_string())?;
             upstream_request.insert_header("x-openflare-route-id", route.id.to_string())?;
             upstream_request.remove_header("x-openflare-relay-auth");
+        }
+        if ctx.using_mesh_tunnel && !is_websocket_upgrade_header(session.req_header()) {
+            // Custom L4 virtual sockets have fd = -1 and must never be returned to Pingora's keepalive pool.
+            upstream_request.insert_header(http::header::CONNECTION, "close")?;
         }
         if let Some(deployment) = ctx.compute_deployment {
             for name in [
@@ -605,9 +640,18 @@ impl ProxyService {
             return Ok(());
         }
         let request_uri = &session.req_header().uri;
-        let Some(path_and_query) = rewrite_upstream_uri(route, request_uri)? else {
+        let Some(path_and_query) = rewrite_upstream_uri(route, request_uri, pages_api)? else {
             return Ok(());
         };
+        if pages_api.is_some()
+            && route.basic_auth_enabled
+            && !route
+                .custom_headers
+                .iter()
+                .any(|header| header.key.eq_ignore_ascii_case("authorization"))
+        {
+            upstream_request.remove_header(&http::header::AUTHORIZATION);
+        }
         let uri = Uri::builder()
             .path_and_query(path_and_query)
             .build()
@@ -620,65 +664,46 @@ impl ProxyService {
 fn rewrite_upstream_uri(
     route: &crate::protocol::config::Route,
     request: &Uri,
+    pages_api: Option<&Url>,
 ) -> Result<Option<String>> {
     if route.is_tunnel() {
         return Ok(None);
     }
-    if let Some(deployment) = route.pages.as_ref() {
-        let Some(target) = crate::pages::pages_api_target(
-            deployment,
-            request
-                .path_and_query()
-                .map_or(request.path(), |value| value.as_str()),
-        ) else {
-            return Ok(None);
-        };
-        let url = Url::parse(&target)
-            .map_err(|error| Error::because(HTTPStatus(502), "invalid Pages API target", error))?;
-        return Ok(Some(url.query().map_or_else(
-            || url.path().to_owned(),
-            |query| format!("{}?{query}", url.path()),
-        )));
+    if route.pages.is_some() {
+        return Ok(pages_api.map(|url| url[Position::BeforePath..Position::AfterQuery].to_owned()));
     }
-    let origin = Url::parse(&route.origin_url)
+    let origin = route
+        .origin_url
+        .parsed()
         .map_err(|error| Error::because(HTTPStatus(502), "invalid origin URI", error))?;
     if origin.path() == "/" && origin.query().is_none() {
         return Ok(None);
     }
-    let path = format!(
+    let mut path = format!(
         "{}{}",
         origin.path(),
         request.path().trim_start_matches('/')
     );
-    let query = origin.query().or_else(|| request.query());
-    Ok(Some(query.map_or_else(
-        || path.clone(),
-        |query| format!("{path}?{query}"),
-    )))
+    if let Some(query) = origin.query().or_else(|| request.query()) {
+        path.push('?');
+        path.push_str(query);
+    }
+    Ok(Some(path))
 }
 
-struct NormalizedUpstream {
-    scheme: String,
-    host: String,
-    port: u16,
-}
-
-fn normalize_upstream(value: &str) -> AnyhowResult<NormalizedUpstream> {
-    let parsed = Url::parse(value)?;
-    let scheme = parsed.scheme().to_lowercase();
-    if scheme != "http" && scheme != "https" {
-        anyhow::bail!("unsupported upstream scheme: {}", scheme);
+fn upstream_address(parsed: &Url) -> AnyhowResult<(&str, u16)> {
+    if !matches!(parsed.scheme(), "http" | "https") {
+        anyhow::bail!("unsupported upstream scheme: {}", parsed.scheme());
     }
     let host = parsed
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("upstream has no host"))?
         .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_owned();
+        .trim_end_matches(']');
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| anyhow::anyhow!("upstream has no port"))?;
-    Ok(NormalizedUpstream { scheme, port, host })
+    Ok((host, port))
 }
 
 #[cfg(test)]
@@ -714,6 +739,52 @@ mod tests {
             },
             upstream_generation: 7,
         }
+    }
+
+    #[test]
+    fn pooled_origin_rewrites_from_the_primary_url_only() {
+        let mut route = crate::protocol::config::Route {
+            origin_url: serde_json::from_value("https://origin.test/prefix/?fixed=1".into())
+                .unwrap(),
+            upstreams: serde_json::from_value(serde_json::json!(["https://other.test/node/"]))
+                .unwrap(),
+            ..Default::default()
+        };
+        let request = "/orders?item=3".parse().unwrap();
+        let path = rewrite_upstream_uri(&route, &request, None).unwrap();
+        assert_eq!(path.as_deref(), Some("/prefix/orders?fixed=1"));
+
+        route.origin_url = Default::default();
+        let error = rewrite_upstream_uri(&route, &request, None).unwrap_err();
+        assert_eq!(error.etype(), &HTTPStatus(502));
+    }
+
+    #[test]
+    fn pages_peer_and_path_share_one_target_without_fragment() {
+        use crate::protocol::config::{PagesDeployment, Route};
+        let deployment = PagesDeployment {
+            api_proxy_enabled: true,
+            api_proxy_path: "/api".into(),
+            api_proxy_pass: "https://[2001:db8::1]:8443/base/?lang=en#local".into(),
+            ..Default::default()
+        };
+        let route = Route {
+            upstream_type: "pages".into(),
+            pages: Some(deployment.clone()),
+            ..Default::default()
+        };
+        for (raw, expected) in [
+            ("/api/list", "/base/list?lang=en"),
+            ("/api/list?", "/base/list?"),
+            ("/api/a+b?q=a%20b&x=2", "/base/a+b?q=a%20b&x=2"),
+        ] {
+            let target = crate::pages::pages_api_target(&deployment, raw).unwrap();
+            assert_eq!(upstream_address(&target).unwrap(), ("2001:db8::1", 8443));
+            let request = raw.parse().unwrap();
+            let path = rewrite_upstream_uri(&route, &request, Some(&target)).unwrap();
+            assert_eq!(path.as_deref(), Some(expected));
+        }
+        assert!(crate::pages::pages_api_target(&deployment, "/api-extra").is_none());
     }
 
     #[test]

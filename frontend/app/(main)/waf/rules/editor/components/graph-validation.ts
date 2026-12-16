@@ -1,6 +1,7 @@
 import { runtimeText } from '@/i18n/runtime';
 import type { WAFRuleGraph, WAFRuleNode } from '@/lib/services/openflare';
 
+import { isValidRE2Pattern } from './re2';
 import { UA_BROWSER_LABELS, UA_OS_LABELS } from './ua-options';
 
 export type GraphIssueCode =
@@ -290,9 +291,7 @@ function validateNodeConfig(node: WAFRuleNode): string | undefined {
         return runtimeText('node_value0_custom_ua_pattern_is_too_c2c83c0e', {
           value0: node.id,
         });
-      try {
-        void new RegExp(pattern);
-      } catch {
+      if (!isValidRE2Pattern(pattern)) {
         return runtimeText('node_value0_has_an_invalid_custom_ua_c47ffd0d', {
           value0: node.id,
         });

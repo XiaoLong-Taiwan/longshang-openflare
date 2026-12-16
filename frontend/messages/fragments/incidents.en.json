@@ -1,0 +1,32 @@
+{
+  "incidents": {
+    "title": "Attack events",
+    "subtitle": "Security hits grouped by route, host and source IP. A hit does not establish a successful intrusion.",
+    "history": "Records and fixed intervals",
+    "back": "Back to attack events",
+    "activeSites": "Recently affected / enabled sites",
+    "active": "Ongoing events",
+    "blocks": "Blocked in the last hour",
+    "quiet": "Sites without ongoing events",
+    "state": "Status",
+    "events": "Security events",
+    "sitesError": "Site security overview unavailable",
+    "eventsError": "Could not load events",
+    "source": "Source IP / region",
+    "domain": "Target host",
+    "counts": "Blocked / requests with hits",
+    "detections": "Recorded detections",
+    "duration": "Duration",
+    "bounds": "First / last hit",
+    "action": "View requests",
+    "all": "All states",
+    "ongoing": "Ongoing",
+    "ended": "Ended",
+    "unattributed": "Unknown site",
+    "route": "Route {id}",
+    "partial": "Partial",
+    "elapsed": "{m} min {s} s",
+    "open": "View matching requests from {ip} to {host}",
+    "gap": "Events cover the selected period only. The server closes an event after {seconds} seconds without hits."
+  }
+}

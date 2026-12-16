@@ -6,7 +6,12 @@ import { useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -19,6 +24,9 @@ import {
 import {
   attackCategories,
   attackLevels,
+  defaultAttackBlockThreshold,
+  maxAttackBlockThreshold,
+  minAttackBlockThreshold,
   type AttackGroup,
   type AttackGroupInput,
   type AttackLevel,
@@ -27,7 +35,25 @@ import {
 } from '@/lib/services/openflare/attack-types';
 import { WafService } from '@/lib/services/openflare';
 
-import { AttackRuleCatalog, ruleCounts } from '../attack-rule-catalog';
+import {
+  AttackRuleCatalog,
+  ruleCounts,
+  sanitizeAttackGroupPreferences,
+} from '../attack-rule-catalog';
+
+function parseBlockThreshold(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < minAttackBlockThreshold ||
+    parsed > maxAttackBlockThreshold
+  ) {
+    return null;
+  }
+  return parsed;
+}
 
 export function AttackGroupEditor({
   group,
@@ -37,24 +63,37 @@ export function AttackGroupEditor({
   onSaved: () => Promise<void>;
 }) {
   const t = useTranslations('attackProtection');
+  const initial = sanitizeAttackGroupPreferences(group);
   const [name, setName] = useState(group?.name ?? '');
+  const [thresholdInput, setThresholdInput] = useState(
+    String(group?.block_threshold ?? defaultAttackBlockThreshold),
+  );
   const [levels, setLevels] = useState<AttackGroupInput['levels']>(
-    group?.levels ?? {},
+    initial.levels,
   );
   const [ruleOverrides, setRuleOverrides] = useState<AttackRuleOverrides>(
-    group?.rule_overrides ?? {},
+    initial.rule_overrides ?? {},
   );
+  const parsedThreshold = parseBlockThreshold(thresholdInput);
+  const thresholdValid = parsedThreshold !== null;
   const save = useMutation({
     mutationFn: () =>
       WafService.saveAttackGroup(
-        { name: name.trim(), levels, rule_overrides: ruleOverrides },
+        {
+          name: name.trim(),
+          levels,
+          rule_overrides: ruleOverrides,
+          block_threshold: parsedThreshold ?? defaultAttackBlockThreshold,
+        },
         group?.id,
       ),
     onSuccess: onSaved,
   });
+  const canSave = Boolean(name.trim()) && thresholdValid && !save.isPending;
   const editor = {
     levels,
     rule_overrides: ruleOverrides,
+    block_threshold: parsedThreshold ?? defaultAttackBlockThreshold,
     onRuleChange(id: number, action: AttackRuleAction | undefined) {
       setRuleOverrides((current) => {
         const next = { ...current };
@@ -70,7 +109,7 @@ export function AttackGroupEditor({
       className='flex flex-col gap-4'
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate();
+        if (canSave) save.mutate();
       }}
     >
       <header className='flex flex-wrap items-center justify-between gap-2'>
@@ -80,7 +119,11 @@ export function AttackGroupEditor({
             {group ? t('editGroup') : t('create')}
           </h1>
         </div>
-        <Button type='submit' disabled={!name.trim() || save.isPending}>
+        <Button
+          type='submit'
+          disabled={!canSave}
+          data-testid='attack-group-save-button'
+        >
           <Save data-icon='inline-start' />
           {t('save')}
         </Button>
@@ -93,17 +136,60 @@ export function AttackGroupEditor({
       <Card>
         <CardContent>
           <FieldGroup className='gap-4'>
-            <Field className='max-w-md'>
-              <FieldLabel htmlFor='attack-group-name'>{t('name')}</FieldLabel>
-              <Input
-                id='attack-group-name'
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                disabled={save.isPending}
-                required
-                maxLength={100}
-              />
-            </Field>
+            <div className='grid max-w-3xl gap-4 sm:grid-cols-[minmax(0,24rem)_minmax(14rem,18rem)] sm:items-start'>
+              <Field>
+                <FieldLabel htmlFor='attack-group-name'>{t('name')}</FieldLabel>
+                <Input
+                  id='attack-group-name'
+                  data-testid='attack-group-name-input'
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  disabled={save.isPending}
+                  required
+                  maxLength={100}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor='attack-group-threshold'>
+                  {t('blockThreshold')}
+                </FieldLabel>
+                <Input
+                  id='attack-group-threshold'
+                  data-testid='attack-group-threshold-input'
+                  type='number'
+                  inputMode='numeric'
+                  min={minAttackBlockThreshold}
+                  max={maxAttackBlockThreshold}
+                  step={1}
+                  className='tabular-nums'
+                  value={thresholdInput}
+                  onChange={(event) => setThresholdInput(event.target.value)}
+                  disabled={save.isPending}
+                  aria-invalid={!thresholdValid}
+                  required
+                />
+                {thresholdValid ? (
+                  <FieldDescription>
+                    {t('blockThresholdHelp', {
+                      defaultThreshold: defaultAttackBlockThreshold,
+                      min: minAttackBlockThreshold,
+                      max: maxAttackBlockThreshold,
+                    })}
+                  </FieldDescription>
+                ) : (
+                  <FieldDescription
+                    role='alert'
+                    className='text-destructive'
+                    data-testid='attack-group-threshold-error'
+                  >
+                    {t('blockThresholdInvalid', {
+                      min: minAttackBlockThreshold,
+                      max: maxAttackBlockThreshold,
+                    })}
+                  </FieldDescription>
+                )}
+              </Field>
+            </div>
             <div className='flex flex-wrap items-center justify-between gap-3'>
               <p className='max-w-xl text-sm text-muted-foreground'>
                 {t('levelHelp')}
@@ -115,6 +201,7 @@ export function AttackGroupEditor({
                     variant='outline'
                     size='sm'
                     disabled={save.isPending}
+                    data-testid='attack-group-catalog-trigger'
                   >
                     <List data-icon='inline-start' />
                     {t('catalog.title')}
@@ -167,6 +254,7 @@ export function AttackGroupEditor({
                           size='sm'
                           variant='ghost'
                           disabled={save.isPending}
+                          data-testid={`attack-category-rules-${category}`}
                         >
                           {t('catalog.enabledRules', { count: active })}
                         </Button>
@@ -184,6 +272,7 @@ export function AttackGroupEditor({
                     >
                       <SelectTrigger
                         id={`level-${category}`}
+                        data-testid={`attack-category-level-${category}`}
                         className='col-start-2 row-start-1 w-full sm:col-start-3'
                       >
                         <SelectValue />
@@ -208,7 +297,11 @@ function LevelOptions() {
   return (
     <SelectGroup>
       {attackLevels.map((level) => (
-        <SelectItem key={level} value={level}>
+        <SelectItem
+          key={level}
+          value={level}
+          data-testid={`attack-level-option-${level}`}
+        >
           {t(`levels.${level}`)}
         </SelectItem>
       ))}

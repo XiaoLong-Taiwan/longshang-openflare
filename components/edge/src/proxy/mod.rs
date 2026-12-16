@@ -1,26 +1,29 @@
 pub(crate) mod cache;
 pub(crate) mod compute_paths;
+mod http3;
 mod listener;
+mod prebuffer;
 mod request;
 mod request_preview;
 mod responses;
 mod upstream;
 
 pub use listener::run_server;
+pub(crate) use prebuffer::PrebufferedHttpProxy;
 
 use crate::{
-    config::{AppliedConfig, SnapshotStore},
+    config::{MatchedRoute, SnapshotStore},
     policy::{self, RateLimiter},
     protocol::config::TunnelEdgeRelayEndpoint,
     runtime::{performance::LivePolicy, tunnel_routing::LiveTunnelRouting},
-    telemetry::{AccessLogBuffer, NodeAccessLog},
+    telemetry::{AccessLogBuffer, NodeAccessLog, SiteMatch},
 };
 use async_trait::async_trait;
 use pingora::{
-    Error, Result,
-    cache::{CacheMeta, ForcedFreshness, storage::HitHandler},
+    cache::{storage::HitHandler, CacheMeta, ForcedFreshness},
     proxy::{ProxyHttp, Session},
     upstreams::peer::HttpPeer,
+    Error, Result,
 };
 use pingora_error::ErrorType::{HTTPStatus, InternalError};
 use pingora_http::ResponseHeader;
@@ -32,16 +35,22 @@ use std::{
 
 #[derive(Debug)]
 pub struct RequestLogContext {
+    request_id: String,
+    http_method: &'static str,
+    site_match: Option<SiteMatch>,
     started_at: Instant,
+    started_at_unix_us: Option<i64>,
     host: String,
     path: String,
-    remote_addr: String,
+    peer_addr: Option<std::net::IpAddr>,
+    forwarded_client_ip: bool,
     user_agent: String,
-    snapshot: Option<Arc<AppliedConfig>>,
+    matched: Option<MatchedRoute>,
     upstream_index: usize,
     upstream_start: usize,
     tunnel_relays: Vec<TunnelEdgeRelayEndpoint>,
     using_tunnel_attachment: bool,
+    using_mesh_tunnel: bool,
     compute_release: Option<crate::control::compute_routing::ActiveRelease>,
     compute_deployment: Option<u64>,
     remote_compute: Option<compute_paths::RemoteRequest>,
@@ -55,26 +64,36 @@ pub struct RequestLogContext {
     cache_request_sent_at: Option<Instant>,
     cache_validation: Option<ResponseHeader>,
     cache_validation_changed_vary: bool,
+    pages_api: Option<Box<url::Url>>,
+    pages_cache_status: Option<&'static str>,
     origin_error_body: Option<bytes::Bytes>,
     origin_error_replaced: bool,
     permit: Option<policy::RequestPermit>,
     pow_cookie: Option<String>,
     waf: Option<policy::WafAudit>,
+    detail_state: Option<crate::telemetry::detail::DetailState>,
+    waf_responded: bool,
 }
 
 impl Default for RequestLogContext {
     fn default() -> Self {
         Self {
+            request_id: String::new(),
+            http_method: "",
+            site_match: None,
             started_at: Instant::now(),
+            started_at_unix_us: None,
             host: String::new(),
             path: String::new(),
-            remote_addr: String::new(),
+            peer_addr: None,
+            forwarded_client_ip: false,
             user_agent: String::new(),
-            snapshot: None,
+            matched: None,
             upstream_index: 0,
             upstream_start: 0,
             tunnel_relays: Vec::new(),
             using_tunnel_attachment: false,
+            using_mesh_tunnel: false,
             compute_release: None,
             compute_deployment: None,
             remote_compute: None,
@@ -88,17 +107,61 @@ impl Default for RequestLogContext {
             cache_request_sent_at: None,
             cache_validation: None,
             cache_validation_changed_vary: false,
+            pages_api: None,
+            pages_cache_status: None,
             origin_error_body: None,
             origin_error_replaced: false,
             permit: None,
             pow_cookie: None,
             waf: None,
+            detail_state: None,
+            waf_responded: false,
         }
     }
 }
 
+fn unix_micros_now() -> Option<i64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_micros()).ok()
+}
+
 impl RequestLogContext {
-    fn new(session: &Session, host: &str) -> Self {
+    fn new(session: &Session, host: Option<&str>) -> Self {
+        // Only the external request owns a log record. Never adopt a client header
+        // as its identity, including one copied into a cache revalidation request.
+        let peer_addr = session
+            .as_downstream()
+            .client_addr()
+            .and_then(|addr| addr.as_inet())
+            .map(|addr| policy::normalize_ip(addr.ip()));
+        let initial = Self {
+            started_at_unix_us: unix_micros_now(),
+            // Observe the original verb before any upstream rewrite. Never
+            // persist arbitrary extension tokens as long-lived metadata.
+            http_method: match session.req_header().method {
+                http::Method::GET => "GET",
+                http::Method::HEAD => "HEAD",
+                http::Method::POST => "POST",
+                http::Method::PUT => "PUT",
+                http::Method::PATCH => "PATCH",
+                http::Method::DELETE => "DELETE",
+                http::Method::CONNECT => "CONNECT",
+                http::Method::OPTIONS => "OPTIONS",
+                http::Method::TRACE => "TRACE",
+                _ => "OTHER",
+            },
+            peer_addr,
+            remote_ip: peer_addr.map(|ip| ip.to_string()).unwrap_or_default(),
+            request_id: if session.as_downstream().is_subrequest() {
+                String::new()
+            } else {
+                crate::telemetry::new_log_id()
+            },
+            ..Self::default()
+        };
+        let Some(host) = host else {
+            return initial;
+        };
         let req = session.req_header();
         let path = req.uri.path_and_query().map_or("", |value| value.as_str());
         let header_bytes = req
@@ -108,25 +171,19 @@ impl RequestLogContext {
             .sum::<usize>();
         Self {
             host: host.to_owned(),
-            path: path.to_owned(),
+            path: req.uri.path().to_owned(),
             request_header_bytes: header_bytes + req.method.as_str().len() + path.len() + 14,
             https: session
                 .as_downstream()
                 .digest()
                 .is_some_and(|digest| digest.ssl_digest.is_some()),
-            remote_addr: session
-                .as_downstream()
-                .client_addr()
-                .and_then(|addr| addr.as_inet())
-                .map(|addr| addr.ip().to_string())
-                .unwrap_or_default(),
             user_agent: req
                 .headers
                 .get("user-agent")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default()
                 .to_owned(),
-            ..Self::default()
+            ..initial
         }
     }
 }
@@ -147,10 +204,13 @@ pub struct ProxyService {
     connections: policy::ConcurrencyLimiter,
     pages_releases: crate::pages::PagesReleases,
     pages_ofpd: crate::pages::ofpd::Reader,
-    mesh: Arc<std::sync::OnceLock<Arc<crate::mesh::Mesh>>>,
+    mesh: Arc<std::sync::OnceLock<Arc<openflare_mesh::Mesh>>>,
     geo_ip: crate::geoip::GeoIpStore,
     pow: policy::PowState,
     access_logs: AccessLogBuffer,
+    offline_tls: Option<crate::offline_tls::OfflineTls>,
+    http3_port: Option<u16>,
+    http3_ready: Option<Arc<std::sync::atomic::AtomicBool>>,
     performance: LivePolicy,
     tunnel_routing: LiveTunnelRouting,
     tunnel_ingress: Arc<crate::runtime::tunnel_ingress::TunnelIngress>,
@@ -158,6 +218,7 @@ pub struct ProxyService {
     compute_routes: crate::control::compute_routing::RemoteRoutes,
     compute_paths: compute_paths::PathQuality,
     compute_observations: crate::control::compute_probe::ObservationRecorder,
+    security: prebuffer::SecurityRuntime,
 }
 
 #[async_trait]
@@ -195,6 +256,10 @@ impl ProxyHttp for ProxyService {
         client_reused: bool,
     ) -> Box<Error> {
         let mut error = error.more_context(format!("Peer: {peer}"));
+        if matches!(error.etype(), HTTPStatus(_)) {
+            error.set_retry(false);
+            return error;
+        }
         if ctx.compute_deployment.is_some() {
             if let Some(attempt) = ctx
                 .remote_compute
@@ -257,18 +322,14 @@ impl ProxyHttp for ProxyService {
                 });
             ctx.cache_validation = Some(response.clone());
         }
-        let write_succeeded = !session.req_header().method.is_safe()
-            && (response.status.is_success() || response.status.is_redirection());
-        if write_succeeded || ctx.cache_validation_changed_vary {
-            if let Some(route) = ctx
-                .snapshot
-                .as_ref()
-                .and_then(|config| config.route_for_host(&ctx.host))
-                .filter(|route| route.cache.is_some() && !route.is_pages())
-            {
-                self.cache
-                    .notify_write(route.id, &ctx.host, session.req_header());
-            }
+        if let Some(matched) = &ctx.matched {
+            self.cache.invalidate_after_response(
+                session,
+                response,
+                matched,
+                &ctx.host,
+                ctx.cache_validation_changed_vary,
+            );
         }
         if let Some(attempt) = ctx
             .remote_compute
@@ -302,22 +363,13 @@ impl ProxyHttp for ProxyService {
         &self,
         session: &mut Session,
         body: &mut Option<bytes::Bytes>,
-        _: bool,
+        end: bool,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         if session.was_upgraded() {
             return Ok(());
         }
-        ctx.request_bytes = ctx
-            .request_bytes
-            .saturating_add(body.as_ref().map_or(0, |chunk| chunk.len() as u64));
-        if ctx.request_limit != 0 && ctx.request_bytes > ctx.request_limit {
-            return Err(Error::explain(
-                HTTPStatus(413),
-                "request body exceeds the configured limit",
-            ));
-        }
-        Ok(())
+        request::filter_request_body(session, body, end, ctx)
     }
 
     async fn response_filter(
@@ -326,9 +378,19 @@ impl ProxyHttp for ProxyService {
         response: &mut ResponseHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
-        if ctx.cache_validation_changed_vary {
-            if let Some(validation) = ctx.cache_validation.as_ref() {
+        if let Some(validation) = ctx.cache_validation.as_ref() {
+            if ctx.cache_validation_changed_vary {
                 cache::use_validation_vary(response, validation)?;
+            }
+            for value in validation.headers.get_all(http::header::SET_COOKIE) {
+                if !response
+                    .headers
+                    .get_all(http::header::SET_COOKIE)
+                    .iter()
+                    .any(|existing| existing == value)
+                {
+                    response.append_header(http::header::SET_COOKIE, value)?;
+                }
             }
         }
         self.filter_response(session, response, ctx).await
@@ -353,36 +415,38 @@ impl ProxyHttp for ProxyService {
         self.respond_to_failure(session, error, ctx).await
     }
 
+    fn suppress_error_log(&self, _session: &Session, ctx: &Self::CTX, _error: &Error) -> bool {
+        ctx.waf_responded
+    }
+
     fn request_cache_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
-        if let Some(snapshot) = ctx.snapshot.as_ref() {
-            if let Some(policy) = snapshot.config.cache.as_ref() {
-                if let Some(route) = snapshot
-                    .route_for_host(&ctx.host)
-                    .filter(|route| !route.is_pages())
-                {
-                    if route.is_compute()
-                        && (ctx
-                            .compute_release
-                            .as_ref()
-                            .is_none_or(|release| release.rolling)
-                            || !cache::allows_compute_request(session.req_header()))
-                    {
-                        return Ok(());
-                    }
-                    if let Some(route_cache) = route.cache.as_ref() {
-                        if route.site_auth_ttl_hours == 0 && !route.basic_auth_enabled {
-                            let performance = self.performance.current();
-                            self.cache.enable(
-                                session,
-                                policy,
-                                route_cache,
-                                performance.policy.settings.as_ref().map(|s| &s.cache),
-                            );
-                        }
-                    }
-                }
-            }
+        let Some(matched) = &ctx.matched else {
+            return Ok(());
+        };
+        let route = matched.route();
+        let (Some(policy), Some(route_cache)) = (&matched.snapshot().config.cache, &route.cache)
+        else {
+            return Ok(());
+        };
+        if route.is_pages() || route.site_auth_ttl_hours != 0 || route.basic_auth_enabled {
+            return Ok(());
         }
+        if route.is_compute()
+            && (ctx
+                .compute_release
+                .as_ref()
+                .is_none_or(|release| release.rolling)
+                || !cache::allows_compute_request(session.req_header()))
+        {
+            return Ok(());
+        }
+        let performance = self.performance.current();
+        self.cache.enable(
+            session,
+            policy,
+            route_cache,
+            performance.policy.settings.as_ref().map(|s| &s.cache),
+        );
         Ok(())
     }
 
@@ -391,15 +455,14 @@ impl ProxyHttp for ProxyService {
         session: &Session,
         ctx: &mut Self::CTX,
     ) -> Result<pingora::cache::CacheKey> {
-        let snapshot = ctx
-            .snapshot
+        let matched = ctx
+            .matched
             .as_ref()
             .ok_or_else(|| Error::explain(InternalError, "cache snapshot disappeared"))?;
         let max_object = session.cache.max_file_size_bytes().unwrap_or_default();
-        let route = snapshot
-            .route_for_host(&ctx.host)
-            .ok_or_else(|| Error::explain(InternalError, "cache route disappeared"))?;
-        let route_revision = snapshot
+        let route = matched.route();
+        let route_revision = matched
+            .snapshot()
             .cache_routes
             .get(&route.id)
             .ok_or_else(|| Error::explain(InternalError, "cache route revision disappeared"))?;
@@ -414,10 +477,23 @@ impl ProxyHttp for ProxyService {
             if ctx.https { "https" } else { "http" },
             &ctx.host,
             release_namespace.as_deref().unwrap_or(route_revision),
-            max_object,
         );
-        self.cache
-            .bind_resource(&mut key, route.id, &ctx.host, session.req_header());
+        let distributed_allowed = cache::allows_distributed_request(session.req_header())
+            && self
+                .performance
+                .current()
+                .policy
+                .settings
+                .as_ref()
+                .is_none_or(|s| s.cache.cache_enabled && s.cache.cache_distributed_enabled);
+        self.cache.bind_request(
+            &mut key,
+            route.id,
+            &ctx.host,
+            session.req_header(),
+            max_object,
+            distributed_allowed,
+        );
         Ok(key)
     }
 
@@ -438,10 +514,14 @@ impl ProxyHttp for ProxyService {
     fn cache_vary_filter(
         &self,
         meta: &pingora::cache::CacheMeta,
-        _: &mut Self::CTX,
+        ctx: &mut Self::CTX,
         request: &pingora_http::RequestHeader,
     ) -> Option<pingora::cache::key::HashBinary> {
-        cache::variance(meta, request)
+        let custom_headers = ctx
+            .matched
+            .as_ref()
+            .map_or(&[][..], |matched| matched.route().custom_headers.as_slice());
+        cache::variance(meta, request, custom_headers)
     }
 
     async fn cache_hit_filter(
@@ -466,6 +546,7 @@ impl ProxyHttp for ProxyService {
     ) -> bool {
         // Pingora checks the response's stale window before calling this hook.
         !cache::only_if_cached(session.req_header())
+            && !cache::request_prohibits_stale(session.req_header())
             && error.is_none_or(|error| error.esource() == &pingora_error::ErrorSource::Upstream)
     }
 
@@ -476,9 +557,9 @@ impl ProxyHttp for ProxyService {
         ctx: &mut Self::CTX,
     ) -> Result<pingora::cache::RespCacheable> {
         let Some(policy) = ctx
-            .snapshot
+            .matched
             .as_ref()
-            .and_then(|snapshot| snapshot.config.cache.as_ref())
+            .and_then(|matched| matched.snapshot().config.cache.as_ref())
         else {
             return Err(Error::explain(InternalError, "cache policy disappeared"));
         };
@@ -500,6 +581,7 @@ impl ProxyHttp for ProxyService {
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         self.prepare_upstream_request(session, request, ctx).await?;
+        ctx.request_bytes = 0;
         ctx.cache_validation = None;
         ctx.cache_validation_changed_vary = false;
         ctx.cache_request_sent_at = session.cache.enabled().then(Instant::now);
@@ -510,6 +592,20 @@ impl ProxyHttp for ProxyService {
     where
         Self::CTX: Send + Sync,
     {
+        if session.as_downstream().is_subrequest() {
+            return;
+        }
+        // Pingora logs a locally handled request before it calls the Custom
+        // Session's finish(). Flush an early H3 response only after its upload
+        // is validated, so the recorded status is the 200 or 400 actually sent.
+        if error.is_none()
+            && session.req_header().version == http::Version::HTTP_3
+            && session.as_downstream().response_written().is_none()
+        {
+            if let Err(err) = session.as_downstream_mut().finish_body().await {
+                tracing::debug!(%err, "could not finalize HTTP/3 response before logging");
+            }
+        }
         self.observe_compute_call(session, error, ctx);
         let status = session
             .as_downstream()
@@ -517,13 +613,7 @@ impl ProxyHttp for ProxyService {
             .map(|response| response.status.as_u16())
             .unwrap_or_default();
         let downstream = session.as_downstream();
-        let waf = ctx.waf.take();
-        let mut path = std::mem::take(&mut ctx.path);
-        if waf.is_some() {
-            if let Some(query_start) = path.find('?') {
-                path.truncate(query_start);
-            }
-        }
+        let mut waf = ctx.waf.take();
         let (
             tcp_rtt_us,
             tcp_min_rtt_us,
@@ -536,16 +626,30 @@ impl ProxyHttp for ProxyService {
         } else {
             (None, None, None, None, None, None)
         };
+        // Derive legacy seconds and precise UTC time from the same clock read.
+        // Keep using the monotonic clock for elapsed request time.
+        let logged_at_unix_us = unix_micros_now();
         let log = NodeAccessLog {
-            logged_at_unix: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|value| value.as_secs() as i64)
-                .unwrap_or_default(),
-            remote_addr: std::mem::take(&mut ctx.remote_addr),
+            request_id: std::mem::take(&mut ctx.request_id),
+            http_method: ctx.http_method.to_owned(),
+            site_match: ctx.site_match.take(),
+            logged_at_unix: logged_at_unix_us.unwrap_or_default() / 1_000_000,
+            logged_at_unix_us,
+            started_at_unix_us: ctx.started_at_unix_us,
+            remote_addr: std::mem::take(&mut ctx.remote_ip),
+            peer_addr: ctx.peer_addr,
+            forwarded_client_ip: ctx.forwarded_client_ip,
             host: std::mem::take(&mut ctx.host),
-            path,
+            path: std::mem::take(&mut ctx.path),
+            detail_state: Some(
+                ctx.detail_state
+                    .unwrap_or_else(|| self.access_logs.details.inactive_state()),
+            ),
             user_agent: std::mem::take(&mut ctx.user_agent),
-            cache_status: cache::status(session).to_owned(),
+            cache_status: ctx
+                .pages_cache_status
+                .unwrap_or_else(|| cache::status(session))
+                .to_owned(),
             status_code: i32::from(status),
             bytes_sent: downstream.body_bytes_sent() as i64,
             request_length: (downstream.body_bytes_read() + ctx.request_header_bytes) as i64,
@@ -556,9 +660,17 @@ impl ProxyHttp for ProxyService {
             tcp_retrans,
             tcp_segs_out,
             tls_handshake_ms,
+            detections: waf.as_mut().map(policy::WafAudit::take_detections),
             waf,
         };
         self.access_logs.push(log);
+        if error.is_none() {
+            if let Some(custom) = session.as_downstream_mut().as_custom_mut() {
+                if let Err(err) = custom.finish_custom().await {
+                    tracing::debug!(%err, "could not finish prebuffered session for keepalive");
+                }
+            }
+        }
     }
 }
 

@@ -2,26 +2,36 @@ name: Test OpenFlare Edge
 
 on:
   pull_request:
+    # Keep in sync with the local path dependencies in components/edge/Cargo.toml.
     paths:
       - components/edge/**
       - components/shared/probe/**
+      - components/shared/mesh/**
+      - components/shared/ofc/**
+      - components/shared/security/**
       - components/shared/compute-call/**
       - components/shared/rathole-client/**
       - components/shared/edgeassets/**
       - components/tunnel/**
       - scripts/*-openflare-edge.sh
+      - docker/entrypoints/edge-entrypoint.sh
       - .github/workflows/test-openflare-edge.yml
   push:
     branches: [main, canary]
     tags: ["edge-v*"]
+    # Keep in sync with the local path dependencies in components/edge/Cargo.toml.
     paths:
       - components/edge/**
       - components/shared/probe/**
+      - components/shared/mesh/**
+      - components/shared/ofc/**
+      - components/shared/security/**
       - components/shared/compute-call/**
       - components/shared/rathole-client/**
       - components/shared/edgeassets/**
       - components/tunnel/**
       - scripts/*-openflare-edge.sh
+      - docker/entrypoints/edge-entrypoint.sh
       - .github/workflows/test-openflare-edge.yml
   workflow_dispatch:
 
@@ -63,6 +73,7 @@ jobs:
             bash -n "$script"
           done
           grep -Fx 'Type=notify' scripts/install-openflare-edge.sh
+          sh -n docker/entrypoints/edge-entrypoint.sh
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -71,10 +82,19 @@ jobs:
       - name: Cache test dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: components/edge
+          workspaces: |
+            components/edge
+            components/shared/security
           shared-key: openflare-edge-test-${{ matrix.target }}
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+
+      - name: Run shared security unit tests
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo test --manifest-path components/shared/security/Cargo.toml --no-default-features --target "$TARGET"
+          cargo test --manifest-path components/shared/security/Cargo.toml --target "$TARGET"
 
       - name: Run unit tests
         env:
@@ -84,7 +104,16 @@ jobs:
       - name: Build and test native runtime
         env:
           TARGET: ${{ matrix.target }}
+          # Native H3 smoke runs on both architectures. Test UDP port translation
+          # and loss on amd64; SO_REUSEPORT overlap remains a manual gate.
+          OPENFLARE_H3_NETWORK_TESTS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
         run: |
           cargo build --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET"
           binary="components/edge/target/${TARGET}/debug/openflare-edge"
           python3 components/edge/tests/runtime_smoke.py "$binary"
+          # Give the extensive request-body matrix a fresh Controller and Edge
+          # rather than inheriting sockets/state from hot-upgrade recovery tests.
+          python3 components/edge/tests/runtime_smoke.py "$binary" --request-body-matrix
+          cargo build --locked --manifest-path "$CARGO_MANIFEST" --target "$TARGET" --example http3_probe
+          python3 components/edge/tests/http3_runtime.py "$binary" \
+            "components/edge/target/${TARGET}/debug/examples/http3_probe"

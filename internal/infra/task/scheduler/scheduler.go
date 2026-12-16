@@ -7,9 +7,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/infra/task"
@@ -24,7 +22,13 @@ var (
 )
 
 // StartScheduler 启动调度器 (该函数阻塞，直到调度器退出)
-func StartScheduler() error {
+func StartScheduler(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		// Cancellation before startup is a normal shutdown.
+		return nil
+	default:
+	}
 	schedulerMutex.Lock()
 	if quitChan != nil {
 		schedulerMutex.Unlock()
@@ -34,15 +38,12 @@ func StartScheduler() error {
 	quitChan = done
 	schedulerMutex.Unlock()
 
-	if err := ReloadScheduler(context.Background()); err != nil {
+	if err := ReloadScheduler(ctx); err != nil {
 		StopScheduler()
 		return fmt.Errorf("initial reload failed: %w", err)
 	}
 
-	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopSignals()
-
-	if waitForStop(done, signalCtx.Done()) {
+	if waitForStop(done, ctx.Done()) {
 		StopScheduler()
 	}
 	return nil
@@ -81,16 +82,11 @@ func ReloadScheduler(ctx context.Context) error {
 		return fmt.Errorf("load schedules from db failed: %w", err)
 	}
 
-	location, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		return fmt.Errorf("failed to load location: %w", err)
-	}
-
 	// 3. 实例化新的调度器
 	newScheduler := asynq.NewScheduler(
 		task.EnsureRedisOpt(),
 		&asynq.SchedulerOpts{
-			Location: location,
+			Location: time.Local,
 		},
 	)
 

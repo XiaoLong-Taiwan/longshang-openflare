@@ -4,6 +4,8 @@
 
 > 除非另有说明，所有构建与校验命令均在**代码仓库根目录**执行。
 
+编译主控和 CLI 需要 `go.mod` 指定的 Go 工具链或更高版本。CI 和 Docker 构建自动读取该版本，首次构建时需能下载对应的工具链。
+
 ---
 
 ## 控制面服务 (`openflare-server`)
@@ -59,7 +61,7 @@ GOCACHE=/tmp/openflare-go-cache go test ./...
 
 ## 运维 CLI (`openflare`)
 
-面向脚本与运维自动化的 CLI 工具（`cmd/openflare`），支持管理站点、域名区、证书、WAF 规则与探测任务，使用方式详见 [CLI 与 MCP 自动化](../guide/automation.md)。
+面向脚本与运维自动化的 CLI 工具（`cmd/openflare`），支持管理站点、域名区、证书、WAF 规则与探测任务，使用方式详见 [CLI 与 MCP 自动化](../guide/automation.md)，完整操作清单与控制面覆盖情况见 [MCP 与 CLI 操作支持矩阵](./mcp-cli-support.md)。
 
 ```bash
 # 编译运维 CLI 二进制
@@ -107,17 +109,7 @@ openflare-edge attack-rule-catalog
 openflare-edge probe-worker --idle-timeout-secs 300
 ```
 
-`openflare-edge run` 主要参数：
-
-| 参数名称 | 类型 | 是否必填 | 默认值 | 作用说明 |
-| --- | --- | --- | --- | --- |
-| `--server-url` | `string` | 是 | 无 | OpenFlare 控制面访问地址 |
-| `--token-type` | `string` | 否 | `discovery` | 认证令牌类型：`discovery`（首次注册）或 `node`（节点专属凭据） |
-| `--token-file` | `path` | 是 | 无 | 认证令牌本地文件路径 |
-| `--state-dir` | `path` | 是 | 无 | 持久化状态与快照目录（如 `/var/lib/openflare-edge`） |
-| `--http-listen` | `string` | 否 | `127.0.0.1:8080` | HTTP 监听地址（systemd 安装默认为 `0.0.0.0:80`） |
-| `--tls-listen` | `string` | 否 | 空 | HTTPS/TLS 监听地址（systemd 安装默认为 `0.0.0.0:443`） |
-| `--upgrade` | `bool` | 否 | `false` | 升级模式，存在快照时强制校验并恢复配置 |
+`openflare-edge run` 的全部参数、默认值及容器环境变量映射见[配置项清单](./configuration.md#openflare-edge-启动参数与环境变量)。
 
 ### 2. 构建、检查与测试指令
 
@@ -129,7 +121,9 @@ make build-edge
 cargo fmt --manifest-path components/edge/Cargo.toml --check
 cargo clippy --manifest-path components/edge/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path components/edge/Cargo.toml --locked
-python3 components/edge/tests/runtime_smoke.py
+python3 components/edge/tests/runtime_smoke.py components/edge/target/release/openflare-edge
+# 单独运行 Edge 请求体、状态码与 WAF 流式矩阵测试
+python3 components/edge/tests/request_body_matrix.py components/edge/target/release/openflare-edge
 ```
 
 ---
@@ -215,8 +209,8 @@ make code-check
 ```
 
 按顺序执行：
-1. **架构分层防线**：校验 `internal/model` 不越权依赖 `db.DB` 或 Redis；
-2. **规则 ID 一致性校验**：核对 WAF 攻击规则 ID 元数据；
+1. **架构分层防线**：校验 `internal/model` 不越权依赖 `db.DB` 或 Redis，运行 `internal/controlplane` 依赖 DAG 测试与 `logstore` 后端导入测试；
+2. **规则与契约一致性校验**：核对 WAF 攻击规则 ID 元数据，并校验自动化操作目录与契约一致；
 3. **Go 代码静态检查**：执行 `golangci-lint run`；
 4. **前端工程质量检查**：校验 PoW 静态资源、合并 i18n 片段并校验完整性、运行 `tsc --noEmit` 与零警告 ESLint。
 
@@ -224,14 +218,7 @@ make code-check
 
 ## Swagger 文档生成
 
-后端 API 注释变更后重新生成 OpenAPI 2.0 / Swagger 文件：
-
-```bash
-make swagger
-# 生成产物：api/swagger/swagger.json, api/swagger/swagger.yaml
-```
-
-非生产环境下可访问在线交互界面：`http://localhost:3000/api/swagger/index.html`。
+生成命令与在线 Swagger UI 的访问条件、路径见 [API 与协议参考](./api.md#规范源文件与交互控制台)。
 
 ---
 

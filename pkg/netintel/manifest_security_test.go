@@ -23,8 +23,9 @@ func TestManifestDatasetFilenameCannotEscapeDataDir(t *testing.T) {
 	manifest := &Manifest{Datasets: map[string]ManifestEntry{
 		"bgptools_asns": {Filename: "../" + outsideName},
 	}}
-	idx, _ := loadBGPToolsIndex(dataDir, manifest)
-	if _, ok := idx.asns[64500]; ok {
+	idx := loadBGPToolsIndexIncremental(dataDir, manifest, nil).index
+	defer idx.release()
+	if _, ok := idx.lookupASNMeta(64500); ok {
 		t.Fatal("loaded dataset outside configured directory")
 	}
 }

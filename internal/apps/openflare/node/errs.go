@@ -26,8 +26,7 @@ const (
 	errNodeNotFound              = "node was not found"
 	errNodeForceSyncFailed       = "node is offline or the synchronization command could not be sent over WebSocket"
 	errNoActiveConfigVersion     = "no active configuration version"
-	errAgentPreviewTagInvalid    = "the selected version is not a preview release"
-	errAgentStableTagInvalid     = "a preview release cannot be selected for a stable update"
+	errEdgeEngineRequired        = "node engine must be OpenFlare Edge"
 	errEdgeUpdateUnsupported     = "this Edge installation does not support managed updates"
 	errEdgeUpdateUnavailable     = "no newer Edge release is available in the selected channel"
 	errEdgeReleaseLookup         = "could not check Edge releases"
@@ -44,6 +43,9 @@ type logicError struct {
 }
 
 func (e *logicError) Error() string { return e.msg }
+
+// StatusCode returns the HTTP status code associated with this error.
+func (e *logicError) StatusCode() int { return e.status }
 
 func newValidationError(msg string) error {
 	return &logicError{status: http.StatusBadRequest, msg: msg}

@@ -9,11 +9,21 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
+
+// Apply these settings on every migration and publication read. A profile
+// limit must fail the query instead of returning a truncated page. Keep
+// pending predicates after FINAL so old versions cannot reappear.
+const chExactReadSettings = " SETTINGS read_overflow_mode='throw',read_overflow_mode_leaf='throw'," +
+	"timeout_overflow_mode='throw',timeout_overflow_mode_leaf='throw',group_by_overflow_mode='throw'," +
+	"result_overflow_mode='throw',distinct_overflow_mode='throw',sort_overflow_mode='throw'," +
+	"join_overflow_mode='throw',set_overflow_mode='throw',transfer_overflow_mode='throw'," +
+	"optimize_move_to_prewhere_if_final=0,use_query_cache=0,final=0"
 
 // clickhouseLogStore 实现 AccessLogStore / ObservabilityStore / StatusStore。
 // UserAccessLogStore 由 clickhouseUserAccessLogStore 实现（List/Count 方法名已被
@@ -33,10 +43,19 @@ var (
 	_ UserAccessLogStore = (*clickhouseUserAccessLogStore)(nil)
 )
 
-const (
-	chTableAccessLogHourly          = "of_access_log_hourly"
-	chTableNodeMetricCapacityHourly = "of_node_metric_capacity_hourly"
-)
+const ()
+
+// The native driver binds positional time.Time values at second precision.
+const chLogTimeParam = "fromUnixTimestamp64Micro(?, 'UTC')"
+
+// Round up to a stored microsecond for inclusive lower and exclusive upper bounds.
+func chLogTimeBoundary(t time.Time) int64 {
+	return ceilLogMicrosecond(t).UnixMicro()
+}
+
+func chSyncInsert(ctx context.Context) context.Context {
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"async_insert": 0}))
+}
 
 func chConn() (driver.Conn, error) {
 	if !db.ChConnReady() {
@@ -82,10 +101,14 @@ func (s *clickhouseLogStore) ensureWritable(ctx context.Context) error {
 
 // ListForMigration 按 id 升序分页读取（迁移复制用）：直接查询 CH 原生表。
 func (s *clickhouseLogStore) ListForMigration(ctx context.Context, afterID uint64, limit int) ([]analyticsmodel.NodeAccessLog, error) {
-	return chListForMigration(ctx, afterID, limit,
+	rows, err := chListForMigration(ctx, afterID, limit,
 		analyticsmodel.NodeAccessLog{}.TableName(),
 		analyticsmodel.NodeAccessLog{}.InsertColumns(),
 		scanNodeAccessLogRows)
+	if err == nil {
+		err = hydrateRequestEvents(ctx, s, rows)
+	}
+	return rows, err
 }
 
 // MigrationRange 返回 of_node_access_logs.logged_at 的最小/最大值（空表返回零值）。
@@ -174,7 +197,7 @@ SELECT `+columns+`
 FROM `+table+`
 WHERE id > ?
 ORDER BY id ASC
-LIMIT ?`, afterID, limitOr(limit, migrationPageSize))
+LIMIT ?`+chExactReadSettings, afterID, limitOr(limit, migrationPageSize))
 	if err != nil {
 		return nil, fmt.Errorf("list %s for migration: %w", table, err)
 	}

@@ -6,13 +6,18 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/infra/config"
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/migrator"
 	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
 	"github.com/Rain-kl/OpenFlare/internal/platform/buildinfo"
+	"github.com/Rain-kl/OpenFlare/internal/platform/upgrade"
 	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/Rain-kl/OpenFlare/pkg/trace"
 	"github.com/spf13/cobra"
@@ -23,6 +28,7 @@ const traceShutdownTimeout = 10 * time.Second
 type migrationState struct {
 	relationalDB migrator.Report
 	clickHouseDB migrator.Report
+	appUpgrade   upgrade.ReconcileReport
 }
 
 var rootCmd = &cobra.Command{
@@ -55,6 +61,14 @@ var rootCmd = &cobra.Command{
 }
 
 func runAllMigrations() migrationState {
+	// Lock before reading Goose versions, including the first installation.
+	ctx := context.Background()
+	unlock, err := upgrade.AcquireStartupLock(ctx, db.DB(db.WithPrimaryReads(ctx)))
+	if err != nil {
+		log.Fatalf("[Upgrade] migration lock failed: %v", err)
+	}
+	defer unlock()
+
 	return migrationState{
 		relationalDB: migrator.Migrate(),
 		clickHouseDB: migrator.MigrateClickHouse(),
@@ -65,21 +79,45 @@ func prepareServiceRuntime(register func(), opts bootstrap.Options) migrationSta
 	migrations := runAllMigrations()
 	register()
 	runBootstrap(opts)
+	migrations.appUpgrade = runUpgradeReconciliation(migrations.relationalDB)
 	return migrations
 }
 
-func runSingleService(mode string, register func(), opts bootstrap.Options, start func() error) {
+func runUpgradeReconciliation(relationalDB migrator.Report) upgrade.ReconcileReport {
+	ctx, span := trace.Start(context.Background(), "upgrade.Reconcile")
+	report, err := upgrade.Reconcile(ctx, upgrade.Options{
+		FreshInstall: relationalDB.FreshInstall,
+	})
+	span.End()
+	if err != nil {
+		log.Fatalf("[Upgrade] reconciliation failed: %v", err)
+	}
+	return report
+}
+
+// Do not install signal handlers before migration/bootstrap: those operations
+// do not support cancellation, so SIGTERM must retain its default exit action
+// instead of being consumed while PostgreSQL is blocked on a DDL lock.
+func serviceContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+}
+
+func runSingleService(mode string, register func(), opts bootstrap.Options, start func(context.Context) error) error {
 	migrations := prepareServiceRuntime(register, opts)
+	ctx, stop := serviceContext()
+	defer stop()
 	printStartupBanner(startupState{
 		mode:         mode,
 		relationalDB: migrations.relationalDB,
 		clickHouseDB: migrations.clickHouseDB,
+		appUpgrade:   migrations.appUpgrade,
 	})
-	if err := start(); err != nil {
-		shutdownBootstrap()
-		log.Fatalf("[%s] Failed to start: %v", mode, err)
-	}
+	err := start(ctx)
 	shutdownBootstrap()
+	if err != nil {
+		return fmt.Errorf("[%s] failed to start: %w", mode, err)
+	}
+	return nil
 }
 
 func shutdownBootstrap() {
@@ -108,6 +146,7 @@ func init() {
 		schedulerCmd,
 		newResetPasswdCommand(),
 		newRotateCredentialsCommand(),
+		newRepairAccessCommand(),
 	)
 }
 

@@ -1,3 +1,5 @@
+export { TemporalEvidence } from './temporal-evidence';
+export { IPGroupQuickAddBody } from './ip-group-quick-add';
 export { BrandMark } from './brand/brand-mark';
 export {
   ConfirmDialog,
@@ -48,6 +50,12 @@ export {
 } from './page-shell';
 export { SearchInput, type SearchInputProps } from './search-input';
 export { SectionCard, type SectionCardProps } from './section-card';
+export {
+  Sensitive,
+  SensitiveVisibilityToggle,
+  type SensitiveProps,
+  type SensitiveVisibilityToggleProps,
+} from './sensitive';
 export {
   StatusBadge,
   type StatusBadgeProps,

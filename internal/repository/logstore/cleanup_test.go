@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/logschema"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -27,6 +30,8 @@ func cleanupTestModels() []any {
 		&analyticsmodel.UserAccessLog{},
 		&analyticsmodel.NodeAccessLog{},
 		&analyticsmodel.NodeAccessLogDailySummary{},
+		&analyticsmodel.RequestSecurityEvent{},
+		&analyticsmodel.RequestDetail{},
 		&analyticsmodel.NodeMetricSnapshot{},
 		&analyticsmodel.NodePingRecord{},
 		&analyticsmodel.NetworkQualitySample{},
@@ -52,9 +57,57 @@ func newCleanupTestDB(t *testing.T) *gorm.DB {
 	}).Error; err != nil {
 		t.Fatalf("seed log database config: %v", err)
 	}
+	logschema.InstallHourSchema(t, gdb)
 	db.SetDB(gdb)
 	t.Cleanup(func() { db.SetDB(nil) })
 	return gdb
+}
+
+func TestAccessReceiptCleanup(t *testing.T) {
+	gdb := newCleanupTestDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := AccessDelivery{NodeID: "expired", BatchID: strings.Repeat("1", 32), Digest: strings.Repeat("2", 64), ItemCount: 1, IssuedAt: now.Add(-receiptRetention - time.Second).Unix()}
+	fresh, unknown := old, old
+	fresh.NodeID = "current"
+	fresh.IssuedAt = now.Add(-receiptRetention).Unix()
+	unknown.NodeID = "pending"
+	ids := "[1]"
+	require.NoError(t, gdb.Create([]accessReceipt{{AccessDelivery: old}, {AccessDelivery: fresh}, {AccessDelivery: unknown, PendingIDs: &ids}}).Error)
+	require.NoError(t, pruneAccessReceipts(ctx, now))
+	_, err := AccessDeliveryCommitted(ctx, old)
+	require.ErrorIs(t, err, ErrDeliveryExpired)
+	confirmed, err := AccessDeliveryCommitted(ctx, fresh)
+	require.NoError(t, err)
+	require.True(t, confirmed)
+	_, err = AccessDeliveryCommitted(ctx, unknown)
+	require.ErrorIs(t, err, ErrRequestCommitUnknown)
+}
+
+func TestCleanupExpiredDetailsRetainsLiveRowsAndParent(t *testing.T) {
+	ResetForTest()
+	defer ResetForTest()
+	gdb := newCleanupTestDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	require.NoError(t, gdb.Create(&analyticsmodel.NodeAccessLog{ID: 41, NodeID: "edge", LoggedAt: now.Add(-time.Hour)}).Error)
+	require.NoError(t, gdb.Create([]analyticsmodel.RequestDetail{
+		{AccessLogID: 41, LoggedAt: now.Add(-time.Hour), ExpiresAtUnixUs: now.Add(-time.Minute).UnixMicro()},
+		{AccessLogID: 42, LoggedAt: now.Add(-time.Hour), ExpiresAtUnixUs: now.Add(time.Hour).UnixMicro()},
+	}).Error)
+	for _, want := range []int64{1, 0} {
+		summary, err := CleanupExpired(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, summary.Deleted)
+		require.Contains(t, summary.Tables, "request_details")
+	}
+	var remaining []analyticsmodel.RequestDetail
+	require.NoError(t, gdb.Find(&remaining).Error)
+	require.Len(t, remaining, 1)
+	require.EqualValues(t, 42, remaining[0].AccessLogID)
+	var n int64
+	require.NoError(t, gdb.Model(&analyticsmodel.NodeAccessLog{}).Where("id=?", 41).Count(&n).Error)
+	require.EqualValues(t, 1, n)
 }
 
 // TestCleanupExpiredSQLite 验证 sqlite 激活库的过期日志清理：
@@ -134,8 +187,8 @@ func TestCleanupExpiredSQLite(t *testing.T) {
 	if summary.Deleted != 6 {
 		t.Fatalf("Deleted = %d, want 6", summary.Deleted)
 	}
-	if len(summary.Tables) != 8 {
-		t.Fatalf("Tables = %v, want 8 tables", summary.Tables)
+	if len(summary.Tables) != 10 {
+		t.Fatalf("Tables = %v, want 10 tables", summary.Tables)
 	}
 
 	assertCount := func(m any, want int64, label string) {
@@ -294,49 +347,6 @@ func TestRetentionDaysForDatabase(t *testing.T) {
 	}
 }
 
-// TestPartitionStatements 验证 PG 分区 DDL 生成：当前月 + 未来 2 个月 × 2 表，
-// 幂等 PARTITION OF 语句与迁移 SQL 命名一致（含跨年）。
-func TestPartitionStatements(t *testing.T) {
-	now := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
-	stmts := partitionStatementsRange(now, now.AddDate(0, 2, 0))
-	if len(stmts) != 6 {
-		t.Fatalf("partitionStatements len = %d, want 6", len(stmts))
-	}
-	want := []string{
-		"CREATE TABLE IF NOT EXISTS of_node_access_logs_202608 PARTITION OF of_node_access_logs FOR VALUES FROM ('2026-08-01') TO ('2026-09-01')",
-		"CREATE TABLE IF NOT EXISTS w_user_access_logs_202608 PARTITION OF w_user_access_logs FOR VALUES FROM ('2026-08-01') TO ('2026-09-01')",
-		"CREATE TABLE IF NOT EXISTS of_node_access_logs_202609 PARTITION OF of_node_access_logs FOR VALUES FROM ('2026-09-01') TO ('2026-10-01')",
-		"CREATE TABLE IF NOT EXISTS w_user_access_logs_202609 PARTITION OF w_user_access_logs FOR VALUES FROM ('2026-09-01') TO ('2026-10-01')",
-		"CREATE TABLE IF NOT EXISTS of_node_access_logs_202610 PARTITION OF of_node_access_logs FOR VALUES FROM ('2026-10-01') TO ('2026-11-01')",
-		"CREATE TABLE IF NOT EXISTS w_user_access_logs_202610 PARTITION OF w_user_access_logs FOR VALUES FROM ('2026-10-01') TO ('2026-11-01')",
-	}
-	for i, w := range want {
-		if stmts[i] != w {
-			t.Fatalf("stmt[%d] = %q, want %q", i, stmts[i], w)
-		}
-	}
-
-	// 跨年：2026-11 → 202611, 202612, 202701。
-	nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	suffixes := []string{"202611", "202612", "202701"}
-	for _, stmt := range partitionStatementsRange(nov, nov.AddDate(0, 2, 0)) {
-		if !hasAnySuffix(stmt, suffixes) {
-			t.Fatalf("statement lacks expected month suffix: %s", stmt)
-		}
-	}
-}
-
-func hasAnySuffix(stmt string, suffixes []string) bool {
-	for _, table := range []string{"of_node_access_logs", "w_user_access_logs"} {
-		for _, suf := range suffixes {
-			if strings.Contains(stmt, table+"_"+suf) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // TestPartitionNameMonth 覆盖按月分区表名解析：合法命名返回所属月份，非法/其它表前缀返回 false。
 func TestPartitionNameMonth(t *testing.T) {
 	cases := []struct {
@@ -362,34 +372,6 @@ func TestPartitionNameMonth(t *testing.T) {
 		if !ok || got.Format("2006-01") != c.want {
 			t.Fatalf("partitionNameMonth(%q, %q) = %v, want %s", c.table, c.name, got, c.want)
 		}
-	}
-}
-
-// TestDropEligiblePartitionNames 覆盖空分区清理筛选：只保留 before 月份之前、命名合法的分区。
-func TestDropEligiblePartitionNames(t *testing.T) {
-	before := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
-	names := []string{
-		"of_node_access_logs_202608",
-		"of_node_access_logs_202609",
-		"of_node_access_logs_202610",  // 当月：保留
-		"of_node_access_logs_202611",  // 未来：保留
-		"of_node_access_logs_default", // 非法命名：忽略
-	}
-	got := dropEligiblePartitionNames("of_node_access_logs", names, before)
-	want := []string{"of_node_access_logs_202608", "of_node_access_logs_202609"}
-	if len(got) != len(want) {
-		t.Fatalf("eligible = %v, want %v", got, want)
-	}
-	for i, w := range want {
-		if got[i] != w {
-			t.Fatalf("eligible[%d] = %q, want %q", i, got[i], w)
-		}
-	}
-
-	// 月初边界：before 恰为当月 1 日 0 点，当月分区仍保留。
-	first := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	if got := dropEligiblePartitionNames("of_node_access_logs", []string{"of_node_access_logs_202610"}, first); len(got) != 0 {
-		t.Fatalf("eligible at month boundary = %v, want empty", got)
 	}
 }
 

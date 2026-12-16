@@ -8,8 +8,10 @@ package testhelper
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/logschema"
 
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/identity"
 
@@ -19,9 +21,9 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/glebarez/sqlite"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"github.com/stretchr/testify/require"
@@ -41,6 +43,7 @@ const (
 func SetupTestEnvironment(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func()) {
 	t.Helper()
 	// Initialize GORM in-memory SQLite
+	require.NoError(t, db.RegisterSQLiteAddressKey())
 	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
@@ -66,6 +69,7 @@ func SetupTestEnvironment(t *testing.T) (*gorm.DB, *miniredis.Miniredis, func())
 		&model.Template{},
 		&fixtures.AccessToken{},
 		&model.Schedule{},
+		&model.AppVersion{},
 	)
 	if err != nil {
 		t.Fatalf("failed to auto migrate tables: %v", err)
@@ -350,6 +354,9 @@ func getSeedConfigsPart2() []model.SystemConfig {
 			Type:        configTypeBusiness,
 			Description: "ClickHouse 日志保留天数",
 		},
+		{Key: model.ConfigKeyIntelligenceEngineEnabled, Value: "true", Type: configTypeBusiness, Description: "启用情报中心检测引擎和 IP 评分"},
+		{Key: model.ConfigKeyRequestDetailCaptureEnabled, Value: configValueFalse, Type: configTypeBusiness, Description: "保存安全命中请求的受限详情（默认关闭）"},
+		{Key: model.ConfigKeyRequestDetailRetentionDays, Value: "3", Type: configTypeBusiness, Description: "新请求详情保留天数（1 至 30 天）"},
 		{
 			Key:         model.ConfigKeyNetworkQualityEnabled,
 			Value:       configValueFalse,
@@ -367,12 +374,6 @@ func getSeedConfigsPart2() []model.SystemConfig {
 			Value:       "fyralabs",
 			Type:        configTypeSystem,
 			Description: "GeoIP/ASN 数据库下载源",
-		},
-		{
-			Key:         model.ConfigKeyNetIntelBGPToolsUA,
-			Value:       "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)",
-			Type:        configTypeSystem,
-			Description: "请求 bgp.tools 公开数据接口的 User-Agent",
 		},
 		{
 			Key:         model.ConfigKeyNetIntelCAIDAEnabled,
@@ -484,6 +485,40 @@ func seedDefaultConfigs(t *testing.T, tx *gorm.DB) {
 	}
 }
 
+// SetupNetworkQualityDB installs the shared SQLite fixture for serial network quality and tools tests.
+func SetupNetworkQualityDB(t *testing.T) {
+	t.Helper()
+	// Matrix pruning compares SQLite timestamp text to a UTC cutoff. Match the production GORM clock.
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		DisableForeignKeyConstraintWhenMigrating: true,
+		NowFunc:                                  func() time.Time { return time.Now().UTC() },
+	})
+	require.NoError(t, err)
+	conn, err := database.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		db.SetDB(nil)
+		require.NoError(t, conn.Close())
+	})
+	require.NoError(t, database.AutoMigrate(
+		&model.SystemConfig{},
+		&fixtures.OpenFlareNode{},
+		&fixtures.OpenFlareNetworkQualityMatrix{},
+		&fixtures.OpenFlareASTopologyEdge{},
+		&fixtures.OpenFlareTracerouteRecord{},
+		&fixtures.OpenFlareProbeTarget{},
+		&fixtures.OpenFlareProbeTargetState{},
+	))
+	db.SetDB(database)
+	SetupLogStoresForTest(t)
+	ctx := context.Background()
+	require.NoError(t, settings.SaveOrUpdateBusinessSystemConfig(ctx, model.ConfigKeyNetworkQualityEnabled, configValueTrue))
+	t.Cleanup(func() {
+		require.NoError(t, settings.InvalidateSystemConfigCache(ctx, model.ConfigKeyNetworkQualityEnabled))
+	})
+}
+
 // SetupLogStoresForTest 将 logstore 指向测试已通过 db.SetDB 注入的 sqlite 库，
 // 并注册立即 flush 的 hooks，使 repository 层日志写入对后续读取立即可见。
 // 调用方必须先 db.SetDB(sqliteDB)（并迁移业务表），本函数负责迁移日志分析表。
@@ -491,15 +526,32 @@ func SetupLogStoresForTest(t *testing.T) {
 	t.Helper()
 
 	gdb := db.DB(context.Background())
-	require.NoError(t, gdb.AutoMigrate(
-		&analyticsmodel.NodeAccessLog{},
-		&analyticsmodel.NodeAccessLogDailySummary{},
-		&analyticsmodel.UserAccessLog{},
-		&analyticsmodel.NodeMetricSnapshot{},
-		&analyticsmodel.NetworkQualitySample{},
-		&analyticsmodel.DNSMetricSnapshot{},
-	))
+	// SQLite AutoMigrate can rebuild an existing table underneath its
+	// projection view. Keep production Goose tables and only create missing fixtures.
+	for _, table := range []any{
+		&analyticsmodel.NodeAccessLog{}, &analyticsmodel.UserAccessLog{}, &analyticsmodel.NodeMetricSnapshot{},
+		&analyticsmodel.NetworkQualitySample{}, &analyticsmodel.DNSMetricSnapshot{},
+	} {
+		if !gdb.Migrator().HasTable(table) {
+			require.NoError(t, gdb.Migrator().CreateTable(table))
+		}
+	}
+	logschema.InstallHourSchema(t, gdb)
+	SetupMigratedLogStoreHooks(t)
+}
 
+// SeedAccessLogs writes test fixtures synchronously without a background writer.
+func SeedAccessLogs(ctx context.Context, records []*model.OpenFlareAccessLog) error {
+	store, err := logstore.Active(ctx)
+	if err != nil {
+		return err
+	}
+	return store.AccessLogs.BatchInsertNodeAccessLogs(ctx, logstore.AccessRows(records))
+}
+
+// SetupMigratedLogStoreHooks installs synchronous metric hooks on a real Goose schema.
+func SetupMigratedLogStoreHooks(t *testing.T) {
+	t.Helper()
 	logstore.ResetForTest()
 	logstore.SetConfigReader(func(_ context.Context, key string) (string, error) {
 		if key == model.ConfigKeyLogDatabase {
@@ -510,13 +562,6 @@ func SetupLogStoresForTest(t *testing.T) {
 	store, err := logstore.Active(context.Background())
 	require.NoError(t, err)
 
-	logstore.SetAccessLogHooks(logstore.AccessLogHooks{
-		QueueNodeAccessLogs: func(logs []analyticsmodel.NodeAccessLog) {
-			if err := store.AccessLogs.BatchInsertNodeAccessLogs(context.Background(), logs); err != nil {
-				t.Errorf("batch insert node access logs failed in test hook: %v", err)
-			}
-		},
-	})
 	logstore.SetObservabilityHooks(logstore.ObservabilityHooks{
 		QueueMetricSnapshot: func(record analyticsmodel.NodeMetricSnapshot) {
 			if err := store.Observability.BatchInsertNodeMetricSnapshots(context.Background(), []analyticsmodel.NodeMetricSnapshot{record}); err != nil {

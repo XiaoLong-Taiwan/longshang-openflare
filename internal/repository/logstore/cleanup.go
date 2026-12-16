@@ -44,6 +44,9 @@ const partitionLeadMonths = 2
 // accessLogPartitionTables 按月分区的访问日志表（分区预建/空分区清理共用）。
 var accessLogPartitionTables = []string{
 	analyticsmodel.NodeAccessLog{}.TableName(),
+	analyticsmodel.RequestSecurityEvent{}.TableName(),
+	analyticsmodel.RequestDetail{}.TableName(),
+	analyticsmodel.TemporalEvidence{}.TableName(),
 	analyticsmodel.UserAccessLog{}.TableName(),
 }
 
@@ -114,6 +117,22 @@ func cleanupActiveStore(ctx context.Context, s *Store, now time.Time) (*CleanupS
 	metricCutoff := now.AddDate(0, 0, -metricDays)
 	summary := &CleanupSummary{ActiveDatabase: dbName, RetentionDays: days, MetricRetentionDays: metricDays, Tables: []string{}}
 
+	// Capture may be off today; expire previously stored projections by
+	// their original deadlines, never by the current capture policy.
+	if err := cleanupTable("request_details", func() (int64, error) {
+		return s.AccessLogs.DeleteExpiredRequestDetails(ctx, now)
+	}, summary); err != nil {
+		return nil, err
+	}
+	if err := pruneAccessReceipts(ctx, now); err != nil {
+		return nil, fmt.Errorf("prune access delivery receipts: %w", err)
+	}
+	if err := PruneActiveCapacity(ctx, s, now); err != nil {
+		return nil, fmt.Errorf("cleanup capacity hours: %w", err)
+	}
+	if err := cleanupTable("access_hours", func() (int64, error) { return CleanupAccessHours(ctx, s, now) }, summary); err != nil {
+		return nil, err
+	}
 	// PG 分区表仅在迁移时预建「当前+2 月」分区，此处确保分区持续存在，
 	// 否则跨月后新写入会报 "no partition of relation found"（SQLite/CH 为 no-op）。
 	utcNow := now.UTC()
@@ -198,27 +217,6 @@ func cleanupTable(name string, fn func() (int64, error), summary *CleanupSummary
 	return nil
 }
 
-// partitionStatementsRange 生成覆盖 [from, to] 全部月份的两表分区 DDL，
-// 幂等 CREATE TABLE IF NOT EXISTS ... PARTITION OF ... FOR VALUES FROM ... TO ...。
-// 入参为任意时间点：按各自所在月份生成，含 from 月与 to 月（to 常用 max+1 月兜底）。
-func partitionStatementsRange(from, to time.Time) []string {
-	var out []string
-	start := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC)
-	end := time.Date(to.Year(), to.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
-	for ; start.Before(end); start = start.AddDate(0, 1, 0) {
-		monthEnd := start.AddDate(0, 1, 0)
-		suffix := start.Format("200601")
-		fromDay := start.Format("2006-01-02")
-		toDay := monthEnd.Format("2006-01-02")
-		for _, table := range accessLogPartitionTables {
-			out = append(out, fmt.Sprintf(
-				"CREATE TABLE IF NOT EXISTS %s_%s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')",
-				table, suffix, table, fromDay, toDay))
-		}
-	}
-	return out
-}
-
 // partitionNameMonth 解析按月分区表名 <table>_YYYYMM 的所属月份；命名不匹配返回 (零值, false)。
 func partitionNameMonth(table, name string) (time.Time, bool) {
 	suffix, ok := strings.CutPrefix(name, table+"_")
@@ -230,18 +228,4 @@ func partitionNameMonth(table, name string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return m, true
-}
-
-// dropEligiblePartitionNames 返回 before 月份之前、命名合法的分区表名（是否为空由调用方校验）。
-func dropEligiblePartitionNames(table string, names []string, before time.Time) []string {
-	beforeMonth := time.Date(before.Year(), before.Month(), 1, 0, 0, 0, 0, time.UTC)
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		month, ok := partitionNameMonth(table, name)
-		if !ok || !month.Before(beforeMonth) {
-			continue // 非法命名或当月/未来月分区，必须保留
-		}
-		out = append(out, name)
-	}
-	return out
 }

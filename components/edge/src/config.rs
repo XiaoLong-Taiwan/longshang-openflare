@@ -1,13 +1,18 @@
-use crate::protocol::config::{Config, PoWPageConfig, Route, WafIPGroup};
+use crate::protocol::config::{Config, PoWPageConfig, Route, UpstreamUrl, WafIPGroup};
 use anyhow::{bail, Context, Result};
 use pingora::tls::pkey::{PKey, Private};
 use pingora::tls::x509::X509;
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    sign::CertifiedKey,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub const CONTRACT_VERSION: i64 = 4;
 const PROXY_CAPABILITY: &str = "shared-snapshot-v1";
@@ -33,16 +38,24 @@ pub fn certificate_pem_digest(cert_pem: &str) -> String {
     format!("{:x}", Sha256::digest(normalized.as_bytes()))
 }
 
-#[derive(Clone)]
-struct LoadedPrivateKey {
-    cert_sha256: String,
-    key: PKey<Private>,
+// Secondary TLS representations share the lifetime of the installed private
+// key. They must not be attached to a persisted or still-referenced snapshot.
+pub(crate) struct InstalledKey {
+    pub openssl: PKey<Private>,
+    http3: OnceLock<Arc<CertifiedKey>>,
+}
+
+#[derive(Default)]
+struct KeyRingState {
+    generation: u64,
+    keys: HashMap<(u64, String), Arc<InstalledKey>>,
 }
 
 /// Thread-safe in-memory store holding TLS private keys hydrated from the control plane.
+/// A candidate certificate must not replace the active digest before snapshot commit.
 #[derive(Clone, Default)]
 pub struct CertificateKeyRing {
-    inner: std::sync::Arc<std::sync::RwLock<HashMap<u64, LoadedPrivateKey>>>,
+    inner: Arc<RwLock<KeyRingState>>,
 }
 
 impl CertificateKeyRing {
@@ -50,33 +63,52 @@ impl CertificateKeyRing {
         Self::default()
     }
 
-    pub fn get(&self, cert_id: u64, expected_sha256: &str) -> Option<PKey<Private>> {
+    pub fn generation(&self) -> Result<u64> {
+        self.inner
+            .read()
+            .map(|guard| guard.generation)
+            .map_err(|_| anyhow::anyhow!("certificate key ring lock poisoned"))
+    }
+
+    pub fn get(&self, cert_id: u64, expected_sha256: &str) -> Option<Arc<InstalledKey>> {
         let guard = self.inner.read().ok()?;
-        let entry = guard.get(&cert_id)?;
-        if !entry.cert_sha256.eq_ignore_ascii_case(expected_sha256) {
-            return None;
+        guard.keys.get(&(cert_id, expected_sha256.to_ascii_lowercase())).cloned()
+    }
+
+    pub fn http3_key(&self, cert_id: u64, cert: &LoadedCertificate) -> Option<Arc<CertifiedKey>> {
+        let entry = self.get(cert_id, &cert.cert_sha256)?;
+        if let Some(key) = entry.http3.get() {
+            return Some(Arc::clone(key));
         }
-        Some(entry.key.clone())
+        // Convert outside the ring lock. Only publish successful conversions.
+        let der = zeroize::Zeroizing::new(entry.openssl.private_key_to_pkcs8().ok()?);
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.as_slice()));
+        let signing_key = rustls::crypto::ring::sign::any_supported_type(&key).ok()?;
+        let mut chain = Vec::with_capacity(1 + cert.chain.len());
+        chain.push(CertificateDer::from(cert.cert.to_der().ok()?));
+        for intermediate in &cert.chain {
+            chain.push(CertificateDer::from(intermediate.to_der().ok()?));
+        }
+        let key = entry
+            .http3
+            .get_or_init(|| Arc::new(CertifiedKey::new(chain, signing_key)));
+        Some(Arc::clone(key))
     }
 
     pub fn missing_for(&self, config: &AppliedConfig) -> Vec<(u64, String)> {
         let Ok(guard) = self.inner.read() else {
             return config.certificate_digests();
         };
-        let mut missing = Vec::new();
-        for (cert_id, expected_sha256) in config.certificate_digests() {
-            let matched = guard
-                .get(&cert_id)
-                .is_some_and(|entry| entry.cert_sha256.eq_ignore_ascii_case(&expected_sha256));
-            if !matched {
-                missing.push((cert_id, expected_sha256));
-            }
-        }
-        missing
+        config
+            .certificate_digests()
+            .into_iter()
+            .filter(|identity| !guard.keys.contains_key(identity))
+            .collect()
     }
 
     pub fn install(
         &self,
+        generation: u64,
         cert_id: u64,
         cert: &LoadedCertificate,
         key_pem: zeroize::Zeroizing<String>,
@@ -90,12 +122,16 @@ impl CertificateKeyRing {
             .inner
             .write()
             .map_err(|_| anyhow::anyhow!("certificate key ring lock poisoned"))?;
-        guard.insert(
-            cert_id,
-            LoadedPrivateKey {
-                cert_sha256: cert.cert_sha256.clone(),
-                key,
-            },
+        anyhow::ensure!(
+            guard.generation == generation,
+            "TLS key hydration invalidated by key ring clear"
+        );
+        guard.keys.insert(
+            (cert_id, cert.cert_sha256.clone()),
+            Arc::new(InstalledKey {
+                openssl: key,
+                http3: OnceLock::new(),
+            }),
         );
         Ok(())
     }
@@ -103,17 +139,16 @@ impl CertificateKeyRing {
     pub fn retain_for(&self, config: &AppliedConfig) {
         let expected: HashMap<u64, String> = config.certificate_digests().into_iter().collect();
         if let Ok(mut guard) = self.inner.write() {
-            guard.retain(|cert_id, entry| {
-                expected
-                    .get(cert_id)
-                    .is_some_and(|sha| entry.cert_sha256.eq_ignore_ascii_case(sha))
+            guard.keys.retain(|(cert_id, digest), _| {
+                expected.get(cert_id).is_some_and(|sha| sha == digest)
             });
         }
     }
 
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.write() {
-            guard.clear();
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.keys.clear();
         }
     }
 
@@ -121,7 +156,7 @@ impl CertificateKeyRing {
     pub fn is_empty(&self) -> bool {
         self.inner
             .read()
-            .map(|guard| guard.is_empty())
+            .map(|guard| guard.keys.is_empty())
             .unwrap_or(true)
     }
 }
@@ -138,7 +173,103 @@ pub struct AppliedConfig {
     pub certificates: HashMap<u64, LoadedCertificate>,
     pub pages_releases: HashMap<u64, String>,
     pub(crate) cache_routes: Arc<HashMap<u64, String>>,
+    hosts: Arc<HostIndex>,
     upstream_cursors: Arc<HashMap<u64, std::sync::atomic::AtomicUsize>>,
+}
+
+// Ordering is the matching contract: literal first, then last route, then
+// last domain in that route. The policy slot is fixed for a given route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct HostMatch {
+    literal: bool,
+    slot: usize,
+    domain: usize,
+    policy: usize,
+}
+
+impl HostMatch {
+    fn certificate_id(self, routes: &[Route]) -> Option<u64> {
+        let route = &routes[self.slot];
+        let id = route.domain_cert_ids[self.domain];
+        (route.enable_https && id != 0).then_some(id)
+    }
+}
+
+#[derive(Debug, Default)]
+struct HostIndex {
+    exact: HashMap<String, HostMatch>,
+    wildcard: HashMap<String, HostMatch>,
+}
+
+impl HostIndex {
+    fn compile(routes: &[Route]) -> Self {
+        let mut index = Self::default();
+        let mut policies = HashMap::new();
+        for (slot, route) in routes.iter().enumerate().filter(|(_, r)| r.enabled) {
+            // WAF uses the first enabled record for the ID, not the last host match.
+            let policy = *policies.entry(route.id).or_insert(slot);
+            for (domain, name) in route.domains.iter().enumerate() {
+                // Priority uses the original spelling; matching uses the normalized name.
+                let target = HostMatch {
+                    literal: !name.starts_with("*."),
+                    slot,
+                    domain,
+                    policy,
+                };
+                let normalized = normalize_host(name);
+                let best = match normalized.strip_prefix("*.") {
+                    Some(suffix) => index.wildcard.entry(suffix.to_owned()),
+                    None => index.exact.entry(normalized.into_owned()),
+                }
+                .or_insert(target);
+                *best = target.max(*best);
+            }
+        }
+        index
+    }
+
+    fn lookup(&self, host: &str) -> Option<HostMatch> {
+        let host = normalize_host(host);
+        let wildcard = host
+            .split_once('.')
+            .filter(|(label, _)| !label.is_empty())
+            .and_then(|(_, suffix)| self.wildcard.get(suffix));
+        self.exact.get(host.as_ref()).max(wildcard).copied()
+    }
+}
+
+fn normalize_host(value: &str) -> Cow<'_, str> {
+    let host = value.trim().trim_end_matches('.');
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(host)
+    }
+}
+
+/// All slots are meaningful only in the snapshot that selected them.
+#[derive(Debug, Clone)]
+pub(crate) struct MatchedRoute {
+    snapshot: Arc<AppliedConfig>,
+    target: HostMatch,
+}
+
+impl MatchedRoute {
+    pub fn route(&self) -> &Route {
+        &self.snapshot.config.routes[self.target.slot]
+    }
+
+    pub fn snapshot(&self) -> &AppliedConfig {
+        &self.snapshot
+    }
+
+    pub fn waf_route(&self) -> &Route {
+        &self.snapshot.config.routes[self.target.policy]
+    }
+
+    pub fn certificate_id(&self) -> Option<u64> {
+        self.target.certificate_id(&self.snapshot.config.routes)
+    }
 }
 
 impl AppliedConfig {
@@ -157,6 +288,9 @@ impl AppliedConfig {
                     changed = true;
                 }
             }
+        }
+        if changed {
+            self.waf.sync_ip_groups(&self.config.waf.ip_groups);
         }
         changed
     }
@@ -181,11 +315,10 @@ impl AppliedConfig {
     }
 
     pub fn certificate_for_host(&self, host: &str) -> Option<(u64, &LoadedCertificate)> {
-        let route = self.route_for_host(host)?;
-        if !route.enable_https {
-            return None;
-        }
-        let cert_id = route.certificate_id_for_host(host)?;
+        let cert_id = self
+            .hosts
+            .lookup(host)?
+            .certificate_id(&self.config.routes)?;
         let cert = self.certificates.get(&cert_id)?;
         Some((cert_id, cert))
     }
@@ -204,8 +337,16 @@ impl AppliedConfig {
         digests
     }
 
-    pub fn route_for_host(&self, host: &str) -> Option<&Route> {
-        find_route(self.routes(), host)
+    fn route_for_host(&self, host: &str) -> Option<&Route> {
+        let target = self.hosts.lookup(host)?;
+        Some(&self.config.routes[target.slot])
+    }
+
+    pub fn bind_route(self: &Arc<Self>, host: &str) -> Option<MatchedRoute> {
+        Some(MatchedRoute {
+            target: self.hosts.lookup(host)?,
+            snapshot: Arc::clone(self),
+        })
     }
 }
 
@@ -241,8 +382,8 @@ pub fn decode(
         .iter()
         .filter(|route| route.enabled && route.cache.is_some())
         .map(|route| {
-            // RouteCache is omitted by Route's wire representation.
-            let encoded = serde_json::to_vec(&(route, &route.cache))?;
+            // RouteCache is omitted by Route's wire representation; include global cache policy so defaults/extensions invalidate cleanly.
+            let encoded = serde_json::to_vec(&(route, &route.cache, &config.cache))?;
             Ok((route.id, hex::encode(Sha256::digest(encoded))))
         })
         .collect::<Result<HashMap<_, _>>>()?;
@@ -260,6 +401,7 @@ pub fn decode(
         release_sequence,
         payload_checksum: digest,
         payload_json: payload_json.to_owned(),
+        hosts: Arc::new(HostIndex::compile(&config.routes)),
         config,
         waf,
         certificates,
@@ -338,7 +480,7 @@ fn validate(config: &Config) -> Result<()> {
             crate::pages::validate(deployment)?;
         } else if !route.is_pages() && !route.is_tunnel() && !route.is_compute() {
             for upstream in route.upstreams() {
-                let url = url::Url::parse(&upstream).context("invalid upstream URL")?;
+                let url = upstream.parsed().context("invalid upstream URL")?;
                 if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
                     bail!("unsupported upstream transport on {}", route.display_name());
                 }
@@ -408,33 +550,6 @@ fn load_certificates(config: &Config) -> Result<HashMap<u64, LoadedCertificate>>
     Ok(certificates)
 }
 
-fn find_route<'a>(routes: impl Iterator<Item = &'a Route>, host: &str) -> Option<&'a Route> {
-    let host = normalize_host(host);
-    routes
-        .flat_map(|route| route.domains.iter().map(move |domain| (route, domain)))
-        .filter(|(_, domain)| domain_matches(domain, &host))
-        .max_by_key(|(_, domain)| !domain.starts_with("*."))
-        .map(|(route, _)| route)
-}
-
-fn domain_matches(domain: &str, host: &str) -> bool {
-    let domain = normalize_host(domain);
-    if domain == host {
-        return true;
-    }
-    let Some(prefix) = domain.strip_prefix("*.") else {
-        return false;
-    };
-    let Some((first, rest)) = host.split_once('.') else {
-        return false;
-    };
-    !first.is_empty() && rest == prefix
-}
-
-fn normalize_host(value: &str) -> String {
-    value.trim().trim_end_matches('.').to_ascii_lowercase()
-}
-
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -454,24 +569,12 @@ impl Route {
         }
     }
 
-    pub fn upstreams(&self) -> Vec<String> {
+    pub fn upstreams(&self) -> &[UpstreamUrl] {
         if self.upstreams.is_empty() {
-            vec![self.origin_url.clone()]
+            std::slice::from_ref(&self.origin_url)
         } else {
-            self.upstreams.clone()
+            &self.upstreams
         }
-    }
-
-    pub fn certificate_id_for_host(&self, host: &str) -> Option<u64> {
-        let normalized_host = normalize_host(host);
-        self.domains
-            .iter()
-            .enumerate()
-            .filter(|(_, domain)| domain_matches(domain, &normalized_host))
-            .max_by_key(|(_, domain)| !domain.starts_with("*."))
-            .map(|(index, _)| index)
-            .and_then(|index| self.domain_cert_ids.get(index).copied())
-            .filter(|id| *id != 0)
     }
 
     pub fn is_pages(&self) -> bool {
@@ -488,17 +591,33 @@ impl Route {
 }
 
 #[derive(Clone, Default)]
-pub struct SnapshotStore(Arc<RwLock<Option<Arc<AppliedConfig>>>>);
+pub struct SnapshotStore {
+    active: Arc<RwLock<Option<Arc<AppliedConfig>>>>,
+    policy_registry: Arc<openflare_security::SnapshotRegistry>,
+}
 
 impl SnapshotStore {
     pub fn open(state_dir: &Path) -> Self {
+        let policy_registry = Arc::new(openflare_security::SnapshotRegistry::new());
         let restored = ["snapshot.json", "snapshot.previous.json"]
             .into_iter()
             .find_map(|name| {
                 let path = state_dir.join(name);
                 match std::fs::read_to_string(&path) {
                     Ok(data) => match restore_snapshot_from_str(&data) {
-                        Ok(snapshot) => snapshot,
+                        Ok(Some(snapshot)) => {
+                            if let Err(error) = crate::policy::sync_snapshot_registry(
+                                &policy_registry,
+                                &snapshot.config.waf,
+                                true,
+                            ) {
+                                tracing::warn!(path = %path.display(), %error, "snapshot policy registry rejected");
+                                None
+                            } else {
+                                Some(snapshot)
+                            }
+                        }
+                        Ok(None) => None,
                         Err(error) => {
                             tracing::warn!(path = %path.display(), %error, "snapshot rejected");
                             None
@@ -511,34 +630,48 @@ impl SnapshotStore {
                     }
                 }
             });
-        Self(Arc::new(RwLock::new(restored.map(Arc::new))))
+        Self {
+            active: Arc::new(RwLock::new(restored.map(Arc::new))),
+            policy_registry,
+        }
     }
 
     pub fn current(&self) -> Option<Arc<AppliedConfig>> {
-        self.0.read().expect("snapshot lock poisoned").clone()
+        self.active.read().expect("snapshot lock poisoned").clone()
     }
 
     pub fn recover_latest(&self, state_dir: &Path) {
         let Some(recovered) = Self::open(state_dir).current() else {
             return;
         };
-        let mut current = self.0.write().expect("snapshot lock poisoned");
+        let mut current = self.active.write().expect("snapshot lock poisoned");
         if current
             .as_ref()
             .is_none_or(|snapshot| recovered.release_sequence >= snapshot.release_sequence)
         {
+            if let Err(error) = crate::policy::sync_snapshot_registry(
+                &self.policy_registry,
+                &recovered.config.waf,
+                true,
+            ) {
+                tracing::warn!(%error, "recovered snapshot rejected by policy registry");
+                return;
+            }
             *current = Some(recovered);
         }
     }
 
     pub fn commit(&self, state_dir: &Path, candidate: AppliedConfig) -> Result<()> {
+        // Pre-flight verify monotonic policy_snapshot progression BEFORE persisting to disk.
+        crate::policy::sync_snapshot_registry(&self.policy_registry, &candidate.config.waf, false)?;
         if let Some(current) = self.current() {
             if current.release_sequence != candidate.release_sequence {
                 persist_snapshot(&state_dir.join("snapshot.previous.json"), &current)?;
             }
         }
         persist_snapshot(&state_dir.join("snapshot.json"), &candidate)?;
-        *self.0.write().expect("snapshot lock poisoned") = Some(Arc::new(candidate));
+        crate::policy::sync_snapshot_registry(&self.policy_registry, &candidate.config.waf, true)?;
+        *self.active.write().expect("snapshot lock poisoned") = Some(Arc::new(candidate));
         Ok(())
     }
     pub fn apply_ip_groups(&self, state_dir: &Path, groups: &[WafIPGroup]) -> Result<()> {
@@ -555,6 +688,25 @@ impl SnapshotStore {
     }
 }
 
+pub(crate) fn is_disk_pressure(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind;
+
+    error.chain().any(|cause| {
+        let kind = cause
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+            .or_else(|| {
+                cause
+                    .downcast_ref::<serde_json::Error>()
+                    .and_then(serde_json::Error::io_error_kind)
+            });
+        matches!(
+            kind,
+            Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+        )
+    })
+}
+
 pub fn persist_private_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path
         .parent()
@@ -567,8 +719,11 @@ pub fn persist_private_json<T: Serialize>(path: &Path, value: &T) -> Result<()> 
         file.as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    serde_json::to_writer(file.as_file_mut(), value)?;
-    file.flush()?;
+    {
+        let mut writer = std::io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
     file.as_file().sync_all()?;
     file.persist(path)?;
     std::fs::File::open(parent)?.sync_all()?;
@@ -617,6 +772,7 @@ fn restore_snapshot_from_str(document: &str) -> Result<Option<AppliedConfig>> {
     }
     snapshot.pages_releases = document.pages_releases;
     snapshot.config.waf.ip_groups = document.ip_groups;
+    snapshot.waf.sync_ip_groups(&snapshot.config.waf.ip_groups);
     Ok(Some(snapshot))
 }
 
@@ -641,10 +797,37 @@ mod tests {
                     "origin_url": "http://127.0.0.1:9080", "enabled": true,
                     "enable_https": cert != 0, "enable_http2": cert != 0, "redirect_http": false
                 }],
-                "openresty_config": {}, "waf": {"rule_groups": [], "bindings": []}
+                "edge_config": {}, "waf": {"rule_groups": [], "bindings": []}
             },
             "assets": { "certificates": {} }
         }).to_string()
+    }
+
+    #[test]
+    fn upstream_validation_uses_the_pool_without_rewriting_the_wire_urls() {
+        let load = |body: &serde_json::Value| {
+            let payload = body.to_string();
+            let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+            decode("v1", "checksum", 1, &digest, &payload)
+        };
+        let mut body: serde_json::Value = serde_json::from_str(&payload(0)).unwrap();
+        let route = &mut body["snapshot"]["routes"][0];
+        route["origin_url"] = serde_json::json!("path-only");
+        route["upstreams"] = serde_json::json!(["HTTP://Origin.Example:80"]);
+        let decoded = load(&body).unwrap();
+        let route = decoded.route_for_host("example.com").unwrap();
+        let url = route.upstreams()[0].parsed().unwrap();
+        assert_eq!(url.as_str(), "http://origin.example/");
+        let wire = serde_json::to_value(route).unwrap();
+        assert_eq!(
+            wire["upstreams"],
+            serde_json::json!(["HTTP://Origin.Example:80"])
+        );
+        assert_eq!(wire["origin_url"], "path-only");
+
+        body["snapshot"]["routes"][0]["upstreams"] = serde_json::Value::Null;
+        let error = load(&body).err().expect("invalid single origin");
+        assert_eq!(error.to_string(), "invalid upstream URL");
     }
 
     #[test]
@@ -771,7 +954,6 @@ mod tests {
                 site_name: "wildcard".into(),
                 domains: vec!["*.example.com".into()],
                 domain_cert_ids: vec![10],
-                origin_url: "http://127.0.0.1:9080".into(),
                 origin_host: String::new(),
                 upstreams: vec![],
                 enabled: true,
@@ -785,7 +967,6 @@ mod tests {
                 site_name: "exact".into(),
                 domains: vec!["api.example.com".into()],
                 domain_cert_ids: vec![20],
-                origin_url: "http://127.0.0.1:9081".into(),
                 origin_host: String::new(),
                 upstreams: vec![],
                 enabled: true,
@@ -797,20 +978,129 @@ mod tests {
         ];
         let exact_first = [routes[1].clone(), routes[0].clone()];
         let wildcard_first = [routes[0].clone(), routes[1].clone()];
+        let index = HostIndex::compile(&exact_first);
+        let matched = index.lookup("API.EXAMPLE.COM.").unwrap();
+        assert_eq!(matched.slot, 0);
+        assert_eq!(matched.certificate_id(&exact_first), Some(20));
+        let index = HostIndex::compile(&wildcard_first);
+        let matched = index.lookup("a.example.com").unwrap();
+        assert_eq!(matched.slot, 0);
+        assert_eq!(matched.certificate_id(&wildcard_first), Some(10));
+        assert!(index.lookup("a.b.example.com").is_none());
+        assert!(index.lookup("example.com").is_none());
+        assert!(index.lookup(".example.com").is_none());
+    }
+
+    #[test]
+    fn same_site_keeps_last_matching_domain_and_its_own_certificate() {
+        let routes = [Route {
+            enabled: true,
+            enable_https: true,
+            domains: [
+                "*.Example.com.",
+                "www.example.com",
+                "WWW.EXAMPLE.COM.",
+                "*.example.com",
+            ]
+            .map(String::from)
+            .to_vec(),
+            domain_cert_ids: vec![1, 2, 0, 3],
+            ..Route::default()
+        }];
+        let index = HostIndex::compile(&routes);
+        // A more specific domain with no certificate never borrows the wildcard key.
         assert_eq!(
-            find_route(exact_first.iter(), "api.example.com").map(|r| r.id),
-            Some(2)
+            index
+                .lookup("www.example.com")
+                .unwrap()
+                .certificate_id(&routes),
+            None
         );
         assert_eq!(
-            find_route(wildcard_first.iter(), "a.example.com").map(|r| r.id),
-            Some(1)
+            index
+                .lookup("img.example.com")
+                .unwrap()
+                .certificate_id(&routes),
+            Some(3)
         );
-        assert!(find_route(wildcard_first.iter(), "a.b.example.com").is_none());
-        assert_eq!(routes[0].certificate_id_for_host("a.example.com"), Some(10));
+    }
+
+    #[test]
+    fn domain_priority_uses_the_declared_spelling_before_normalization() {
+        let routes = [Route {
+            enabled: true,
+            enable_https: true,
+            domains: ["api.example.com", " *.Example.com. ", "*.example.com"]
+                .map(String::from)
+                .to_vec(),
+            domain_cert_ids: vec![1, 2, 3],
+            ..Route::default()
+        }];
+        let index = HostIndex::compile(&routes);
+        // Trimming is for comparison only. The old selector ranked the second
+        // entry as literal, so it wins both an equal-priority tie and a wildcard.
+        assert_eq!(index.lookup("api.example.com").unwrap().domain, 1);
+        assert_eq!(index.lookup("cdn.example.com").unwrap().domain, 1);
+    }
+
+    #[test]
+    fn request_route_keeps_its_snapshot_across_reordered_releases() {
+        let store = SnapshotStore::default();
+        let state = tempfile::tempdir().unwrap();
+        let publish = |seq, ids: &[u64]| {
+            let mut doc: serde_json::Value = serde_json::from_str(&payload(0)).unwrap();
+            let route = doc["snapshot"]["routes"][0].clone();
+            doc["snapshot"]["routes"] = ids
+                .iter()
+                .map(|id| {
+                    let mut entry = route.clone();
+                    entry["id"] = (*id).into();
+                    entry["enabled"] = (*id != 0).into();
+                    entry
+                })
+                .collect();
+            let body = doc.to_string();
+            let digest = hex::encode(Sha256::digest(body.as_bytes()));
+            let snapshot = decode("v", "checksum", seq, &digest, &body).unwrap();
+            store.commit(state.path(), snapshot).unwrap();
+            store.current().unwrap().bind_route("EXAMPLE.COM.").unwrap()
+        };
+
+        // A disabled entry must not shift the slot. The last enabled tie wins.
+        let first = publish(1, &[0, 1, 2, 0]);
+        let second = publish(2, &[3]);
         assert_eq!(
-            routes[1].certificate_id_for_host("api.example.com"),
-            Some(20)
+            (first.snapshot().release_sequence, first.route().id),
+            (1, 2)
         );
+        assert_eq!(
+            (second.snapshot().release_sequence, second.route().id),
+            (2, 3)
+        );
+    }
+
+    #[test]
+    fn policy_keeps_first_enabled_binding_for_a_repeated_id() {
+        let mut doc: serde_json::Value = serde_json::from_str(&payload(0)).unwrap();
+        let route = doc["snapshot"]["routes"][0].clone();
+        doc["snapshot"]["routes"] = [(43, false), (15, true), (43, true), (43, true)]
+            .into_iter()
+            .map(|(id, enabled)| {
+                let mut entry = route.clone();
+                entry["id"] = id.into();
+                entry["enabled"] = enabled.into();
+                entry
+            })
+            .collect();
+        let json = doc.to_string();
+        let digest = hex::encode(Sha256::digest(json.as_bytes()));
+        let snapshot = Arc::new(decode("v1", "chk", 1, &digest, &json).unwrap());
+        let matched = snapshot.bind_route("example.com").unwrap();
+        assert!(std::ptr::eq(matched.route(), &snapshot.config.routes[3]));
+        assert!(std::ptr::eq(
+            matched.waf_route(),
+            &snapshot.config.routes[2]
+        ));
     }
 
     #[test]
@@ -875,7 +1165,7 @@ mod tests {
                     "enable_http2": true,
                     "redirect_http": false
                 }],
-                "openresty_config": {},
+                "edge_config": {},
                 "waf": {"rule_groups": [], "bindings": []}
             },
             "assets": {
@@ -921,29 +1211,72 @@ mod tests {
         let second = decode("v2", "c2", 2, &digest2, &payload2).unwrap();
 
         let ring = CertificateKeyRing::new();
+        let generation = ring.generation().unwrap();
         assert_eq!(ring.missing_for(&first), vec![(10, sha1.clone())]);
 
         let loaded1 = first.certificate_by_id(10).unwrap();
         assert!(ring
-            .install(10, loaded1, zeroize::Zeroizing::new(key2.clone()))
+            .install(generation, 10, loaded1, zeroize::Zeroizing::new(key2.clone()))
             .is_err());
-        ring.install(10, loaded1, zeroize::Zeroizing::new(key1))
+        ring.install(generation, 10, loaded1, zeroize::Zeroizing::new(key1))
             .unwrap();
-        assert!(ring.get(10, &sha1).is_some());
+        assert!(ring.get(10, &sha1).unwrap().http3.get().is_none());
         assert!(ring.missing_for(&first).is_empty());
+        let first_key = ring.http3_key(10, loaded1).unwrap();
+        assert_eq!(first_key.cert[0].as_ref(), loaded1.cert.to_der().unwrap());
+        assert!(Arc::ptr_eq(
+            &first_key,
+            &ring.http3_key(10, loaded1).unwrap()
+        ));
+        let retired = Arc::downgrade(&first_key);
+        drop(first_key);
 
         // Digest rotation invalidates stale lookups and retains nothing old after retain_for.
         assert!(ring.get(10, &sha2).is_none());
         assert_eq!(ring.missing_for(&second), vec![(10, sha2.clone())]);
         ring.retain_for(&second);
         assert!(ring.is_empty());
+        assert!(ring.http3_key(10, loaded1).is_none());
+        assert!(retired.upgrade().is_none());
 
         let loaded2 = second.certificate_by_id(10).unwrap();
-        ring.install(10, loaded2, zeroize::Zeroizing::new(key2))
+        ring.install(generation, 10, loaded2, zeroize::Zeroizing::new(key2.clone()))
             .unwrap();
-        assert!(ring.get(10, &sha2).is_some());
+        let in_flight = ring.http3_key(10, loaded2).unwrap();
         ring.clear();
+        assert!(ring.http3_key(10, loaded2).is_none());
+        assert_eq!(Arc::strong_count(&in_flight), 1);
         assert!(ring.is_empty());
+        assert!(ring.get(10, &sha2).is_none());
+        assert!(ring.install(generation, 10, loaded2, zeroize::Zeroizing::new(key2)).is_err());
+    }
+
+    #[test]
+    fn failed_rotation_preserves_active_certificate_key() {
+        let (cert1, key1) = test_cert_and_key();
+        let sha1 = certificate_pem_digest(&cert1);
+        let payload1 = payload_with_cert(10, &cert1, &sha1);
+        let first = decode("v1", "c1", 1, &format!("{:x}", Sha256::digest(payload1.as_bytes())), &payload1).unwrap();
+        let (cert2, key2) = test_cert_and_key();
+        let sha2 = certificate_pem_digest(&cert2);
+        let payload2 = payload_with_cert(10, &cert2, &sha2);
+        let second = decode("v2", "c2", 2, &format!("{:x}", Sha256::digest(payload2.as_bytes())), &payload2).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::default();
+        store.commit(dir.path(), first.clone()).unwrap();
+        let ring = CertificateKeyRing::new();
+        let generation = ring.generation().unwrap();
+        ring.install(generation, 10, first.certificate_by_id(10).unwrap(), zeroize::Zeroizing::new(key1)).unwrap();
+        ring.install(generation, 10, second.certificate_by_id(10).unwrap(), zeroize::Zeroizing::new(key2)).unwrap();
+
+        // Simulate persistence failure at the previous-snapshot replacement.
+        std::fs::create_dir(dir.path().join("snapshot.previous.json")).unwrap();
+        assert!(store.commit(dir.path(), second).is_err());
+        assert_eq!(store.current().unwrap().version, "v1");
+        assert!(ring.get(10, &sha1).is_some(), "staging a rotation must preserve the active HTTPS key");
+        ring.retain_for(&store.current().unwrap());
+        assert!(ring.get(10, &sha1).is_some());
         assert!(ring.get(10, &sha2).is_none());
     }
 
@@ -973,7 +1306,7 @@ mod tests {
                     "upstream_type": "tunnel",
                     "tunnel_id": 7
                 }],
-                "openresty_config": {},
+                "edge_config": {},
                 "waf": {"rule_groups": [], "bindings": []}
             },
             "assets": { "certificates": {} }
@@ -1027,5 +1360,148 @@ mod tests {
         assert_eq!(pow_page.template, "classic");
         assert_eq!(pow_page.widget, "turnstile");
         assert_eq!(pow_page.html, "<main>{{host}}{{widget}}</main>");
+    }
+
+    #[test]
+    fn snapshot_store_enforces_monotonic_policy_snapshot_and_allows_idempotent_ip_sync() {
+        use openflare_security::scoring::{
+            CalibrationStatus, DisplayScale, FailurePolicy, Mode, TopologyManifest, SCOPE_REQUEST,
+        };
+        use openflare_security::{
+            InspectionCapability, PolicySnapshotPayload, ResourceLimits, ResourceLimitsSpec,
+            SignedPolicySnapshot, SnapshotProvenance, SnapshotVerifyKey,
+        };
+
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1_750_000_000, |d| d.as_secs() as i64);
+        let hmac_secret = b"snapshot-store-hmac-secret-32byt";
+        let provenance = SnapshotProvenance {
+            engine_version: "zentinel-modsec-0.17.0".into(),
+            parser_version: "libmodsecurity-3.0.13".into(),
+            pingora_dependency_version: "0.9.1".into(),
+            adapter_version: "openflare-edge-test".into(),
+            route_and_rewrite_version: "routes-v1".into(),
+            backend_semantics_version: "backend-v1".into(),
+            ruleset_version: "crs-4.30".into(),
+            evidence_schema_version: "scef-2.1".into(),
+            group_and_family_version: "families-v1".into(),
+            weight_version: "weights-v1".into(),
+            exclusions_version: "exclusions-v1".into(),
+            calibration_version: "np-v1".into(),
+            protection_contract_version: "contract-v1".into(),
+            acceptance_plan_version: "plan-v1".into(),
+            acceptance_result_id: "accept-1".into(),
+            policy_version: "policy-v1".into(),
+            display_scale_version: "anchor-70-v1".into(),
+            resource_limits_version: "limits-v1".into(),
+            failure_policy_version: "failure-v1".into(),
+        };
+        let make_signed = |snapshot_id: &str, sequence: u64| {
+            let payload = PolicySnapshotPayload {
+                schema_version: 1,
+                snapshot_id: snapshot_id.into(),
+                policy_id: "signed-edge-policy".into(),
+                sequence,
+                issued_at_unix: now_unix - 10,
+                expires_at_unix: Some(now_unix + 3600),
+                provenance: provenance.clone(),
+                mode: Mode::Enforce,
+                calibration_status: CalibrationStatus::ValidatedGlobal,
+                require_validated_snapshot_for_enforce: true,
+                raw_block_boundary: Some(70),
+                min_np_boundary: Some(70),
+                display_scale: DisplayScale::ThresholdAnchor {
+                    anchor_score: 70.0,
+                    raw_block_boundary: 70,
+                    scale_id: "anchor-70-v1".into(),
+                },
+                failure_policy: FailurePolicy::bounded_partial_degradation(),
+                inspection_capability: InspectionCapability::BufferedFull,
+                max_instances_per_group: 16,
+                topology: TopologyManifest {
+                    schema_version: 1,
+                    group_and_family_version: "families-v1".into(),
+                    weight_version: "weights-v1".into(),
+                    weak_signal_budget: 20,
+                    combinations_enabled: false,
+                    approved_scopes: vec![SCOPE_REQUEST.into()],
+                    families: vec![],
+                    rules: vec![],
+                    combinations: vec![],
+                    combination_family_caps: Default::default(),
+                    compatible_view_groups: vec![],
+                },
+                protected_patterns: vec![],
+                resource_limits: ResourceLimitsSpec::from(&ResourceLimits::default()),
+            };
+            SignedPolicySnapshot::sign_hmac(payload, "hmac-k1", hmac_secret).unwrap()
+        };
+        let verify_keys = HashMap::from([(
+            "hmac-k1".to_owned(),
+            SnapshotVerifyKey::HmacSha256 {
+                secret_hex: hex::encode(hmac_secret),
+            },
+        )]);
+
+        let build_config = |seq: i64, signed_seq: u64, ip_checksum: &str| {
+            let signed = make_signed(&format!("snap-{signed_seq}"), signed_seq);
+            let payload = serde_json::json!({
+                "schema_version": 1,
+                "contract_version": CONTRACT_VERSION,
+                "required_capabilities": [BASE_CAPABILITY, POLICY_CAPABILITY, PROXY_CAPABILITY, MEMORY_KEYS_CAPABILITY],
+                "snapshot": {
+                    "routes": [{
+                        "id": 1,
+                        "site_name": "example",
+                        "domains": ["example.com"],
+                        "domain_cert_ids": [0],
+                        "origin_url": "http://127.0.0.1:9080",
+                        "enabled": true,
+                        "enable_https": false,
+                        "enable_http2": false,
+                        "redirect_http": false
+                    }],
+                    "waf": {
+                        "rule_groups": [],
+                        "bindings": [],
+                        "ip_groups": [{
+                            "id": 7,
+                            "name": "g",
+                            "enabled": true,
+                            "checksum": ip_checksum,
+                            "ip_list": ["203.0.113.1/32"]
+                        }],
+                        "policy_snapshot": signed,
+                        "snapshot_verify_keys": verify_keys,
+                    }
+                },
+                "assets": { "certificates": {} }
+            })
+            .to_string();
+            let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));
+            decode(&format!("v{seq}"), &format!("c{seq}"), seq, &digest, &payload).unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::open(dir.path());
+        store.commit(dir.path(), build_config(1, 2, "ip-1")).unwrap();
+        store.commit(dir.path(), build_config(2, 3, "ip-1")).unwrap();
+        // Idempotent IP-group sync keeping policy sequence 3 must succeed.
+        store
+            .apply_ip_groups(
+                dir.path(),
+                &[WafIPGroup {
+                    id: 7,
+                    name: "g".into(),
+                    enabled: true,
+                    ip_list: vec!["203.0.113.2/32".into()],
+                    checksum: "ip-2".into(),
+                }],
+            )
+            .unwrap();
+        // Replay/downgrade of policy_snapshot sequence 2 must be rejected even if outer release_sequence increases.
+        assert!(store.commit(dir.path(), build_config(3, 2, "ip-2")).is_err());
+        assert_eq!(store.current().unwrap().release_sequence, 2);
     }
 }

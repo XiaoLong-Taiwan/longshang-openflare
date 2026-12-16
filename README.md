@@ -7,11 +7,13 @@
   </picture>
 </h1>
 
-**Distributed Reverse Proxy, Edge Security Gateway, and Authoritative SmartDNS**
+**Lightweight, Secure, High-Performance. Build Your Own Self-Hosted CDN.**
 
 > **Modified distribution.** XiaoLong-Taiwan maintains **longshang-openflare** and has modified the upstream [Rain-kl/OpenFlare](https://github.com/Rain-kl/OpenFlare) software. See [NOTICE](./NOTICE) for attribution.
 
 **[English](./README.md) | [简体中文](./README.zh-CN.md)**
+
+**[Live Demo](https://killercoda.com/openflare/scenario/playground-en)**
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/LICENSE">
@@ -34,37 +36,23 @@
 
 ## 📖 What is OpenFlare?
 
-OpenFlare is an open-source distributed reverse proxy, edge security gateway, and authoritative SmartDNS platform built for multi-server clusters rather than single-host setups.
+OpenFlare is a fully open-source CDN platform providing distributed caching, DNS traffic steering, edge WAF, and encrypted tunnels:
 
-It pairs a central control plane with OpenFlare Edge proxy nodes and standalone OpenFlare DNS (SmartDNS) servers to provide cluster orchestration, zero-reload config sync, quality-aware DNS routing, edge WAF protection, and encrypted tunnels:
-
-* **Zero-Reload Cluster Sync**: Manage multiple edge nodes from one control plane and push incremental configuration updates without reloading proxy processes or dropping connections.
-* **Authoritative SmartDNS (`OpenFlare DNS`)**: Run standalone authoritative DNS servers with a visual scheduling flow editor, EDNS0 Client Subnet (ECS) support, multi-window latency and packet-loss routing, and offline snapshot failover. DNS accounts for Cloudflare, Alibaba Cloud DNS, and Tencent Cloud DNSPod are managed in the same console.
-* **Edge Security and Anti-CC**: Filter traffic at the edge with a WAF rule engine, MaxMind GeoIP country rules, and client-side cryptographic Proof of Work (PoW) challenges (similar to Cloudflare Turnstile).
-* **Encrypted Tunnels (`openflared`)**: Expose private homelab or internal web services through edge proxies without public IPs or open inbound ports, similar to Cloudflare Tunnel.
-* **Pages Static Hosting**: Deploy static sites and SPAs from GitHub Releases or uploaded archives directly to edge nodes with version rollbacks and SPA fallback routing.
-* **Automated Certificates and SSO**: Issue and renew multi-domain Let's Encrypt certificates via ACME, and sign in with GitHub OAuth or standard OIDC providers.
+* **High-Performance Lightweight Edge Nodes**: Built on Pingora with a low footprint and high throughput. Add or remove nodes freely, with configurations synced automatically from the control plane.
+* **SmartDNS**: Standalone authoritative DNS server with a visual scheduling rule editor, one-click onboarding via NS delegation or CNAME, and automatic edge node selection powered by a network quality matrix.
+* **Edge Security**: Built-in WAF rule engine, GeoIP access control, and PoW bot challenges to block scrapers and malicious attacks.
+* **Encrypted Tunnels**: Establish multi-point encrypted tunnels directly to edge nodes without a public IP.
+* **Pages**: Deploy static frontend assets to edge nodes with SPA routing and reverse proxy support.
+* **Certificate Management**: Fully automated TLS certificate issuance and renewal.
 
 ---
 
-## 🌐 Flexible Deployment: Standalone or Behind Cloudflare
+## 📚 Documentation
 
-OpenFlare can run as an independent edge gateway or behind Cloudflare and other public CDNs:
+**[https://openflare.cc](https://openflare.cc)**
 
-### 1. Standalone Edge Gateway (Private CDN)
-Suitable for multi-region VPS clusters and homelabs:
-* Run your own CDN, SmartDNS routing, and reverse proxy cluster while keeping traffic and operational data on your own servers.
-* Route visitors to the lowest-latency healthy edge node by country, ASN, and measured network quality, with built-in PoW challenges, WAF rules, and automated SSL certificates, without paying for commercial CDN security or traffic-steering add-ons.
 
-### 2. Behind Cloudflare (Hardened Origin Shield)
-Acts as an origin shield and routing layer behind Cloudflare:
-* **Origin IP Exposure Protection**: If attackers bypass Cloudflare and connect directly to an origin IP, OpenFlare's edge WAF and PoW challenges block the requests at the gateway.
-* **Local Log and Metric Retention**: Keep full, searchable request logs and latency metrics locally, avoiding the retention and detail limits of Cloudflare's Free tier.
-* **Multi-Provider DNS and Internal Routing**: Manage DNS records across Cloudflare, Alibaba Cloud DNS, and Tencent Cloud DNSPod in one place, and route incoming Cloudflare traffic to internal backends or private services over encrypted tunnels.
-
----
-
-## 📊 Comparison: Traditional Nginx vs NPM vs OpenFlare
+## 📊 Comparison
 
 | Feature | Traditional Nginx (`nginx.conf`) | Nginx Proxy Manager (NPM) | **OpenFlare** |
 | :--- | :--- | :--- | :--- |
@@ -72,10 +60,18 @@ Acts as an origin shield and routing layer behind Cloudflare:
 | **SmartDNS & Traffic Steering** | Not supported | Not supported | Built-in authoritative SmartDNS (latency, ASN, GeoIP, visual rules) |
 | **Configuration Sync** | Requires `nginx -s reload` (connection churn) | Reloads on every change | Shared-memory incremental sync (zero reload) |
 | **Anti-CC / Bot Protection** | Basic `limit_req` rate limiting only | Not supported | Built-in Turnstile-style PoW client challenge |
-| **In-Network Tunnels** | Requires separate third-party tools (frp) | Not supported | Built-in `openflared` tunnels (no inbound ports) |
+| **In-Network Tunnels** | Requires separate third-party tools | Not supported | Built-in `openflared` tunnels (no inbound ports) |
 | **WAF & Threat Defense** | Requires manual ModSecurity compilation | Basic exploit rules only | Dynamic WAF, GeoIP, and checksum-synced IP lists |
 | **Static Pages Hosting** | Manual directory copying and setup | Static file proxying only | Automated GitHub Release deployment and rollbacks |
-| **Works with Cloudflare** | Manual `set_real_ip_from` list maintenance | Manual proxy header tuning | Automatic real IP restoration for origin shield setups |
+
+## Deployment Requirements
+
+| Component | Minimum Requirements | Note |
+| :--- | :--- | :--- |
+| **OpenFlare Server** | 1 CPU / 2 GB RAM / 20 GB Disk | Scale disk based on access log retention and throughput |
+| **Edge Node** | 1 CPU / 512 MB RAM / 2 GB Disk | Depends on concurrent proxy traffic and WAF rules |
+| **OpenFlare DNS (SmartDNS)** | 1 CPU / 256 MB RAM / 1 GB Disk | Standalone authoritative DNS node with offline snapshot failover |
+| **OpenFlared Client** | 1 CPU / 256 MB RAM / 1 GB Disk | Low memory footprint; requires a stable network connection |
 
 ---
 
@@ -129,30 +125,10 @@ flowchart TD
 
 ---
 
-## Edge Performance Benchmarks
-
-**Load generator: US-A connecting directly to isolated instance IPs. Serving a 923 B Pages file.**
-
-| Measured metric | JP-B (Oracle 3C-18G Arm) | US-C (EPYC-Milan 1C-2G) |
-| --- | ---: | ---: |
-| HTTP/2 throughput, full WAF, 16 connections × 24 streams | **1,158 requests/s** (3 workers) | **718 requests/s** (1 worker) |
-| HTTP/2 throughput, WAF off, 16 connections × 24 streams | **2,990 requests/s** (3 workers) | **2,169 requests/s** (1 worker) |
-| Peak retest, WAF off, 22-second sample | **3,948 requests/s** (6 workers, 32 × 24) | **2,273 requests/s** (2 workers, 16 × 24) |
-
-[Benchmark report: test configuration, WAF comparison, and thread scaling.](./docs/en/reference/pingora-benchmark.md)
-
----
-
 ## 🖥️ UI Preview
 
 ### Dashboard Overview
 ![OpenFlare Dashboard Overview](./docs/assets/images/dashboard-overview.png)
-
-### Edge WAF & Access Rules
-![OpenFlare WAF Protection](./docs/assets/images/waf-rule-graph.png)
-
-### Traffic & Access Logs
-![OpenFlare Access Logs Overview](./docs/assets/images/access-logs.png)
 
 ---
 
@@ -225,11 +201,7 @@ volumes:
 * **Dashboard URL**: `http://localhost:3000`
 * **Default Credentials**: `admin` / `12345678`
 
-> [!WARNING]
-> Change the default password `12345678` immediately upon first login.  
-> The BETA version is in active development and testing; avoid using it in mission-critical production environments without regular backups.
-
-### 2. Connect Edge Agent Node
+### 2. Deploy Edge Nodes
 
 Install OpenFlare Edge on a Linux `amd64` or `arm64` edge server with systemd. Allow inbound TCP ports `80` and `443`. In the dashboard, copy the Discovery Token from **System Settings → OpenFlare → Discovery Token & Deployment**. Replace the server URL and token in this command:
 
@@ -240,7 +212,7 @@ curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare
 
 If a stable Edge release is available, the installer downloads the latest stable version and starts the `openflare-edge` systemd service. To attach an existing node, use its node token and set `--token-type node`.
 
-Update an installed Edge node to the latest stable release:
+Update a node:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/XiaoLong-Taiwan/longshang-openflare/main/scripts/update-openflare-edge.sh | sudo bash -s -- --repo XiaoLong-Taiwan/longshang-openflare
@@ -301,12 +273,6 @@ The SmartDNS console can upgrade online Linux systemd instances individually or 
 
 * Report bugs and request features for this distribution in [longshang-openflare Issues](https://github.com/XiaoLong-Taiwan/longshang-openflare/issues).
 * For upstream OpenFlare, see the [upstream Telegram group](https://t.me/OpenFlareCDN) and [Rain-kl/OpenFlare Issues](https://github.com/Rain-kl/OpenFlare/issues).
-
----
-
-## ⚖️ Trademark Disclaimer
-
-OpenFlare is an independent, community-driven open-source project. It is not affiliated with, endorsed by, or sponsored by Cloudflare, Inc. Cloudflare and related trademarks are the property of their respective owners.
 
 ---
 

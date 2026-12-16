@@ -492,7 +492,19 @@
       "confirmUpgrade": "Confirm upgrade",
       "devBuildNoUpgrade": "Development builds have no comparable release version. Auto-upgrade is not available.",
       "platformNotSupported": "Auto-upgrade is not supported on this platform. Please upgrade manually from the Release page.",
-      "noUpgradeNeeded": "Current version does not need an upgrade."
+      "noUpgradeNeeded": "Current version does not need an upgrade.",
+      "history": {
+        "title": "Platform upgrade history",
+        "refresh": "Refresh",
+        "loading": "Loading version upgrade history...",
+        "loadFailed": "Failed to load version upgrade history",
+        "emptyTitle": "No version records",
+        "emptyDesc": "Release upgrade records will appear here after the platform initializes.",
+        "colVersion": "Version",
+        "colSummary": "Release notes",
+        "colAppliedAt": "Upgrade time",
+        "noSummary": "No release summary recorded."
+      }
     },
     "operation": {
       "automationTitle": "CLI and MCP",
@@ -1259,7 +1271,7 @@
         "activeUsers": "Active users (top 10)",
         "activeUsersDesc": "Accounts in this week's top 10 by API requests.",
         "weeklyAccessTrend": "Weekly access trend",
-        "weeklyAccessTrendDesc": "Daily API request curve over the last 7 days",
+        "weeklyAccessTrendDesc": "Daily API requests over the last 7 days, grouped by UTC date",
         "noTrendData": "No trend data",
         "browserRanking": "Browser ranking",
         "browserRankingDesc": "Weekly distribution based on User-Agent header classification",

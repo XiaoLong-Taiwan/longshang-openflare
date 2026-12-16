@@ -2,6 +2,9 @@
   "builtinMetadata": {
     "configDescriptions": {
       "edge_trusted_proxy_cidrs": "Trusted proxy IPv4/IPv6 CIDRs (JSON array)",
+      "intelligence_engine_enabled": "Enable threat detection and IP scoring",
+      "request_detail_capture_enabled": "Encrypt and save full details for security matches (off by default)",
+      "request_detail_retention_days": "Retention for new request details (1–30 days)",
       "metric_retention_days": "Retention period for CPU, memory, disk and network metrics (days, shared across all log databases)",
       "log_retention_days_sqlite": "SQLite log retention period (days)",
       "log_retention_days_clickhouse": "ClickHouse log retention period (days)",
@@ -68,7 +71,6 @@
       "network_quality_enabled": "Enable network quality matrix aggregation, intelligence datasets, and SmartDNS latency scoring (disabled by default)",
       "netintel_data_dir": "Local directory storing network intelligence databases (GeoIP, ASN, bgp.tools)",
       "netintel_geoip_source": "GeoIP/ASN download source (fyralabs or sapics)",
-      "netintel_bgptools_user_agent": "Custom User-Agent header used when syncing datasets from bgp.tools",
       "netintel_caida_enabled": "Enable runtime synchronization of CAIDA AS Relationships dataset (subject to CAIDA AUA)",
       "netintel_auto_probe_enabled": "Enable periodic background traceroute probing from edge nodes for the quality matrix"
     },

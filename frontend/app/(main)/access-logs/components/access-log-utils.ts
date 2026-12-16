@@ -1,5 +1,4 @@
 import { getFormattingLocale } from '@/i18n/format';
-export type AccessLogTab = 'overview' | 'ips' | 'list';
 
 export type SearchDraft = {
   nodeId: string;
@@ -13,9 +12,6 @@ export type SearchDraft = {
 
 export type OverviewRangeHours = 24 | 168 | 360 | 720;
 
-/** 限流分析等短窗口场景：仅 24 小时 / 3 天 */
-export type RateLimitRangeHours = 24 | 72;
-
 export const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
 
 export const OVERVIEW_RANGE_OPTIONS: {
@@ -26,14 +22,6 @@ export const OVERVIEW_RANGE_OPTIONS: {
   { value: 168, labelKey: 'range.h168' },
   { value: 360, labelKey: 'range.h360' },
   { value: 720, labelKey: 'range.h720' },
-];
-
-export const RATE_LIMIT_RANGE_OPTIONS: {
-  value: RateLimitRangeHours;
-  labelKey: 'range.h24' | 'range.h72';
-}[] = [
-  { value: 24, labelKey: 'range.h24' },
-  { value: 72, labelKey: 'range.h72' },
 ];
 
 export const DETAIL_SORT_OPTIONS = [
@@ -93,10 +81,9 @@ export function formatOverviewTrendLabel(value: string, hours: number) {
   const month = `${date.getMonth() + 1}`.padStart(2, '0');
   const day = `${date.getDate()}`.padStart(2, '0');
   const hour = `${date.getHours()}`.padStart(2, '0');
-  if (hours <= 24) {
-    return `${hour}:00`;
-  }
-  return `${month}/${day} ${hour}:00`;
+  const minute = `${date.getMinutes()}`.padStart(2, '0');
+  const time = `${hour}:${minute}`;
+  return hours <= 24 ? time : `${month}/${day} ${time}`;
 }
 
 export type CacheOutcome = 'hit' | 'origin' | 'uncached';
@@ -107,13 +94,16 @@ export function resolveCacheOutcome(
   const status = (cacheStatus ?? '').trim().toUpperCase();
   if (
     status === 'HIT' ||
+    status === 'HIT_MESH' ||
+    status === 'PAGES_HIT' ||
+    status === 'PAGES_MESH' ||
     status === 'STALE' ||
     status === 'REVALIDATED' ||
     status === 'UPDATING'
   ) {
     return 'hit';
   }
-  if (status === 'MISS' || status === 'EXPIRED') {
+  if (status === 'MISS' || status === 'PAGES_MISS' || status === 'EXPIRED') {
     return 'origin';
   }
   return 'uncached';

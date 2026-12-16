@@ -25,12 +25,20 @@ func newUserAccessLogGormStore(db *gormDB) *userAccessLogGormStore {
 	return &userAccessLogGormStore{gormLogStore: newGormStore(db)}
 }
 
+func (s *userAccessLogGormStore) ValidateForExport(ctx context.Context) error {
+	return s.checkAccessExport(ctx, analyticsmodel.UserAccessLog{}.TableName(), "audit", "created_at")
+}
+
 // BatchInsert 是 batchwriter flush 目标：GORM 分批落库。
 func (s *userAccessLogGormStore) BatchInsert(ctx context.Context, logs []analyticsmodel.UserAccessLog) error {
-	return batchInsertAnalyticsRows(ctx, s.gormLogStore, logs, func(row *analyticsmodel.UserAccessLog, _ time.Time) {
+	return batchInsertAnalyticsRows(ctx, s.gormLogStore, logs, func(row *analyticsmodel.UserAccessLog, now time.Time) {
 		if row.ID == 0 {
 			row.ID = idgen.NextUint64ID()
 		}
+		if row.CreatedAt.IsZero() {
+			row.CreatedAt = now
+		}
+		row.CreatedAt = logTimestamp(row.CreatedAt)
 	})
 }
 
@@ -106,11 +114,11 @@ func buildUserAccessLogWhere(filter analyticsmodel.AccessLogFilter) (string, []a
 	}
 	if filter.StartTime != nil {
 		parts = append(parts, "created_at >= ?")
-		args = append(args, *filter.StartTime)
+		args = append(args, filter.StartTime.UTC())
 	}
 	if filter.EndTime != nil {
 		parts = append(parts, "created_at <= ?")
-		args = append(args, *filter.EndTime)
+		args = append(args, filter.EndTime.UTC())
 	}
 	if len(parts) == 0 {
 		// GORM 对裸字符串 "1" 会误判为按主键查询，统一用显式恒真条件。
@@ -119,21 +127,21 @@ func buildUserAccessLogWhere(filter analyticsmodel.AccessLogFilter) (string, []a
 	return strings.Join(parts, " AND "), args, true
 }
 
-func (s *userAccessLogGormStore) GetDailyTrend(ctx context.Context, days int) ([]analyticsmodel.DailyTrend, error) {
+func (s *userAccessLogGormStore) GetDailyTrend(ctx context.Context, start time.Time, days int) ([]analyticsmodel.DailyTrend, error) {
+	start = start.UTC()
 	if days <= 0 {
 		days = 7
 	}
-	// 镜像 CH GetDailyTrend：起点 = (days-1) 天前当日零点；必须返回恰好 days 个日历日并补零。
-	start := time.Now().AddDate(0, 0, -(days - 1)).Truncate(dayDuration)
 	type row struct {
 		Date string
 		Cnt  uint64
 	}
+	dateSQL := dailyTrendDateSQL(s.db)
+	query := s.db.WithContext(ctx).Model(&analyticsmodel.UserAccessLog{}).
+		Select(dateSQL + " AS date, COUNT(*) AS cnt")
+	query = query.Where("created_at >= ?", start)
 	var rows []row
-	err := s.db.WithContext(ctx).Model(&analyticsmodel.UserAccessLog{}).
-		Select(dailyTrendDateSQL(s.db)+" AS date, COUNT(*) AS cnt").
-		Where("created_at >= ?", start).
-		Group("date").Order("date ASC").Scan(&rows).Error
+	err := query.Group("date").Order("date ASC").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -141,12 +149,17 @@ func (s *userAccessLogGormStore) GetDailyTrend(ctx context.Context, days int) ([
 	for _, r := range rows {
 		counts[r.Date] = r.Cnt
 	}
-	out := make([]analyticsmodel.DailyTrend, 0, days)
+	return fillDailyTrend(start, days, counts), nil
+}
+
+func fillDailyTrend(start time.Time, days int, counts map[string]uint64) []analyticsmodel.DailyTrend {
+	start = start.UTC()
+	trend := make([]analyticsmodel.DailyTrend, 0, days)
 	for i := range days {
-		d := start.AddDate(0, 0, i).Format("2006-01-02")
-		out = append(out, analyticsmodel.DailyTrend{Date: d, Count: counts[d]})
+		date := start.AddDate(0, 0, i).Format(time.DateOnly)
+		trend = append(trend, analyticsmodel.DailyTrend{Date: date, Count: counts[date]})
 	}
-	return out, nil
+	return trend
 }
 
 func (s *userAccessLogGormStore) GetBrowserDistribution(ctx context.Context, startTime time.Time) ([]analyticsmodel.BrowserShare, error) {
@@ -157,7 +170,7 @@ func (s *userAccessLogGormStore) GetBrowserDistribution(ctx context.Context, sta
 	var rows []row
 	err := s.db.WithContext(ctx).Model(&analyticsmodel.UserAccessLog{}).
 		Select("user_agent, COUNT(*) AS cnt").
-		Where("created_at >= ?", startTime).
+		Where("created_at >= ?", startTime.UTC()).
 		Group("user_agent").Order("cnt DESC").Limit(topUserAgents).Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -182,7 +195,7 @@ func (s *userAccessLogGormStore) GetTopActiveUsers(ctx context.Context, startTim
 	var rows []row
 	err := s.db.WithContext(ctx).Model(&analyticsmodel.UserAccessLog{}).
 		Select("user_id, COUNT(*) AS cnt").
-		Where("user_id <> 0 AND created_at >= ?", startTime).
+		Where("user_id <> 0 AND created_at >= ?", startTime.UTC()).
 		Group("user_id").Order("cnt DESC").Limit(limitOr(limit, defaultTopN)).Scan(&rows).Error
 	if err != nil {
 		return nil, err

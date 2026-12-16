@@ -31,6 +31,7 @@ vi.mock('@/lib/services', () => ({
   default: {
     adminStatus: {
       getUpdateStatus: () => mockGetUpdateStatus(),
+      getVersionUpgrades: async () => ({ items: [] }),
       applyUpdate: () => mockApplyUpdate(),
     },
     adminTemplate: {
@@ -245,7 +246,7 @@ describe('manual server update status', () => {
 
     renderWithProviders(<InfoTab />, queryClient);
 
-    const upgrade = screen.getByRole('button', { name: 'Upgrade now' });
+    const upgrade = screen.getByTestId('apply-app-update');
     expect(screen.getByText('New version available')).toBeInTheDocument();
     await waitFor(() => expect(upgrade).toBeEnabled());
     expect(mockGetUpdateStatus).toHaveBeenCalledTimes(1);
@@ -259,17 +260,19 @@ describe('manual server update status', () => {
     mockApplyUpdate.mockRejectedValue(new Error('Upgrade unavailable'));
     renderWithProviders(<InfoTab />);
 
+    await user.click(await screen.findByTestId('apply-app-update'));
     await user.click(
-      await screen.findByRole('button', { name: 'Upgrade now' }),
+      screen
+        .getByRole('alertdialog')
+        .querySelector<HTMLButtonElement>('button:last-child')!,
     );
-    await user.click(screen.getByRole('button', { name: 'Confirm upgrade' }));
 
     expect(
       await screen.findByText(adminMessages.settings.info.upgradeUnavailable),
     ).toBeInTheDocument();
     expect(mockGetUpdateStatus).toHaveBeenCalledTimes(2);
     expect(screen.getByText('New version available')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Upgrade now' })).toBeDisabled();
+    expect(screen.getByTestId('apply-app-update')).toBeDisabled();
     expect(mockApplyUpdate).toHaveBeenCalledTimes(1);
   });
 
@@ -306,9 +309,13 @@ describe('manual server update status', () => {
 
     renderWithProviders(<InfoTab />);
     await advanceTime(0);
-    const upgrade = screen.getByRole('button', { name: copy.upgradeNow });
+    const upgrade = screen.getByTestId('apply-app-update');
     fireEvent.click(upgrade);
-    fireEvent.click(screen.getByRole('button', { name: copy.confirmUpgrade }));
+    fireEvent.click(
+      screen
+        .getByRole('alertdialog')
+        .querySelector<HTMLButtonElement>('button:last-child')!,
+    );
     await advanceTime(0);
     expect(screen.getByText(copy.upgradeAccepted)).toBeInTheDocument();
     expect(upgrade).toBeDisabled();
@@ -354,9 +361,7 @@ describe('manual server update status', () => {
     await advanceTime(0);
     await advanceTime(5 * 60 * 1000);
     expect(screen.getByText(copy.upgradeInProgress)).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: copy.upgradeNow }),
-    ).toBeDisabled();
+    expect(screen.getByTestId('apply-app-update')).toBeDisabled();
     await advanceTime(3000);
     expect(screen.getByRole('alert')).toHaveTextContent(
       copy.upgradePrepareFailed,

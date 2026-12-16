@@ -22,10 +22,12 @@ const (
 )
 
 var chNodeAccessLogFilterDialect = nodeAccessLogFilterDialect{
+	database:      dbNameClickHouse,
+	requestIDExpr: "request_id = ?",
 	lowerHostExpr: "lowerUTF8(trim(host))",
 	likeOp:        "LIKE ?",
 	inSliceArg:    false,
-	utcTimes:      true,
+	clickhouse:    true,
 	emptyClause:   "1",
 }
 

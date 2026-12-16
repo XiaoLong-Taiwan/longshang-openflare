@@ -18,6 +18,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Spinner } from '@/components/ui/spinner';
+import { VersionHistoryCard } from './version-history-card';
 
 function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -252,6 +253,7 @@ export function InfoTab() {
                 <Button
                   type='button'
                   size='sm'
+                  data-testid='apply-app-update'
                   disabled={upgradeDisabled}
                   onClick={() => setUpgradeDialogOpen(true)}
                 >
@@ -297,6 +299,7 @@ export function InfoTab() {
           ) : null}
         </CardContent>
       </Card>
+      <VersionHistoryCard />
     </div>
   );
 }

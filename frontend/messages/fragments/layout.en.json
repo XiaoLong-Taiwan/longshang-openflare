@@ -39,16 +39,18 @@
       "responses": "Response Pages",
       "waf": "WAF",
       "attackProtection": "Attack Protection",
-      "attackLogs": "Attack Logs",
+      "attackLogs": "Attack events",
       "ipGroups": "IP Groups",
       "securitySettings": "Global Settings",
       "pages": "Pages",
       "compute": "Compute",
       "computeInstances": "Instances",
       "computeApplications": "Applications",
-      "accessLogs": "Access Logs",
+      "accessLogs": "Request logs",
       "performance": "Performance policies",
-      "applyLogs": "Apply Logs"
+      "applyLogs": "Apply Logs",
+      "intelligenceSettings": "Analysis engine",
+      "ipProfiles": "IP profiles"
     },
     "groups": {
       "admin": "Admin",
@@ -58,7 +60,8 @@
       "networkTools": "Network Tools",
       "security": "Security",
       "websites": "Websites",
-      "dns": "DNS"
+      "dns": "DNS",
+      "threatIntel": "Threat intelligence"
     },
     "user": {
       "adminRole": "Administrator",
@@ -69,7 +72,8 @@
       "settings": "Settings",
       "help": "Help",
       "logout": "Sign out",
-      "unknownUser": "Unknown user"
+      "unknownUser": "Unknown user",
+      "demoRole": "Demo Viewer"
     },
     "logoutDialog": {
       "title": "Sign out",
@@ -86,12 +90,16 @@
       "search": "Search",
       "toggleFullWidth": "Toggle full width",
       "toggleTheme": "Toggle theme",
+      "toggleSensitiveVisibility": "Toggle sensitive data visibility",
+      "sensitiveHiddenTooltip": "Sensitive values are hidden. Click to reveal.",
+      "sensitiveVisibleTooltip": "Sensitive values are visible. Click to hide.",
       "changePasswordBanner": "For your account security, please change your password now.",
       "changePasswordAction": "Change password",
       "bannerTitle": "Announcement",
       "bannerLink": "Learn more",
       "dismiss": "Dismiss",
-      "guest": "Guest"
+      "guest": "Guest",
+      "demoBanner": "Read-only demo mode is active. Browsing is available, while changes and sensitive operations are disabled."
     },
     "search": {
       "categoryPage": "Page",
@@ -149,7 +157,10 @@
         "databaseDesc": "Monitor table size, browse physical tables, and run interactive SQL (admin only)",
         "pushDesc": "Configure email, Lark, and Telegram notification channels (admin only)",
         "securityAuditDesc": "Review CLI and MCP writes, failed requests, and idempotent replays.",
-        "logsDesc": "View system logs and background task execution logs (admin only)"
+        "logsDesc": "View system logs and background task execution logs (admin only)",
+        "attackLogsDesc": "Inspect site security and consecutive matches",
+        "intelligenceSettingsDesc": "Analysis engine",
+        "ipProfilesDesc": "Search IP profiles and traffic by address or CIDR"
       }
     },
     "error": {
@@ -168,6 +179,19 @@
       "noContent": "No records found"
     },
     "toggleSidebar": "Toggle sidebar",
-    "mainNavigation": "Main navigation"
+    "mainNavigation": "Main navigation",
+    "versionNotice": {
+      "upgradeTitle": "Platform upgraded to v{current}",
+      "upgradeFromToDesc": "Database and platform upgrades completed sequentially from v{from} to v{current}.",
+      "upgradeSingleDesc": "Database and platform upgrade tasks for v{current} completed.",
+      "versionsAppliedBadge": "{count} versions applied",
+      "appliedAt": "Applied at {date}",
+      "defaultSummary": "Platform upgrade checks and status synchronization completed.",
+      "remindLater": "Remind later",
+      "viewHistory": "View upgrade history",
+      "confirmUpgrade": "Acknowledge upgrade",
+      "confirmSuccess": "Upgrade notification acknowledged",
+      "confirmFailed": "Failed to confirm upgrade notification: {error}"
+    }
   }
 }
