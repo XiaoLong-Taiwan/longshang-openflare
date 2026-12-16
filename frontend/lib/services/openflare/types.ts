@@ -7,7 +7,7 @@ export type NodeType = 'edge_node' | 'compute_node';
 
 export type NodeStatus = 'online' | 'offline' | 'pending' | 'quarantined';
 
-export type OpenrestyStatus = 'healthy' | 'unhealthy' | 'unknown';
+export type EdgeStatus = 'healthy' | 'unhealthy' | 'unknown';
 
 export type ApplyResult = 'success' | 'warning' | 'failed' | '';
 
@@ -39,11 +39,11 @@ export interface NodeItem {
   update_requested: boolean;
   update_channel: ReleaseChannel;
   update_tag: string;
-  restart_openresty_requested: boolean;
+  restart_edge_requested: boolean;
   version: string;
   ext_version: string;
-  openresty_status: OpenrestyStatus;
-  openresty_message: string;
+  edge_status: EdgeStatus;
+  edge_message: string;
   status: NodeStatus;
   quarantined_at?: string | null;
   quarantine_reason?: string;
@@ -222,7 +222,7 @@ export interface NodeMetricSnapshot {
   tcp_connections?: number;
   udp_connections?: number;
   uptime_seconds?: number;
-  openresty_connections: number;
+  edge_connections: number;
 }
 
 export type PingTaskType = 'icmp' | 'tcp' | 'http';
@@ -281,6 +281,11 @@ export interface NodePingRecords {
   hours: number;
   tasks: PingTaskStats[];
   records: PingRecord[];
+}
+
+export interface ExecStatus {
+  enabled: boolean;
+  demo_mode: boolean;
 }
 
 export interface ExecTaskResult {
@@ -384,7 +389,6 @@ export type ProxyRouteConfigSection =
   | 'domains'
   | 'limits'
   | 'proxy'
-  | 'timeouts'
   | 'cache'
   | 'waf'
   | 'pow'
@@ -420,14 +424,6 @@ export interface ProxyRouteZoneDomain {
   cert_id: number | null;
 }
 
-export interface ProxyRouteOriginTimeouts {
-  connect_seconds?: number;
-  total_connect_seconds?: number;
-  read_seconds?: number;
-  write_seconds?: number;
-  idle_seconds?: number;
-}
-
 export interface ProxyRouteItem {
   id: number;
   site_name: string;
@@ -438,7 +434,6 @@ export interface ProxyRouteItem {
   origin_host: string;
   upstreams: string;
   upstream_list: string[];
-  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2: boolean;
@@ -480,7 +475,6 @@ export interface ProxyRouteMutationPayload {
   origin_uri: string;
   origin_host: string;
   upstreams: string[];
-  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2?: boolean;
@@ -620,11 +614,7 @@ export interface PagesDeploymentUploadPayload {
 
 export interface PagesDeploymentUploadFromURLPayload {
   url: string;
-  remote_network_policy?: PagesRemoteNetworkPolicy;
-  allow_insecure?: boolean;
 }
-
-export type PagesRemoteNetworkPolicy = 'public' | 'trusted_internal';
 
 export type PagesSourceStatus =
   | 'idle'
@@ -660,7 +650,6 @@ export interface PagesManualSource {
 export interface PagesRemoteURLSource extends PagesSourceRuntimeView {
   source_type: 'remote_url';
   remote_url: string;
-  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 
@@ -700,7 +689,6 @@ export type PagesSource =
 export interface PagesRemoteSourceUpdatePayload {
   source_type: 'remote_url';
   remote_url: string;
-  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 
@@ -835,13 +823,6 @@ export interface AccessLogOverview {
   top_operating_systems: DistributionItem[];
   top_user_agents: DistributionItem[];
   status_codes: DistributionItem[];
-  archived_days?: {
-    day_start: string;
-    request_count: number;
-    unique_ip_count: number;
-    bytes_sent: number;
-    request_length: number;
-  }[];
 }
 
 export interface AccessLogItem {
@@ -870,6 +851,249 @@ export interface AccessLogList {
   has_more: boolean;
   total_record: number;
   total_ip: number;
+}
+
+export interface RequestFilters
+  extends Omit<AccessLogFilters, 'sort_by' | 'sort_order'> {
+  request_id?: string;
+  event_id?: string;
+  site_route_id?: string;
+  exact_host?: string;
+  http_method?: string;
+  waf_action?: 'all' | 'none' | 'blocked' | 'observed';
+  detail_state?:
+    | 'available'
+    | 'collected'
+    | 'disabled'
+    | 'not_observed'
+    | 'over_limit';
+  rule_id?: number;
+  trend?: boolean;
+}
+
+export interface AssessmentSignal {
+  category: string;
+  taxonomy: string;
+  points: number;
+  episodes: number;
+  events: number;
+  targets?: number;
+  last_seen?: string;
+}
+
+export interface IntelligenceStatus {
+  replaying?: boolean;
+  replay_at?: string;
+  paused: boolean;
+  enabled: boolean;
+  capture: boolean;
+  retention_days: number;
+  detector_running: boolean;
+  scorer_running: boolean;
+  failed: boolean;
+  processing: boolean;
+  processed: number;
+  total: number;
+  rate: number;
+  eta_seconds: number | null;
+  database: string;
+  tables: string[];
+  findings: {
+    remote_addr: string;
+    score: number;
+    eligible: number;
+    observed: number;
+    episodes: number;
+    mixed_traffic?: boolean;
+    signals?: AssessmentSignal[];
+    window_truncated?: boolean;
+    model_version: string;
+    assessed_at: string;
+    last_hit: string;
+  }[];
+}
+
+export interface IPProfileFilters {
+  remote_addr?: string;
+  waf_action?: 'all' | 'blocked' | 'observed';
+  p?: number;
+  page_size?: number;
+  hours?: number;
+  until?: string;
+}
+export interface IPProfile extends AccessLogIPSummaryItem {
+  groups?: { id: number; name: string }[];
+  assessment: {
+    status: 'scored' | 'pending' | 'insufficient' | 'unavailable';
+    score: number | null;
+    confidence: number | null;
+    model_version?: string;
+    assessed_at?: string;
+    episodes?: number;
+    mixed_traffic?: boolean;
+    signals?: AssessmentSignal[];
+    window_truncated?: boolean;
+    eligible?: number;
+    observed?: number;
+  };
+}
+export interface IPProfilePage
+  extends Pick<
+    AccessLogIPSummaryList,
+    'page' | 'page_size' | 'total_ip' | 'has_more'
+  > {
+  items: IPProfile[];
+  since: string;
+  until: string;
+}
+export interface IPProfileStats {
+  remote_addr: string;
+  since: string;
+  until: string;
+  requests: number;
+  server_errors: number;
+  bytes_in: number;
+  bytes_out: number;
+  unique_hosts: number;
+  unique_paths: number;
+  top_hosts: { value: string; requests: number }[];
+  top_paths: { value: string; requests: number }[];
+  trend: NonNullable<RequestPage['trend']>;
+  bucket_seconds: number;
+}
+export interface TemporalFilters {
+  remote_addr: string;
+  site_route_id?: string;
+  exact_host?: string;
+  request_id?: string;
+  since?: string;
+  until?: string;
+  before?: string;
+  before_id?: string;
+}
+export interface TemporalObservation {
+  evidence_id: string;
+  scenario: string;
+  scenario_version: string;
+  host: string;
+  site_route_id: string;
+  start: string;
+  end: string;
+  available_at: string;
+  event_count: number;
+  request_ids: string[];
+}
+export interface TemporalPage {
+  since: string;
+  until: string;
+  items: TemporalObservation[];
+  has_more: boolean;
+}
+export interface IncidentFilters {
+  state?: 'ongoing' | 'ended';
+  hours?: number;
+  until?: string;
+  p?: number;
+  page_size?: number;
+}
+export interface SecurityIncident {
+  site_route_id: string;
+  host: string;
+  remote_addr: string;
+  region: string;
+  first: string;
+  last: string;
+  until: string;
+  ongoing: boolean;
+  requests: number;
+  blocked: number;
+  detection_count: number;
+  detections_truncated: boolean;
+}
+interface SecurityPage {
+  as_of: string;
+  gap_seconds: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+}
+export interface IncidentPage extends SecurityPage {
+  items: SecurityIncident[];
+  since: string;
+  until: string;
+}
+export interface SitePosturePage extends SecurityPage {
+  sites: number;
+  active_sites: number;
+  quiet_sites: number;
+  ongoing: number;
+  blocked: number;
+  outside_roster: number;
+  items: {
+    site_route_id: string;
+    name: string;
+    ongoing: number;
+    blocked: number;
+    requests: number;
+    last?: string;
+  }[];
+}
+
+export interface RequestSummary extends AccessLogItem {
+  request_id?: string;
+  http_method?: string;
+  started_at_unix_us?: number;
+  client_ip_source?: string;
+  peer_addr?: string;
+  site_route_id?: string;
+  waf_action?: string;
+  detail_state?: Exclude<RequestFilters['detail_state'], 'available'>;
+  detection_count: number;
+  detections_truncated: boolean;
+  detections?: {
+    event_id: string;
+    ordinal: number;
+    flow_id: string;
+    flow_name?: string;
+    flow_node_id: string;
+    flow_node_name?: string;
+    flow_node_type?: string;
+    reason: string;
+    attack_group_id?: string;
+    attack_group_name?: string;
+    rule_id?: number;
+    rule_level?: string;
+  }[];
+  decision?: {
+    actual_action?: string;
+    display_score?: number;
+    score_complete?: boolean;
+    raw_units?: number;
+    raw_block_boundary?: number;
+    family_contributions?: { family_id: string; units: number }[];
+  };
+}
+
+export interface RequestPage extends Omit<AccessLogList, 'items'> {
+  items: RequestSummary[];
+  trend?: { at: string; requests: number; security_hits: number }[];
+  bucket_seconds?: number;
+}
+
+export interface RequestDetail {
+  query?: string;
+  query_truncated?: boolean;
+  headers: { name: string; value: string | null }[] | null;
+  headers_truncated: boolean;
+  body_state:
+    | 'absent'
+    | 'not_observed'
+    | 'over_limit'
+    | 'withheld'
+    | 'projected';
+  body: string | null;
+  body_encoding?: 'utf8' | 'base64';
+  body_truncated?: boolean;
 }
 
 export interface FoldedAccessLogFilters extends AccessLogFilters {
@@ -1241,11 +1465,15 @@ export type WAFIPGroupType = 'manual' | 'automatic' | 'subscription';
 export type WAFIPGroupSubscriptionFormat = 'text' | 'json';
 
 export interface WAFIPGroupExtIP {
+  score?: number;
+  confidence?: number;
   ip: string;
   captured_at: string;
 }
 
 export interface WAFIPGroup {
+  member_countries?: Record<string, string>;
+  builtin_key?: string;
   id: number;
   name: string;
   type: WAFIPGroupType;
@@ -1304,6 +1532,8 @@ export interface DashboardTraffic {
   status_4xx_count?: number;
   unique_visitors: number;
   error_count: number;
+  bytes_provided?: number;
+  bytes_received?: number;
   estimated_qps: number;
   reported_nodes: number;
 }
@@ -1354,6 +1584,13 @@ export interface TrafficDistributions {
   source_countries: DistributionItem[];
 }
 
+export interface DashboardDistributions extends TrafficDistributions {
+  top_paths: DistributionItem[];
+  top_browsers: DistributionItem[];
+  top_operating_systems: DistributionItem[];
+  top_user_agents: DistributionItem[];
+}
+
 export interface DashboardCountryLatency {
   region: string;
   request_count: number;
@@ -1377,7 +1614,7 @@ export interface DashboardNodeHealth {
   geo_latitude?: number | null;
   geo_longitude?: number | null;
   status: NodeStatus;
-  openresty_status: OpenrestyStatus;
+  edge_status: EdgeStatus;
   current_version: string;
   last_seen_at: string;
   active_event_count: number;
@@ -1391,7 +1628,7 @@ export interface DashboardNodeHealth {
 
 export interface DashboardOverview {
   traffic: DashboardTraffic;
-  distributions: TrafficDistributions;
+  distributions: DashboardDistributions;
   country_latencies: DashboardCountryLatency[];
   trends: DashboardTrends;
   nodes: DashboardNodeHealth[];
@@ -1417,7 +1654,7 @@ export type CompactDashboardNodeHealth = [
   number | null,
   number | null,
   DashboardNodeHealth['status'],
-  DashboardNodeHealth['openresty_status'],
+  DashboardNodeHealth['edge_status'],
   string,
   string,
   number,
@@ -1435,6 +1672,10 @@ export interface DashboardOverviewCompact {
     status_codes: CompactDistributionItem[];
     top_domains: CompactDistributionItem[];
     source_countries: CompactDistributionItem[];
+    top_paths?: CompactDistributionItem[];
+    top_browsers?: CompactDistributionItem[];
+    top_operating_systems?: CompactDistributionItem[];
+    top_user_agents?: CompactDistributionItem[];
   };
   country_latencies: CompactDashboardCountryLatency[];
   traffic_24h: CompactTrafficTrendPoint[];
@@ -1657,10 +1898,12 @@ export interface TlsCertificateItem {
 }
 
 export interface TlsCertificateListItem extends TlsCertificateItem {
+  leaf_key_algorithm?: string;
   dns_names: string[];
 }
 
 export interface TlsCertificateDetailItem extends TlsCertificateItem {
+  linked_domains?: number;
   cert_pem?: never;
   key_pem?: never;
 }
@@ -2072,6 +2315,7 @@ export interface TopologyNode {
   name: string;
   region?: string;
   group?: string;
+  tags?: Pick<NodeTagSummary, 'tag_id' | 'kind' | 'name'>[];
   status: string;
   last_seen_at?: string;
   address?: string;

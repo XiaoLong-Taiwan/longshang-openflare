@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func review(r store.AssessmentRow) Review { return reviewAt(r, 0) }
+
 func makeVerifiedLog(id uint64, at time.Time, host, path string, status int, site uint64) m.NodeAccessLog {
 	row := m.NodeAccessLog{
 		ID:              id,
@@ -71,6 +73,19 @@ func TestThreatPostureCitrix539UnroutedScanScoresHigh(t *testing.T) {
 	require.Equal(t, CategoryReconProbing, r.Signals[0].Category)
 	require.Equal(t, "T1595", r.Signals[0].Taxonomy)
 	require.GreaterOrEqual(t, r.Signals[0].Targets, 9)
+
+	// The observed sequence visits each path 49 times before moving on.
+	// Its first three distinct targets take minutes to appear.
+	for i := range rows {
+		at := base.Add(time.Duration(i) * 1500 * time.Millisecond)
+		rows[i] = makeVerifiedLog(uint64(i+1), at, "app.example", paths[i/49], 421, 0)
+	}
+	delayed := review(mustScoreSingle(t, rows, base.Add(15*time.Minute).UnixMicro()))
+	require.Len(t, delayed.Signals, 1)
+	require.Equal(t, CategoryReconProbing, delayed.Signals[0].Category)
+	require.Equal(t, len(rows), delayed.Signals[0].Events)
+	require.Equal(t, 1, delayed.Episodes)
+	require.GreaterOrEqual(t, delayed.Score, 75)
 }
 
 func TestThreatPostureLongPathsNotDiscarded(t *testing.T) {
@@ -163,6 +178,15 @@ func TestThreatPostureClientAbuseAndRateAbuseAndOverlapExclusion(t *testing.T) {
 	require.Contains(t, cats, CategoryRateAbuse)
 	require.Equal(t, "T1499", cats[CategoryRateAbuse].Taxonomy)
 
+	// The rate and auth categories decay at different rates. Re-evaluate
+	// the synergy threshold, not just the overall integer score.
+	later := base.Add(40 * time.Hour).UnixMicro()
+	projected := reviewAt(got[0], later)
+	replayed := review(mustScoreSingle(t, rows, later))
+	require.Equal(t, replayed.Score, projected.Score)
+	require.Equal(t, replayed.Signals, projected.Signals)
+	require.Less(t, projected.Score, r.Score)
+
 	// Confirm overlap exclusion: on the same (site, host), a recon probing burst
 	// of 404s does not also award a client_abuse signal in the same window.
 	var overlap []m.NodeAccessLog
@@ -212,4 +236,69 @@ func mustScoreSingle(t *testing.T, rows []m.NodeAccessLog, cutoffUs int64) store
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	return got[0]
+}
+
+func TestThreatPostureAttribution(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	burst := func(start, n, status, paths int, site uint64, reason string) []m.NodeAccessLog {
+		rows := make([]m.NodeAccessLog, n)
+		for i := range rows {
+			id := start + i + 1
+			path := fmt.Sprintf("/item/%d?q=%d", i%paths, id)
+			r := makeVerifiedLog(uint64(id), base.Add(time.Duration(id)*100*time.Millisecond), "app.example.com", path, status, site)
+			if reason != "" {
+				r.WAFAction = "blocked"
+				r.DetectionCount = 1
+				r.SecurityEvents = []m.RequestSecurityEvent{{Reason: reason, RuleID: new(uint32(9)), RuleLevel: "enabled"}}
+			}
+			rows[i] = r
+		}
+		return rows
+	}
+	for _, tc := range []struct {
+		name string
+		rows []m.NodeAccessLog
+		want map[string]int
+	}{
+		{"missing resource retries", burst(0, 60, 404, 1, 1, ""), nil},
+		{"wrong host retries", burst(0, 60, 421, 1, 0, ""), nil},
+		{"two endpoints retrying", burst(0, 120, 421, 2, 0, ""), nil},
+		{"one retry loop with two stray requests", append(burst(0, 29, 421, 1, 0, ""), burst(29, 3, 421, 3, 0, "")...), nil},
+		{"three targets below threshold", burst(0, 31, 421, 3, 0, ""), nil},
+		{"sustained three targets", burst(0, 32, 421, 3, 0, ""), map[string]int{CategoryReconProbing: 32}},
+		{"fast and sustained count once", burst(0, 120, 421, 10, 0, ""), map[string]int{CategoryReconProbing: 120}},
+		{"expired session across endpoints", burst(0, 40, 401, 40, 1, ""), nil},
+		{"ip group denial", burst(0, 120, 403, 120, 1, "ip_match"), nil},
+		{"custom attack response", burst(0, 12, 429, 1, 1, "attack_protection"), map[string]int{CategoryAttackBlock: 12}},
+		{"blocked paths cannot seed probing", append(burst(0, 11, 403, 11, 1, "attack_protection"), burst(11, 10, 404, 1, 1, "")...), map[string]int{CategoryAttackBlock: 11}},
+		{"independent auth failures during scan", append(burst(0, 12, 404, 12, 1, ""), burst(12, 36, 401, 1, 1, "")...), map[string]int{CategoryReconProbing: 12, CategoryClientAbuse: 36}},
+		{"repeated auth failures", burst(0, 36, 401, 1, 1, ""), map[string]int{CategoryClientAbuse: 36}},
+		{"auth burst ignores other endpoints", append(burst(0, 36, 401, 1, 1, ""), burst(36, 8, 401, 8, 1, "")...), map[string]int{CategoryClientAbuse: 37}},
+		{"ordinary rate limit", burst(0, 12, 429, 1, 1, ""), map[string]int{CategoryRateAbuse: 12}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := review(mustScoreSingle(t, tc.rows, base.Add(time.Minute).UnixMicro()))
+			require.Equal(t, len(tc.rows), r.Eligible)
+			require.Len(t, r.Signals, len(tc.want))
+			for _, sig := range r.Signals {
+				require.Equal(t, tc.want[sig.Category], sig.Events)
+			}
+			if len(tc.want) == 0 {
+				require.Zero(t, r.Score)
+			}
+		})
+	}
+}
+
+func TestThreatPostureSaturatedScoreDecays(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rows := make([]m.NodeAccessLog, 300)
+	for i := range rows {
+		rows[i] = makeVerifiedLog(uint64(i+1), base.Add(time.Duration(i)*time.Millisecond), "app.example.com", fmt.Sprintf("/p/%d", i), 404, 1)
+	}
+	now := base.Add(time.Minute)
+	fresh := mustScoreSingle(t, rows, now.UnixMicro())
+	aged := mustScoreSingle(t, rows, now.Add(72*time.Hour).UnixMicro())
+	require.Positive(t, fresh.Score)
+	require.InDelta(t, float64(fresh.Score)/2, aged.Score, 1)
 }

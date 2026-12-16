@@ -10,8 +10,8 @@ const docTemplate = `{
         "description": "{{escape .Description}}",
         "title": "{{.Title}}",
         "contact": {
-            "name": "XiaoLong-Taiwan",
-            "url": "https://github.com/XiaoLong-Taiwan/longshang-openflare"
+            "name": "OpenFlare",
+            "url": "https://github.com/Rain-kl/OpenFlare"
         },
         "license": {
             "name": "AGPL-3.0-only",
@@ -3877,7 +3877,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "确认有兼容版本后受理升级，后台下载、替换并重启；通过更新状态查询进度与错误",
+                "description": "下载当前平台对应的 GitHub Actions Release 资产，替换当前二进制并重启进程",
                 "produces": [
                     "application/json"
                 ],
@@ -3887,7 +3887,7 @@ const docTemplate = `{
                 "summary": "下载并应用应用更新",
                 "responses": {
                     "200": {
-                        "description": "升级已受理",
+                        "description": "升级已准备并即将重启",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -3918,6 +3918,185 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "升级准备失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/update/confirm-notice": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "将指定已应用版本标记为管理员已确认，不再重复弹出升级提示",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "确认版本升级弹窗",
+                "parameters": [
+                    {
+                        "description": "确认版本列表",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_platform_upgrade.ConfirmNoticesRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "确认成功",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "不允许使用 API Token",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "无管理员权限或版本不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "500": {
+                        "description": "确认失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/update/history": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "返回平台版本表中记录的版本升级应用状态、错误信息与弹窗确认记录，需要管理员权限",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "获取平台版本升级历史",
+                "responses": {
+                    "200": {
+                        "description": "版本升级历史",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_platform_upgrade.VersionUpgradesResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "无管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "500": {
+                        "description": "查询失败",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/admin/update/pending-notice": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "返回已完成应用但尚未被管理员确认的版本升级记录列表，需要管理员权限",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "获取待确认版本升级提示",
+                "responses": {
+                    "200": {
+                        "description": "待确认升级提示",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_platform_upgrade.PendingNoticesResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "无管理员权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "500": {
+                        "description": "查询失败",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -5651,7 +5830,7 @@ const docTemplate = `{
                         "AgentTokenAuth": []
                     }
                 ],
-                "description": "上报节点状态、指标、健康事件与可选执行器容量，返回远程控制配置与活跃配置元信息",
+                "description": "上报节点状态、指标、健康事件与可选执行器容量，返回远程控制配置与活跃配置元信息。\nschema_version=3，必须提交 access_log_batches 数组（空闲时为 []）。仅移除 access_log_receipts 中已确认的本次批次。",
                 "consumes": [
                     "application/json"
                 ],
@@ -5726,7 +5905,7 @@ const docTemplate = `{
                         "AgentTokenAuth": []
                     }
                 ],
-                "description": "使用节点 access token 重新注册，或使用全局 discovery token 发现新节点；请求头需携带 X-Agent-Token。支持当前配置契约的 OpenFlare Edge 使用原节点 Token 注册时，可接替已登记的 OpenResty 节点。",
+                "description": "使用节点 access token 重新注册，或使用全局 discovery token 发现新节点；请求头需携带 X-Agent-Token。",
                 "consumes": [
                     "application/json"
                 ],
@@ -5739,7 +5918,7 @@ const docTemplate = `{
                 "summary": "注册或发现 Agent 节点",
                 "parameters": [
                     {
-                        "description": "节点上报数据；registration_key 为首次注册重试凭证",
+                        "description": "schema_version=3，access_log_batches 为 []；registration_key 为首次注册重试凭证",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -5760,7 +5939,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_agent.RegistrationResponseDocs"
+                                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.RegisterNodeResponse"
                                         }
                                     }
                                 }
@@ -5913,101 +6092,6 @@ const docTemplate = `{
                     },
                     "501": {
                         "description": "存储后端不支持区间读取",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    }
-                }
-            }
-        },
-        "/api/v1/agent/pages/projects/{project_id}/deployments/{deployment_id}/ofpd/seed-lease": {
-            "post": {
-                "security": [
-                    {
-                        "AgentTokenAuth": []
-                    }
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "openflare-agent"
-                ],
-                "summary": "申请 Pages 整包区域预热租约",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Pages 项目 ID",
-                        "name": "project_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "当前部署 ID",
-                        "name": "deployment_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "OFPD 文件 SHA-256 强 ETag",
-                        "name": "If-Match",
-                        "in": "header",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "是否获得整包预热租约",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_agent.archiveSeedResponse"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "参数错误",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    },
-                    "401": {
-                        "description": "Token 无效",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    },
-                    "403": {
-                        "description": "节点或项目不在授权范围",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    },
-                    "404": {
-                        "description": "部署产物不可用",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    },
-                    "412": {
-                        "description": "版本校验失败",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
-                        }
-                    },
-                    "500": {
-                        "description": "内部错误",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -6351,6 +6435,238 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/automation/admin/audit": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Paginate automation API/MCP call audit logs filtered by transport, operation ID, status code, or search term.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List MCP and CLI automation audit logs",
+                "operationId": "openflare_admin_audit",
+                "parameters": [
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "Page number (1-based)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Page size (1-100)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "cli",
+                            "mcp"
+                        ],
+                        "type": "string",
+                        "description": "Transport filter (cli or mcp)",
+                        "name": "transport",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Exact operation ID filter",
+                        "name": "operation",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 599,
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "HTTP status code filter",
+                        "name": "status_code",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Filter by idempotency replay flag",
+                        "name": "replayed",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Substring search on username, target_summary, or request_id",
+                        "name": "search",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Start time (RFC3339)",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "End time (RFC3339)",
+                        "name": "to",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.AdminAuditPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "admin audit",
+                    "effect": "read",
+                    "scope": "admin:read"
+                }
+            }
+        },
+        "/api/v1/automation/apply-logs": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return paginated node configuration synchronization apply logs, optionally filtered by node_id.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List edge configuration apply logs",
+                "operationId": "openflare_apply_logs_list",
+                "parameters": [
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Node registration ID filter",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1000000,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "One-based page number",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Records per page",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_apply_log.ListResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "apply-logs list",
+                    "effect": "read",
+                    "scope": "logs:read"
+                }
+            }
+        },
         "/api/v1/automation/certificates": {
             "get": {
                 "security": [
@@ -6358,15 +6674,23 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Return certificate IDs, configured hostnames, expiration and issuance status. Select a ready certificate covering the target hostname. No private keys or certificate files are returned.",
+                "description": "Return certificate IDs, configured hostnames, expiration and issuance status, or pass certificate_id for full metadata without private keys or PEM material.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List existing TLS certificates",
+                "summary": "List existing TLS certificates or inspect one certificate",
                 "operationId": "openflare_certificate_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional certificate record ID to include full certificate detail",
+                        "name": "certificate_id",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -6384,6 +6708,12 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
                     "401": {
@@ -6414,7 +6744,1420 @@ const docTemplate = `{
                 "x-automation": {
                     "cli": "certificate list",
                     "effect": "read",
+                    "parameters": {
+                        "certificate_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
                     "scope": "sites:read"
+                }
+            }
+        },
+        "/api/v1/automation/certificates/acme": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Create an ACME certificate request and start asynchronous issuance, or supply certificate_id to update and reissue an existing ACME certificate. Poll openflare_certificate_list with certificate_id to observe status transitions.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Issue or update an ACME TLS certificate asynchronously",
+                "operationId": "openflare_certificate_acme",
+                "parameters": [
+                    {
+                        "description": "ACME issuance or update settings",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.CertificateACMEBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CertificateWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "certificate acme",
+                    "effect": "write",
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/certificates/manual": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Store a manual X.509 certificate chain and private key on the controller, or supply certificate_id to replace PEM material of an existing certificate. Private keys are sealed and never returned by tools.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or update a manual TLS certificate from PEM text",
+                "operationId": "openflare_certificate_manual",
+                "parameters": [
+                    {
+                        "description": "Manual certificate PEM material",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.CertificateManualBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CertificateWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "certificate manual",
+                    "effect": "write",
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/certificates/{certificate_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete a TLS certificate record. Fails with conflict if any domain binding still references it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an unused TLS certificate",
+                "operationId": "openflare_certificate_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Certificate record ID from openflare_certificate_list",
+                        "name": "certificate_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CertificateDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "certificate delete",
+                    "effect": "write",
+                    "parameters": {
+                        "certificate_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/certificates/{certificate_id}/renew": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Dispatch an asynchronous ACME renewal task for the selected ACME certificate.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Queue renewal for an ACME TLS certificate",
+                "operationId": "openflare_certificate_renew",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ACME certificate record ID from openflare_certificate_list",
+                        "name": "certificate_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CertificateWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "certificate renew",
+                    "effect": "write",
+                    "parameters": {
+                        "certificate_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/cloudflare/groups": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return all configured Cloudflare DNS pointing groups and sync counters, or pass group_id to read full configuration and member domains for one group.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List Cloudflare pointing groups or inspect one group",
+                "operationId": "openflare_cf_group_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal pointing group ID for full detail and members",
+                        "name": "group_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CFGroupList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "cf group-list",
+                    "effect": "read",
+                    "parameters": {
+                        "group_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "dns:read"
+                }
+            }
+        },
+        "/api/v1/automation/cloudflare/groups/{group_id}/sync": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Queue asynchronous Cloudflare DNS reconciliation for all members in a group, or pass member_id in the body to reconcile a single member.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Sync a Cloudflare pointing group or single member domain",
+                "operationId": "openflare_cf_sync",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal pointing group ID",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Optional member_id scope",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.CFSyncBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.CFSyncReceipt"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "cf sync",
+                    "effect": "write",
+                    "parameters": {
+                        "group_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "dns:write"
+                }
+            }
+        },
+        "/api/v1/automation/compute": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List Edge Compute applications with optional filtering and sorting, or pass project_id to return full detail including regional deployment targets.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List Edge Compute projects or inspect one project",
+                "operationId": "openflare_compute_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal Compute project ID for single-project detail",
+                        "name": "project_id",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Return projects with ID smaller than this cursor",
+                        "name": "before",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 50,
+                        "description": "Maximum projects to return (1-100)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Matching records to skip",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Substring match on project name",
+                        "name": "search",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "configured",
+                            "stopped",
+                            "unpublished"
+                        ],
+                        "type": "string",
+                        "description": "Deployment state filter",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "updated",
+                            "name",
+                            "created"
+                        ],
+                        "type": "string",
+                        "description": "Sort order",
+                        "name": "sort",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeProjectList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute list",
+                    "effect": "read",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Create a new Edge Compute application container ready for package ingestion.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create an Edge Compute project",
+                "operationId": "openflare_compute_create",
+                "parameters": [
+                    {
+                        "description": "Compute project attributes",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.ComputeProjectBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeProject"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute create",
+                    "effect": "write",
+                    "scope": "compute:write"
+                }
+            }
+        },
+        "/api/v1/automation/compute/{project_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete an Edge Compute project that has no bound site routes and clean up its deployments.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an Edge Compute project",
+                "operationId": "openflare_compute_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeProjectDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute delete",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:write"
+                }
+            }
+        },
+        "/api/v1/automation/compute/{project_id}/deployments": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List immutable deployment revisions and replica statuses for a Compute project, or pass deployment_id to inspect a single deployment revision.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List Edge Compute deployments or inspect one revision",
+                "operationId": "openflare_compute_deployments",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional decimal deployment ID for single-revision detail",
+                        "name": "deployment_id",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Return deployments with ID smaller than this cursor",
+                        "name": "before",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 50,
+                        "description": "Maximum deployments to return (1-100)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeDeploymentList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute deployments",
+                    "effect": "read",
+                    "parameters": {
+                        "deployment_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Ingest an immutable WASI HTTP package or archive into a Compute project from an HTTPS URL or GitHub Release asset.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Import a Compute deployment package from URL or GitHub Release",
+                "operationId": "openflare_compute_deployment_create",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Remote package source parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.ComputeDeploymentImportBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeDeployment"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute deployment-create",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:write"
+                }
+            }
+        },
+        "/api/v1/automation/compute/{project_id}/metrics": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return time-bucketed execution counts, failures, CPU time, and elapsed time for a Compute project.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Query Compute execution metrics",
+                "operationId": "openflare_compute_metrics",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            1,
+                            24,
+                            168
+                        ],
+                        "type": "integer",
+                        "default": 24,
+                        "description": "Aggregation window in hours (1, 24, or 168)",
+                        "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional decimal deployment ID filter",
+                        "name": "deployment_id",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 100,
+                        "type": "string",
+                        "description": "Optional executor node public identifier filter",
+                        "name": "node_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeMetricList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute metrics",
+                    "effect": "read",
+                    "parameters": {
+                        "deployment_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:read"
+                }
+            }
+        },
+        "/api/v1/automation/compute/{project_id}/release": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Execute deploy (with deployment_id and optional region_id/executor_node_ids), revoke, or start/stop/restart runtime actions with optimistic intent_revision concurrency control.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Deploy, revoke, or change runtime state of a Compute project",
+                "operationId": "openflare_compute_release",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Release or runtime lifecycle action",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.ComputeReleaseBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeProject"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute release",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:write"
+                }
+            }
+        },
+        "/api/v1/automation/compute/{project_id}/runtime-logs": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Subscribe to live guest stdout/stderr events for a Compute project over a bounded capture window.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Snapshot live Compute runtime logs",
+                "operationId": "openflare_compute_runtime_logs",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Compute project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "maximum": 10,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 2,
+                        "description": "Bounded capture window in seconds (1-10)",
+                        "name": "duration_seconds",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 50,
+                        "description": "Maximum log lines to capture (1-200)",
+                        "name": "max_lines",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ComputeRuntimeLogsSnapshot"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "compute runtime-logs",
+                    "effect": "read",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "compute:read"
                 }
             }
         },
@@ -6485,6 +8228,73 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/automation/dns-accounts": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return configured DNS provider accounts, authorized domains, and verification status without credentials.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List DNS provider accounts",
+                "operationId": "openflare_dns_account_list",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.DNSAccountList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "dns-account list",
+                    "effect": "read",
+                    "scope": "sites:read"
+                }
+            }
+        },
         "/api/v1/automation/exec": {
             "post": {
                 "security": [
@@ -6492,7 +8302,7 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Create a remote execution task and dispatch the shell command over WebSocket to the selected online edge nodes. Poll completion with openflare_exec_get using the returned task_id. Pass node_id values from openflare_node_list in clients.",
+                "description": "Create a remote execution task and dispatch the shell command over WebSocket to the selected online edge nodes. Poll completion with openflare_exec_list using the returned task_id. Pass node_id values from openflare_node_list in clients.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6585,22 +8395,28 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Return recent remote execution tasks together with their per-node exit codes and outputs. This operation is read-only.",
+                "description": "Return recent remote execution tasks with per-node exit codes and outputs, or supply task_id to poll one task started by openflare_exec_run. This operation is read-only.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List recent remote command execution tasks",
+                "summary": "List recent remote execution tasks or inspect one task",
                 "operationId": "openflare_exec_list",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional remote execution task identifier from openflare_exec_run",
+                        "name": "task_id",
+                        "in": "query"
+                    },
                     {
                         "maximum": 200,
                         "minimum": 1,
                         "type": "integer",
                         "default": 50,
-                        "description": "Maximum number of tasks to return",
+                        "description": "Maximum number of tasks to return when task_id is omitted",
                         "name": "limit",
                         "in": "query"
                     }
@@ -6657,88 +8473,6 @@ const docTemplate = `{
                 },
                 "x-automation": {
                     "cli": "exec list",
-                    "effect": "read",
-                    "scope": "exec:read"
-                }
-            }
-        },
-        "/api/v1/automation/exec/tasks/{task_id}": {
-            "get": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Return one remote execution task by task_id with each target node's output, exit code, and completion timestamp. Use this operation to poll tasks started by openflare_exec_run.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Read one remote command execution task and per-node outputs",
-                "operationId": "openflare_exec_get",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Remote execution task identifier returned by openflare_exec_run or openflare_exec_list",
-                        "name": "task_id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_exec.TaskView"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "exec get",
                     "effect": "read",
                     "parameters": {
                         "task_id": {
@@ -6878,6 +8612,158 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/automation/logs/ip-stats": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Inspect client IP traffic from edge access logs: view=summary aggregates top IPs, view=trend returns bucketed counts for one remote_addr, and view=analysis returns host/path/status breakdowns for one remote_addr.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Query client IP summaries, trends, or traffic breakdown from access logs",
+                "operationId": "openflare_logs_ip_stats",
+                "parameters": [
+                    {
+                        "enum": [
+                            "summary",
+                            "trend",
+                            "analysis"
+                        ],
+                        "type": "string",
+                        "default": "summary",
+                        "description": "IP analytics mode: summary, trend, or analysis",
+                        "name": "view",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Client IP address (filter for summary; required for trend and analysis)",
+                        "name": "remote_addr",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Node registration ID filter",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 253,
+                        "type": "string",
+                        "description": "Hostname filter",
+                        "name": "host",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 720,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 24,
+                        "description": "Lookback window in hours (1 to 720)",
+                        "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 35,
+                        "type": "string",
+                        "description": "Inclusive RFC3339 start timestamp (summary mode)",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 35,
+                        "type": "string",
+                        "description": "Exclusive RFC3339 end timestamp (summary mode)",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 60,
+                        "minimum": 5,
+                        "type": "integer",
+                        "default": 30,
+                        "description": "Bucket interval in minutes for trend mode (5, 10, 15, 30, or 60)",
+                        "name": "bucket_minutes",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 10000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Zero-based page index (summary mode)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 200,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Records per page (summary mode)",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.LogsIPStatsOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "logs ip-stats",
+                    "effect": "read",
+                    "scope": "logs:read"
+                }
+            }
+        },
         "/api/v1/automation/metrics/traffic": {
             "get": {
                 "security": [
@@ -6885,16 +8771,34 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Read traffic totals, the most common status codes and optional hourly trends. Use node_id and host to narrow the result. For all sites and their recent traffic, use openflare_site_overview instead of querying each host separately.",
+                "description": "Return request, visitor, bandwidth, status distribution, and bucketed trend metrics across nodes/hosts; set bucket_minutes or include_overview=true for device/browser breakdowns; or pass zone_id with range (24h, 7d, 30d) for one Zone's analytics.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Read HTTP traffic metrics by hostname or node",
-                "operationId": "openflare_metrics_traffic",
+                "summary": "Read aggregated traffic analytics, overview, or Zone statistics",
+                "operationId": "openflare_traffic_metrics",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional Zone record ID to read per-Zone analytics (uses range instead of hours)",
+                        "name": "zone_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "24h",
+                            "7d",
+                            "30d"
+                        ],
+                        "type": "string",
+                        "default": "24h",
+                        "description": "Time window when zone_id is supplied: 24h, 7d, or 30d",
+                        "name": "range",
+                        "in": "query"
+                    },
                     {
                         "maxLength": 64,
                         "type": "string",
@@ -6905,24 +8809,40 @@ const docTemplate = `{
                     {
                         "maxLength": 253,
                         "type": "string",
-                        "description": "DNS hostname, or an explicit wildcard hostname",
+                        "description": "Host filter; pass a DNS hostname or an explicitly requested wildcard",
                         "name": "host",
                         "in": "query"
                     },
                     {
-                        "maximum": 720,
+                        "maximum": 168,
                         "minimum": 1,
                         "type": "integer",
                         "default": 24,
-                        "description": "Lookback window in hours, ending at query time",
+                        "description": "Lookback window in hours ending at the current time",
                         "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 60,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 60,
+                        "description": "Trend bucket granularity in minutes (1, 3, 5, or 60)",
+                        "name": "bucket_minutes",
                         "in": "query"
                     },
                     {
                         "type": "boolean",
                         "default": true,
-                        "description": "Include the hourly series; set false when only totals and status counts are needed",
+                        "description": "Include the bucketed trend series; set false when only totals are needed",
                         "name": "with_trends",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include device/browser/OS overview breakdowns when querying traffic",
+                        "name": "include_overview",
                         "in": "query"
                     }
                 ],
@@ -6979,7 +8899,697 @@ const docTemplate = `{
                 "x-automation": {
                     "cli": "metrics traffic",
                     "effect": "read",
+                    "parameters": {
+                        "zone_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
                     "scope": "metrics:read"
+                }
+            }
+        },
+        "/api/v1/automation/network-tools/lookup": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Resolve GeoIP/ASN/BGP neighbors for an IP or hostname (kind=ip), 32-bit ASN details and neighbors (kind=asn), or explicit GeoIP database/provider lookup (kind=geoip).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Lookup IP, ASN, or GeoIP intelligence",
+                "operationId": "openflare_nettools_lookup",
+                "parameters": [
+                    {
+                        "enum": [
+                            "ip",
+                            "asn",
+                            "geoip"
+                        ],
+                        "type": "string",
+                        "default": "ip",
+                        "description": "Lookup mode: ip, asn, or geoip",
+                        "name": "kind",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 255,
+                        "type": "string",
+                        "description": "IPv4/IPv6 address or hostname (required for kind=ip or kind=geoip)",
+                        "name": "query",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 4294967295,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "32-bit Autonomous System Number (required for kind=asn)",
+                        "name": "asn",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 32,
+                        "type": "string",
+                        "description": "Optional GeoIP provider override when kind=geoip (for example geolite2, ip2region, netintel)",
+                        "name": "provider",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NetToolsLookupOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "nettools lookup",
+                    "effect": "read",
+                    "scope": "nettools:read"
+                }
+            }
+        },
+        "/api/v1/automation/network-tools/matrix": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List measured/aggregated SmartDNS network quality matrix entries filtered by node, ASN, geo, or data source.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Query measured network quality matrix",
+                "operationId": "openflare_nettools_matrix",
+                "parameters": [
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "Page number (1-based)",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Page size (1-100)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Filter by edge node public ID",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 4294967295,
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "Filter by client ASN",
+                        "name": "client_asn",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 8,
+                        "type": "string",
+                        "description": "Filter by ISO country code",
+                        "name": "client_country",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Filter by region code",
+                        "name": "client_region",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "v4",
+                            "v6"
+                        ],
+                        "type": "string",
+                        "description": "Filter by IP family (v4 or v6)",
+                        "name": "ip_family",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 32,
+                        "type": "string",
+                        "description": "Filter by aggregation level",
+                        "name": "aggregation_level",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 32,
+                        "type": "string",
+                        "description": "Filter by measurement source",
+                        "name": "measurement_source",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 32,
+                        "type": "string",
+                        "description": "Filter by data source",
+                        "name": "data_source",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Substring search filter",
+                        "name": "search",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Sort column",
+                        "name": "sort_by",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NetToolsQualityMatrixPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "nettools matrix",
+                    "effect": "read",
+                    "scope": "nettools:read"
+                }
+            }
+        },
+        "/api/v1/automation/network-tools/predict": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Simulate SmartDNS quality matrix prediction and latency ranking for a target IP, ASN, or geography; set include_as_path=true (with target_ip or target_asn) to also include predicted vs observed BGP AS paths.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Predict edge node quality ranking and optional AS path trace",
+                "operationId": "openflare_nettools_predict",
+                "parameters": [
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Client IPv4/IPv6 address",
+                        "name": "target_ip",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 4294967295,
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "Client ASN",
+                        "name": "target_asn",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 8,
+                        "type": "string",
+                        "description": "Client ISO country code",
+                        "name": "target_country",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Client region code",
+                        "name": "target_region",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "v4",
+                            "v6"
+                        ],
+                        "type": "string",
+                        "description": "IP family (v4 or v6)",
+                        "name": "ip_family",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 1024,
+                        "type": "string",
+                        "description": "Comma-separated edge node public IDs to score",
+                        "name": "node_ids",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include predicted vs observed AS path comparisons (requires target_ip or target_asn)",
+                        "name": "include_as_path",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NetToolsPredictOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "nettools predict",
+                    "effect": "read",
+                    "scope": "nettools:read"
+                }
+            }
+        },
+        "/api/v1/automation/network-tools/probe": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Launch a multi-node latency probe (method=ping) or hop-by-hop trace (method=traceroute) returning a task_id for openflare_nettools_probe_result, or run an immediate direct/edge DNS lookup (method=dns).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Dispatch a multi-node Ping, Traceroute, or DNS probe",
+                "operationId": "openflare_nettools_probe",
+                "parameters": [
+                    {
+                        "description": "Network probe parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.NetToolsProbeBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NetToolsProbeOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "nettools probe",
+                    "effect": "write",
+                    "scope": "nettools:write"
+                }
+            }
+        },
+        "/api/v1/automation/network-tools/probes": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Supply task_id to poll an asynchronous ping/traceroute task started by openflare_nettools_probe, or omit task_id to query paginated historical traceroute records.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Read probe task status or list traceroute history",
+                "operationId": "openflare_nettools_probe_result",
+                "parameters": [
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Probe task identifier from openflare_nettools_probe",
+                        "name": "task_id",
+                        "in": "query"
+                    },
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 1,
+                        "description": "Page number (1-based) when listing history",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Page size (1-100) when listing history",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Filter history by source edge node public identifier",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 255,
+                        "type": "string",
+                        "description": "Filter history by target IP or hostname",
+                        "name": "target",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 32,
+                        "type": "string",
+                        "description": "Filter history by trigger type (manual or scheduled)",
+                        "name": "trigger_type",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 4294967295,
+                        "minimum": 0,
+                        "type": "integer",
+                        "description": "Filter history by target ASN",
+                        "name": "target_asn",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NetToolsProbeResultOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "nettools probe-result",
+                    "effect": "read",
+                    "scope": "nettools:read"
+                }
+            }
+        },
+        "/api/v1/automation/node-tags": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return routing and region tags owned by the authenticated administrator.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List node routing and region tags",
+                "operationId": "openflare_node_tag_list",
+                "parameters": [
+                    {
+                        "enum": [
+                            "ordinary",
+                            "region"
+                        ],
+                        "type": "string",
+                        "description": "Filter by tag kind (ordinary or region)",
+                        "name": "kind",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NodeTagList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "node-tag list",
+                    "effect": "read",
+                    "scope": "nodes:read"
                 }
             }
         },
@@ -6990,14 +9600,14 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "List nodes in the current instance with their record IDs, registration identifiers, health, and current configuration versions. Use search to find candidate records before requesting details. This operation is read-only.",
+                "description": "Return managed node summaries with status and apply versions, pass node_record_id for full detail including desired_site_version and health events, or pass include_health=true to include runtime_health, config_sync, and active_events for each node.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List nodes by page",
+                "summary": "List edge and compute nodes or inspect one node and its health",
                 "operationId": "openflare_node_list",
                 "parameters": [
                     {
@@ -7038,11 +9648,25 @@ const docTemplate = `{
                     },
                     {
                         "enum": [
-                            "edge_node"
+                            "edge_node",
+                            "compute_node"
                         ],
                         "type": "string",
                         "description": "Filter by node type. Omit for all types.",
                         "name": "node_type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional decimal node record ID to inspect one node with desired version and health state",
+                        "name": "node_record_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include runtime health, snapshot sync state, and active events for returned nodes",
+                        "name": "include_health",
                         "in": "query"
                     }
                 ],
@@ -7099,150 +9723,35 @@ const docTemplate = `{
                 "x-automation": {
                     "cli": "node list",
                     "effect": "read",
-                    "scope": "nodes:read"
-                }
-            }
-        },
-        "/api/v1/automation/nodes/health": {
-            "get": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Return a page of nodes with heartbeat status, reported runtime health, active health events, and comparison against the active site snapshot for edge nodes. Offline nodes show the last reported runtime health. Use node metrics for resource time series.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Check node connectivity, runtime health and site configuration sync",
-                "operationId": "openflare_node_health",
-                "parameters": [
-                    {
-                        "minimum": 1,
-                        "type": "integer",
-                        "default": 1,
-                        "description": "Page number, starting at 1",
-                        "name": "page",
-                        "in": "query"
-                    },
-                    {
-                        "maximum": 100,
-                        "minimum": 1,
-                        "type": "integer",
-                        "default": 20,
-                        "description": "Number of records per page",
-                        "name": "page_size",
-                        "in": "query"
-                    },
-                    {
-                        "maxLength": 256,
-                        "type": "string",
-                        "description": "Literal substring of the node name, registration identifier, IP address, region or operating system",
-                        "name": "search",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "pending",
-                            "online",
-                            "offline",
-                            "quarantined"
-                        ],
-                        "type": "string",
-                        "description": "Filter by heartbeat state; omit for all states",
-                        "name": "status",
-                        "in": "query"
-                    },
-                    {
-                        "enum": [
-                            "edge_node"
-                        ],
-                        "type": "string",
-                        "description": "Filter by node type; omit for all types",
-                        "name": "node_type",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.NodeHealthPage"
-                                        }
-                                    }
-                                }
-                            ]
+                    "parameters": {
+                        "node_record_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
                         }
                     },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "node health",
-                    "effect": "read",
                     "scope": "nodes:read"
                 }
             }
         },
         "/api/v1/automation/nodes/{node_record_id}": {
-            "get": {
+            "delete": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Read one node and its latest configuration application summary. For an edge node, compare current_version with desired_site_version to check whether the controller's current site snapshot has been applied. Pass node_record_id from openflare_node_list.",
+                "description": "Remove a registered node record and its control-plane associations.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Get a node by its control-plane record ID",
-                "operationId": "openflare_node_get",
+                "summary": "Delete a node record",
+                "operationId": "openflare_node_delete",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Decimal control-plane record ID returned by openflare_node_list",
+                        "description": "Decimal control-plane record ID from openflare_node_list",
                         "name": "node_record_id",
                         "in": "path",
                         "required": true
@@ -7260,7 +9769,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.NodeSummary"
+                                            "$ref": "#/definitions/apps_openflare_automation.NodeDeleted"
                                         }
                                     }
                                 }
@@ -7291,6 +9800,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -7299,14 +9814,222 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "node get",
-                    "effect": "read",
+                    "cli": "node delete",
+                    "effect": "write",
                     "parameters": {
                         "node_record_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         }
                     },
-                    "scope": "nodes:read"
+                    "scope": "nodes:write"
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Update node name, IP override, geo coordinates, capacity weights, and tag bindings.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Update node configuration and routing tags",
+                "operationId": "openflare_node_update",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal control-plane record ID from openflare_node_list",
+                        "name": "node_record_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Updated node settings",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.NodeWriteBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NodeWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "node update",
+                    "effect": "write",
+                    "parameters": {
+                        "node_record_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "nodes:write"
+                }
+            }
+        },
+        "/api/v1/automation/nodes/{node_record_id}/control": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Execute a control operation on one node: quarantine (revokes token, disconnects channels, optionally rotates ACME certs), force_sync (re-apply config), edge_restart (restart edge service), or agent_update (managed binary update). Unquarantine remains in the web console so rotated node credentials stay out of automation channels.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Quarantine, force-sync, restart edge, or update agent on a node",
+                "operationId": "openflare_node_control",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal control-plane record ID from openflare_node_list",
+                        "name": "node_record_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Node control action and options",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.NodeControlBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.NodeControlOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "node control",
+                    "effect": "write",
+                    "parameters": {
+                        "node_record_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "nodes:write"
                 }
             }
         },
@@ -7317,14 +10040,14 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Read recent CPU, memory, storage, network and traffic metrics plus a health summary for one node. Resolve node_record_id with openflare_node_list. The fixed trend series cover the last 24 hours.",
+                "description": "Read recent CPU, memory, storage, network and traffic metrics for one node, and optionally include latency probe statistics and sampled records (include_ping=true or task_id). Resolve node_record_id with openflare_node_list.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Read performance metrics for one node",
+                "summary": "Read resource metrics and optional latency probe statistics for one node",
                 "operationId": "openflare_node_metrics",
                 "parameters": [
                     {
@@ -7339,7 +10062,7 @@ const docTemplate = `{
                         "minimum": 1,
                         "type": "integer",
                         "default": 24,
-                        "description": "Lookback in hours for recent resource snapshots and traffic analytics",
+                        "description": "Lookback in hours for recent resource snapshots, traffic analytics, and ping metrics",
                         "name": "hours",
                         "in": "query"
                     },
@@ -7348,7 +10071,7 @@ const docTemplate = `{
                         "minimum": 1,
                         "type": "integer",
                         "default": 120,
-                        "description": "Maximum number of recent metric snapshots",
+                        "description": "Maximum number of recent resource metric snapshots",
                         "name": "limit",
                         "in": "query"
                     },
@@ -7357,6 +10080,28 @@ const docTemplate = `{
                         "default": false,
                         "description": "Query high-resolution snapshots from the last 30 minutes without caching",
                         "name": "realtime",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include ICMP/TCP/HTTP latency probe statistics and sampled records for this node",
+                        "name": "include_ping",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional decimal ping task ID (automatically enables latency probe statistics)",
+                        "name": "task_id",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 2000,
+                        "minimum": 50,
+                        "type": "integer",
+                        "default": 300,
+                        "description": "Maximum sampled ping points per task",
+                        "name": "max_points",
                         "in": "query"
                     }
                 ],
@@ -7416,58 +10161,55 @@ const docTemplate = `{
                     "parameters": {
                         "node_record_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "task_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
                         }
                     },
                     "scope": "metrics:read"
                 }
             }
         },
-        "/api/v1/automation/nodes/{node_record_id}/ping": {
+        "/api/v1/automation/nodes/{node_record_id}/runtime-logs": {
             "get": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Return per-task latency statistics (min, max, avg, latest, p50, p99, packet loss percentage) and downsampled time-series records for one edge node. Resolve node_record_id with openflare_node_list.",
+                "description": "Open the node's runtime log stream over WebSocket and return bounded log lines collected within duration_seconds.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Read latency probe statistics and history for one node",
-                "operationId": "openflare_node_ping_metrics",
+                "summary": "Snapshot live runtime logs from a connected node",
+                "operationId": "openflare_node_runtime_logs",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Node control-plane record ID from openflare_node_list",
+                        "description": "Decimal control-plane record ID from openflare_node_list",
                         "name": "node_record_id",
                         "in": "path",
                         "required": true
                     },
                     {
-                        "type": "string",
-                        "description": "Optional decimal ping task ID to filter by a single task",
-                        "name": "task_id",
-                        "in": "query"
-                    },
-                    {
-                        "maximum": 720,
+                        "maximum": 10,
                         "minimum": 1,
                         "type": "integer",
-                        "default": 1,
-                        "description": "Lookback window in hours",
-                        "name": "hours",
+                        "default": 2,
+                        "description": "Capture window in seconds (1 to 10)",
+                        "name": "duration_seconds",
                         "in": "query"
                     },
                     {
-                        "maximum": 2000,
-                        "minimum": 50,
+                        "maximum": 200,
+                        "minimum": 1,
                         "type": "integer",
-                        "default": 300,
-                        "description": "Maximum sampled points per task",
-                        "name": "max_points",
+                        "default": 50,
+                        "description": "Maximum log lines to collect (1 to 200)",
+                        "name": "max_lines",
                         "in": "query"
                     }
                 ],
@@ -7483,7 +10225,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.NodePingMetrics"
+                                            "$ref": "#/definitions/apps_openflare_automation.NodeRuntimeLogsSnapshot"
                                         }
                                     }
                                 }
@@ -7514,6 +10256,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -7522,17 +10270,14 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "node ping",
+                    "cli": "node runtime-logs",
                     "effect": "read",
                     "parameters": {
                         "node_record_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
-                        },
-                        "task_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
                         }
                     },
-                    "scope": "metrics:read"
+                    "scope": "nodes:read"
                 }
             }
         },
@@ -7591,6 +10336,1070 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/automation/origins": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return configured shared origins with referencing site counts, or pass origin_id to include the referencing sites list.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List shared origin pool entries or inspect one origin",
+                "operationId": "openflare_origin_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal origin record ID for referencing site details",
+                        "name": "origin_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.OriginList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "origin list",
+                    "effect": "read",
+                    "parameters": {
+                        "origin_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Register a reusable origin address, or supply origin_id to update an existing entry and cascade address changes to referencing proxy routes.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or update a shared origin pool entry",
+                "operationId": "openflare_origin_save",
+                "parameters": [
+                    {
+                        "description": "Shared origin definition",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OriginSaveBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.OriginWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "origin save",
+                    "effect": "write",
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/origins/{origin_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Remove a shared origin entry. Deletion fails if any proxy route still references it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an unused shared origin pool entry",
+                "operationId": "openflare_origin_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Origin record ID from openflare_origin_list",
+                        "name": "origin_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.OriginDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "origin delete",
+                    "effect": "write",
+                    "parameters": {
+                        "origin_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return static Pages projects, or pass project_id for single-project detail (and set include_source=true to include auto-sync source configuration).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List static Pages projects or inspect one project and source",
+                "operationId": "openflare_pages_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal Pages project ID for single-project detail",
+                        "name": "project_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include auto-sync source configuration when project_id is provided",
+                        "name": "include_source",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesProjectList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages list",
+                    "effect": "read",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Create a static Pages project (requiring name and slug), or supply project_id to partially update settings while preserving omitted fields.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or partially update a static Pages project",
+                "operationId": "openflare_pages_save",
+                "parameters": [
+                    {
+                        "description": "Pages project settings",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PagesSaveBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages save",
+                    "effect": "write",
+                    "scope": "pages:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete an unbound static Pages project and clean up its deployment artifacts.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete a static Pages project",
+                "operationId": "openflare_pages_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesProjectDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages delete",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}/deployments": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return deployment versions created for a static Pages project.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List deployments of a Pages project",
+                "operationId": "openflare_pages_deployments_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages deployments",
+                    "effect": "read",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:read"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}/deployments/from-url": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Download an archive from url and create a new deployment version for the Pages project.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Import a Pages deployment package from a URL",
+                "operationId": "openflare_pages_deployment_from_url",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Remote archive URL",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentURLBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages deployment-from-url",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}/deployments/{deployment_id}/action": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Promote a historical Pages deployment revision as active (action=activate) or remove an inactive historical revision (action=delete).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Activate or delete a static Pages deployment revision",
+                "operationId": "openflare_pages_deployment_action",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Decimal deployment ID",
+                        "name": "deployment_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Deployment lifecycle action",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentActionBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentActionResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages deployment-action",
+                    "effect": "write",
+                    "parameters": {
+                        "deployment_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}/source": {
+            "patch": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Save remote URL or GitHub Release synchronization settings for a Pages project.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Configure Pages project auto-sync source",
+                "operationId": "openflare_pages_source_update",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Source synchronization configuration",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PagesSourceBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesSourceUpdateResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages source-update",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:write"
+                }
+            }
+        },
+        "/api/v1/automation/pages/{project_id}/source/action": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Dispatch an asynchronous check or synchronization task for a configured Pages source.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Trigger check or sync for a Pages source",
+                "operationId": "openflare_pages_source_action",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal Pages project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Source action parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PagesSourceActionBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PagesSourceActionReceipt"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "pages source-action",
+                    "effect": "write",
+                    "parameters": {
+                        "project_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "pages:write"
+                }
+            }
+        },
         "/api/v1/automation/performance": {
             "get": {
                 "security": [
@@ -7598,14 +11407,14 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Read policy IDs, effective values, affected nodes, and parameter types, defaults, ranges or choices. Nodes without an explicit policy inherit the policy marked is_default.",
+                "description": "Return existing performance policies, node assignments, and allowed tuning parameters before updating a policy.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List OpenFlare Edge performance policies and parameter definitions",
+                "summary": "List OpenFlare Edge performance policies, nodes, and parameter constraints",
                 "operationId": "openflare_performance_list",
                 "responses": {
                     "200": {
@@ -7658,14 +11467,14 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/v1/automation/performance/{policy_id}/parameter": {
+        "/api/v1/automation/performance/{policy_id}": {
             "patch": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Update exactly one parameter of an existing policy and preserve all others. Use openflare_performance_list to identify the policy, affected nodes, and valid values. Editing the default policy affects every unassigned OpenFlare Edge node. The result confirms controller storage, not node application.",
+                "description": "Rename or override any subset of performance parameters on an existing policy while preserving omitted parameters. Editing the default policy affects every unassigned OpenFlare Edge node.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7675,8 +11484,8 @@ const docTemplate = `{
                 "tags": [
                     "automation"
                 ],
-                "summary": "Change one OpenFlare Edge performance policy parameter",
-                "operationId": "openflare_performance_set",
+                "summary": "Partially update an OpenFlare Edge performance policy",
+                "operationId": "openflare_performance_update",
                 "parameters": [
                     {
                         "type": "string",
@@ -7686,12 +11495,12 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "One parameter key and value",
+                        "description": "Partial performance policy update",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.SetPerformanceBody"
+                            "$ref": "#/definitions/apps_openflare_automation.PerformanceUpdateBody"
                         }
                     }
                 ],
@@ -7707,7 +11516,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.PerformanceWriteResult"
+                                            "$ref": "#/definitions/apps_openflare_automation.PerformancePolicySaved"
                                         }
                                     }
                                 }
@@ -7752,9 +11561,118 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "performance set",
+                    "cli": "performance update",
                     "effect": "write",
                     "parameters": {
+                        "policy_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "performance:write"
+                }
+            }
+        },
+        "/api/v1/automation/performance/{policy_id}/assign": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Replace the set of edge nodes explicitly bound to a non-default performance policy.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Assign an Edge performance policy to edge nodes",
+                "operationId": "openflare_performance_assign",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Performance policy record ID from openflare_performance_list",
+                        "name": "policy_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Selected edge node IDs",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.PerformanceAssignBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.PerformancePolicyAssigned"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "performance assign",
+                    "effect": "write",
+                    "parameters": {
+                        "node_ids": {
+                            "maxItems": 1000,
+                            "minItems": 0
+                        },
                         "policy_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         }
@@ -7770,7 +11688,7 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Return all ICMP, TCP, and HTTP latency probe tasks ordered by display weight, including bound node registration identifiers and default_on auto-binding flags. This operation is read-only.",
+                "description": "Return all ICMP, TCP, and HTTP latency probe tasks ordered by display weight, including bound node registration identifiers and default_on auto-binding flags.",
                 "produces": [
                     "application/json"
                 ],
@@ -7835,7 +11753,7 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Create an ICMP, TCP, or HTTP latency probe task targeting the specified edge nodes and immediately reload the controller probe scheduler. Use node_id values from openflare_node_list in clients.",
+                "description": "Create an ICMP, TCP, or HTTP latency probe task, or supply task_id to replace an existing probe task and reload the controller probe scheduler. Use node_id values from openflare_node_list in clients.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7845,8 +11763,8 @@ const docTemplate = `{
                 "tags": [
                     "automation"
                 ],
-                "summary": "Create a latency probe task",
-                "operationId": "openflare_ping_task_create",
+                "summary": "Create or update a latency probe task",
+                "operationId": "openflare_ping_task_save",
                 "parameters": [
                     {
                         "description": "Latency probe task configuration",
@@ -7909,105 +11827,12 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "ping create",
+                    "cli": "ping save",
                     "effect": "write",
                     "parameters": {
                         "clients": {
                             "maxItems": 200,
                             "minItems": 0
-                        }
-                    },
-                    "scope": "ping:write"
-                }
-            }
-        },
-        "/api/v1/automation/ping-tasks/order": {
-            "post": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Update display weights of latency probe tasks according to the supplied ordered list of decimal task IDs.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Reorder latency probe tasks",
-                "operationId": "openflare_ping_task_reorder",
-                "parameters": [
-                    {
-                        "description": "Ordered decimal ping task IDs",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.PingTaskReorderBody"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.PingTaskList"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "ping reorder",
-                    "effect": "write",
-                    "parameters": {
-                        "task_ids": {
-                            "maxItems": 200,
-                            "minItems": 1
                         }
                     },
                     "scope": "ping:write"
@@ -8093,107 +11918,6 @@ const docTemplate = `{
                     "cli": "ping delete",
                     "effect": "write",
                     "parameters": {
-                        "task_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "ping:write"
-                }
-            },
-            "patch": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Replace the configuration and bound nodes of an existing latency probe task and reload the probe scheduler. Pass task_id from openflare_ping_task_list.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Update a latency probe task",
-                "operationId": "openflare_ping_task_update",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Decimal ping task ID from openflare_ping_task_list",
-                        "name": "task_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Updated latency probe task configuration",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.PingTaskBody"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.PingTaskSaved"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "ping update",
-                    "effect": "write",
-                    "parameters": {
-                        "clients": {
-                            "maxItems": 200,
-                            "minItems": 0
-                        },
                         "task_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         }
@@ -8289,7 +12013,7 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Create one enabled site with the specified unbound domain records and direct upstreams. Resolve domain_record_ids with openflare_domain_list. The result confirms controller storage only; check node status after synchronization. DNS is unchanged.",
+                "description": "Create a website with bound domain records using direct upstreams (or origin_id), or an Edge Compute, Pages, or Tunnel backend. DNS is unchanged.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8299,7 +12023,7 @@ const docTemplate = `{
                 "tags": [
                     "automation"
                 ],
-                "summary": "Create an enabled direct reverse-proxy website",
+                "summary": "Create a direct, compute, pages, or tunnel website",
                 "operationId": "openflare_site_create",
                 "parameters": [
                     {
@@ -8494,6 +12218,289 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/automation/sites/{site_id}": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Read one site's domain bindings, upstream target IDs, reverse proxy settings, rate limits, authentication mode, and independent PoW and WAF bindings (when permitted by security:read). Credentials and header values are omitted.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Get full website details and reverse proxy settings",
+                "operationId": "openflare_site_get",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Site record ID from openflare_site_list",
+                        "name": "site_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SiteFullDetail"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "site get",
+                    "effect": "read",
+                    "parameters": {
+                        "site_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:read"
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete the selected proxy route and release its bound domain records.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete a website and unbind its domains",
+                "operationId": "openflare_site_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Site record ID from openflare_site_list",
+                        "name": "site_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SiteDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "site delete",
+                    "effect": "write",
+                    "parameters": {
+                        "site_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Atomically apply any subset of website updates: rename, add or replace domain bindings, switch upstreams/origin/app targets, or update HTTPS, HTTP/2, redirect, cache, custom headers, and rate limits.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Partially update a website's routing, upstreams, or settings",
+                "operationId": "openflare_site_update",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Site record ID from openflare_site_list",
+                        "name": "site_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Partial website routing or proxy settings update",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.UpdateSiteBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SiteWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "site update",
+                    "effect": "write",
+                    "parameters": {
+                        "cache_rules": {
+                            "maxItems": 256,
+                            "minItems": 0
+                        },
+                        "custom_headers": {
+                            "maxItems": 64,
+                            "minItems": 0
+                        },
+                        "site_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            }
+        },
         "/api/v1/automation/sites/{site_id}/auth": {
             "patch": {
                 "security": [
@@ -8599,202 +12606,14 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/v1/automation/sites/{site_id}/domains/{domain_record_id}": {
-            "post": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Bind one domain to a site without removing its other domains. An existing binding to another site is rejected. HTTPS sites require a covering certificate on the domain. DNS is unchanged.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Add a registered hostname to an existing website",
-                "operationId": "openflare_site_bind_domain",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Site record ID from openflare_site_list",
-                        "name": "site_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Hostname record ID from openflare_domain_list",
-                        "name": "domain_record_id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.DomainBindingResult"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "site bind-domain",
-                    "effect": "write",
-                    "parameters": {
-                        "domain_record_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        },
-                        "site_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "sites:write"
-                }
-            }
-        },
         "/api/v1/automation/sites/{site_id}/pow": {
-            "get": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Read challenge settings for the selected website. An unconfigured website returns disabled defaults. WAF flow PoW nodes are configured separately.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Read a website's independent PoW policy",
-                "operationId": "openflare_site_get_pow",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Site record ID from openflare_site_list",
-                        "name": "site_id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.SitePoW"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "site get-pow",
-                    "effect": "read",
-                    "parameters": {
-                        "site_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "security:read"
-                }
-            },
             "patch": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Enable or disable the website's challenge. Omit config to keep the existing settings or use defaults on first setup. To edit parameters, read the current config and submit a full replacement. WAF flow bindings are preserved.",
+                "description": "Enable or disable the website's challenge. Omit config to keep the existing settings or use defaults on first setup. To edit parameters, inspect openflare_site_get and submit a full replacement. WAF flow bindings are preserved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8892,99 +12711,14 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/v1/automation/sites/{site_id}/settings": {
-            "get": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Read the selected site's proxy settings, configured limits, and authentication mode. Header values, credentials, and signing keys are omitted. Use openflare_site_list to resolve a site ID.",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Read website reverse proxy and authentication settings",
-                "operationId": "openflare_site_get_settings",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Site record ID from openflare_site_list",
-                        "name": "site_id",
-                        "in": "path",
-                        "required": true
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.SiteSettings"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "site get-settings",
-                    "effect": "read",
-                    "parameters": {
-                        "site_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "sites:read"
-                }
-            },
+        "/api/v1/automation/sites/{site_id}/waf": {
             "patch": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Change only the supplied fields, including HTTPS, HTTP/2, redirection, caching, response headers and rate limits. Use openflare_site_set_upstreams for upstream changes. The result confirms controller storage.",
+                "description": "Supply flow_ids to replace a website's ordered non-global WAF flow bindings atomically, or supply add_flow_id or remove_flow_id to adjust a single binding. Enabled global flows apply independently.",
                 "consumes": [
                     "application/json"
                 ],
@@ -8994,225 +12728,7 @@ const docTemplate = `{
                 "tags": [
                     "automation"
                 ],
-                "summary": "Update reverse proxy settings and limits for one website",
-                "operationId": "openflare_site_patch_settings",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Site record ID from openflare_site_list",
-                        "name": "site_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Partial reverse proxy settings",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.SettingsPatch"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.SiteSaved"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "site patch-settings",
-                    "effect": "write",
-                    "parameters": {
-                        "cache_rules": {
-                            "maxItems": 256,
-                            "minItems": 0
-                        },
-                        "custom_headers": {
-                            "maxItems": 64,
-                            "minItems": 0
-                        },
-                        "site_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "sites:write"
-                }
-            }
-        },
-        "/api/v1/automation/sites/{site_id}/upstreams": {
-            "patch": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Replace all direct upstream URLs for the selected site. Use openflare_site_list to read current URLs and decide which to retain. This detaches the previous shared origin record without changing other sites. Domain, frontend HTTPS, caching and authentication settings are preserved. Tunnel and Pages sites are rejected.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Replace the upstream URLs of one direct website",
-                "operationId": "openflare_site_set_upstreams",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Site record ID from openflare_site_list",
-                        "name": "site_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Replacement direct upstreams",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.SetUpstreamsBody"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.SiteWriteResult"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "site set-upstreams",
-                    "effect": "write",
-                    "parameters": {
-                        "site_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "sites:write"
-                }
-            }
-        },
-        "/api/v1/automation/sites/{site_id}/waf/{flow_id}": {
-            "patch": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Append one existing non-global WAF flow or remove its binding. Other flows retain their order. A disabled flow remains disabled. Pass flow_id from openflare_waf_list, not an attack protection group ID.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Bind or unbind one WAF flow on a website",
+                "summary": "Bind, unbind, or replace WAF flows on a website",
                 "operationId": "openflare_site_set_waf",
                 "parameters": [
                     {
@@ -9223,19 +12739,12 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "type": "string",
-                        "description": "WAF flow ID from openflare_waf_list",
-                        "name": "flow_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Whether the flow should be bound",
+                        "description": "WAF binding change (provide exactly one of flow_ids, add_flow_id, or remove_flow_id)",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.SiteWAFBody"
+                            "$ref": "#/definitions/apps_openflare_automation.SiteSetWAFBody"
                         }
                     }
                 ],
@@ -9251,7 +12760,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.SiteSaved"
+                                            "$ref": "#/definitions/apps_openflare_automation.SiteWAFFlowsResult"
                                         }
                                     }
                                 }
@@ -9299,14 +12808,1203 @@ const docTemplate = `{
                     "cli": "site set-waf",
                     "effect": "write",
                     "parameters": {
-                        "flow_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
+                        "flow_ids": {
+                            "maxItems": 100,
+                            "minItems": 0
                         },
                         "site_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         }
                     },
                     "scope": "security:write"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/instances": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List embedded and standalone SmartDNS instances without exposing worker access tokens.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List SmartDNS worker instances",
+                "operationId": "openflare_smartdns_instance_list",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns instances",
+                    "effect": "read",
+                    "scope": "dns:read"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/instances/control": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Execute quarantine on one SmartDNS instance (instance_record_id) or queue binary self-updates on selected standalone instances (instance_ids).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Quarantine a SmartDNS instance or trigger binary updates",
+                "operationId": "openflare_smartdns_instance_control",
+                "parameters": [
+                    {
+                        "description": "Instance control action and target parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceControlBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceControlResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns instance-control",
+                    "effect": "write",
+                    "scope": "dns:write"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/overview": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return instance online totals, QPS, latency percentiles, cache hit ratios, and time-series data.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Get SmartDNS cluster overview",
+                "operationId": "openflare_smartdns_overview",
+                "parameters": [
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Filter timeseries by SmartDNS instance public ID",
+                        "name": "instance_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "1h",
+                            "6h",
+                            "24h",
+                            "7d"
+                        ],
+                        "type": "string",
+                        "default": "24h",
+                        "description": "Time window: 1h, 6h, 24h, or 7d",
+                        "name": "window",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSOverview"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns overview",
+                    "effect": "read",
+                    "scope": "dns:read"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/policies": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List all configured SmartDNS routing policies in priority order, or pass policy_id to read one policy and its compiled JDM model.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List SmartDNS routing policies or inspect one policy",
+                "operationId": "openflare_smartdns_policy_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal SmartDNS policy ID",
+                        "name": "policy_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSPolicyList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns policies",
+                    "effect": "read",
+                    "parameters": {
+                        "policy_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "dns:read"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/policies/{policy_id}/default": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Promote a SmartDNS routing policy as the cluster default policy.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Set default SmartDNS routing policy",
+                "operationId": "openflare_smartdns_policy_set_default",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal SmartDNS policy ID",
+                        "name": "policy_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSResourceState"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns policy-default",
+                    "effect": "write",
+                    "parameters": {
+                        "policy_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "dns:write"
+                }
+            }
+        },
+        "/api/v1/automation/smartdns/simulate": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Evaluate SmartDNS Geo/ASN detection, policy branches, and 4-stage node scoring for a client IP and domain.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Simulate SmartDNS routing resolution",
+                "operationId": "openflare_smartdns_simulate",
+                "parameters": [
+                    {
+                        "maxLength": 253,
+                        "minLength": 1,
+                        "type": "string",
+                        "description": "Target hostname to simulate",
+                        "name": "domain",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "A",
+                            "AAAA"
+                        ],
+                        "type": "string",
+                        "default": "A",
+                        "description": "DNS record type: A or AAAA (defaults to A)",
+                        "name": "qtype",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "description": "Simulated client IPv4 or IPv6 address",
+                        "name": "client_ip",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional explicit decimal policy_id to test against",
+                        "name": "policy_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Simulate EDNS Client Subnet presence",
+                        "name": "has_ecs",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.SmartDNSSimulateSummary"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "smartdns simulate",
+                    "effect": "read",
+                    "parameters": {
+                        "policy_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "dns:read"
+                }
+            }
+        },
+        "/api/v1/automation/topology": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return point-in-time topology nodes (edge, compute, connector) and observed/probed link latencies without credentials.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Get observed network topology snapshot",
+                "operationId": "openflare_topology_get",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TopologySnapshot"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "topology get",
+                    "effect": "read",
+                    "scope": "nettools:read"
+                }
+            }
+        },
+        "/api/v1/automation/tunnels": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "List logical tunnels (credentials omitted), optionally pass tunnel_id for connectors/leases/L4 services/routes, or set include_topology=true for global relay attachments.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List private-network tunnels, inspect one tunnel, or fetch mesh topology",
+                "operationId": "openflare_tunnel_list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Optional decimal tunnel record ID for detailed connectors and services",
+                        "name": "tunnel_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include global tunnel mesh topology when listing",
+                        "name": "include_topology",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel list",
+                    "effect": "read",
+                    "parameters": {
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:read"
+                }
+            }
+        },
+        "/api/v1/automation/tunnels/{tunnel_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete an unreferenced tunnel and its connector leases.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete a logical private-network tunnel",
+                "operationId": "openflare_tunnel_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal tunnel record ID",
+                        "name": "tunnel_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel delete",
+                    "effect": "write",
+                    "parameters": {
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:write"
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Update tunnel configuration, increment config_revision, and notify connected connectors.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Update a logical private-network tunnel",
+                "operationId": "openflare_tunnel_update",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal tunnel record ID",
+                        "name": "tunnel_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Updated tunnel parameters",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.TunnelBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel update",
+                    "effect": "write",
+                    "parameters": {
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:write"
+                }
+            }
+        },
+        "/api/v1/automation/tunnels/{tunnel_id}/control": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Execute an immediate lifecycle action on a logical tunnel: quarantine (isolate \u0026 disconnect), update_binary (push connector upgrade), or revoke_connector (permanently revoke connector_id).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Control a tunnel: quarantine, update connector binary, or revoke connector",
+                "operationId": "openflare_tunnel_control",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal tunnel record ID",
+                        "name": "tunnel_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Tunnel control action",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.TunnelControlBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelControlResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel control",
+                    "effect": "write",
+                    "parameters": {
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:write"
+                }
+            }
+        },
+        "/api/v1/automation/tunnels/{tunnel_id}/services": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Expose a private TCP/UDP target port on an edge node through a tunnel, or pass service_id to update an existing L4 service.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or update an L4 tunnel forwarding service",
+                "operationId": "openflare_tunnel_service_save",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal tunnel record ID",
+                        "name": "tunnel_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "L4 service definition",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.TunnelServiceSaveBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelServiceWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel service-save",
+                    "effect": "write",
+                    "parameters": {
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:write"
+                }
+            }
+        },
+        "/api/v1/automation/tunnels/{tunnel_id}/services/{service_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Remove an L4 TCP/UDP exposed service from a tunnel.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an L4 tunnel forwarding service",
+                "operationId": "openflare_tunnel_service_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Decimal tunnel record ID",
+                        "name": "tunnel_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Decimal L4 tunnel service ID",
+                        "name": "service_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.TunnelDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "tunnel service-delete",
+                    "effect": "write",
+                    "parameters": {
+                        "service_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "tunnel_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "tunnels:write"
                 }
             }
         },
@@ -9382,7 +14080,7 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Create a group for use in WAF security check nodes. This operation does not attach the group to a flow or a site.",
+                "description": "Create an attack protection group, or supply group_id to update an existing group used in WAF security check nodes. Omitted categories are disabled; block_threshold (1-1000, default 70) is preserved on update when omitted; omit rule_overrides to preserve existing per-rule settings or pass {} to clear them.",
                 "consumes": [
                     "application/json"
                 ],
@@ -9392,16 +14090,16 @@ const docTemplate = `{
                 "tags": [
                     "automation"
                 ],
-                "summary": "Create an attack protection rule group",
-                "operationId": "openflare_attack_group_create",
+                "summary": "Create or update an attack protection rule group",
+                "operationId": "openflare_attack_group_save",
                 "parameters": [
                     {
-                        "description": "Attack protection group",
+                        "description": "Attack protection group settings",
                         "name": "body",
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_waf.AttackGroupInput"
+                            "$ref": "#/definitions/apps_openflare_automation.AttackGroupSaveBody"
                         }
                     }
                 ],
@@ -9462,35 +14160,125 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "attack-group create",
+                    "cli": "attack-group save",
                     "effect": "write",
                     "scope": "security:write"
                 }
             }
         },
-        "/api/v1/automation/waf/attack-groups/{group_id}": {
-            "delete": {
+        "/api/v1/automation/waf/attack-logs": {
+            "get": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Delete the selected group. Deletion is rejected while any WAF flow references it, including disabled and global flows.",
+                "description": "Read aggregated WAF attack events (view=events), individual inspection logs (view=logs), or the redacted captured HTTP request preview for one log record (view=request with log_id, node_id, and logged_at).",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Delete an unused attack protection rule group",
-                "operationId": "openflare_attack_group_delete",
+                "summary": "Query WAF attack events, logs, or request preview",
+                "operationId": "openflare_waf_attack_logs",
                 "parameters": [
                     {
+                        "enum": [
+                            "events",
+                            "logs",
+                            "request"
+                        ],
                         "type": "string",
-                        "description": "Attack protection group ID from openflare_attack_group_list",
-                        "name": "group_id",
-                        "in": "path",
-                        "required": true
+                        "default": "events",
+                        "description": "Result view: events, logs, or request",
+                        "name": "view",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 1000000,
+                        "minimum": 0,
+                        "type": "integer",
+                        "default": 0,
+                        "description": "Zero-based page index",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 25,
+                        "description": "Records per page",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 128,
+                        "type": "string",
+                        "description": "Source IP filter",
+                        "name": "remote_addr",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 253,
+                        "type": "string",
+                        "description": "Hostname filter",
+                        "name": "host",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 64,
+                        "type": "string",
+                        "description": "Node registration ID filter (required when view=request)",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "all",
+                            "blocked",
+                            "observed"
+                        ],
+                        "type": "string",
+                        "description": "Filter by WAF action (all, blocked, observed)",
+                        "name": "action",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 35,
+                        "type": "string",
+                        "description": "Inclusive RFC3339 start timestamp",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 35,
+                        "type": "string",
+                        "description": "Exclusive RFC3339 end timestamp",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Match exact host and source IP",
+                        "name": "exact",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 20,
+                        "type": "string",
+                        "description": "Attack log record ID (required when view=request)",
+                        "name": "log_id",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 35,
+                        "type": "string",
+                        "description": "RFC3339 timestamp from logs view (required when view=request)",
+                        "name": "logged_at",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -9505,7 +14293,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.AttackGroupDeleted"
+                                            "$ref": "#/definitions/apps_openflare_automation.WAFAttackLogsOutput"
                                         }
                                     }
                                 }
@@ -9536,12 +14324,6 @@ const docTemplate = `{
                             "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -9550,117 +14332,9 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "attack-group delete",
-                    "effect": "write",
-                    "parameters": {
-                        "group_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "security:write"
-                }
-            },
-            "patch": {
-                "security": [
-                    {
-                        "AutomationBearer": []
-                    }
-                ],
-                "description": "Replace the name and category levels. Omitted categories are disabled. Omit rule_overrides to keep existing per-rule settings; an empty object clears them. Changes affect all WAF flows that use this group.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "automation"
-                ],
-                "summary": "Update an attack protection rule group",
-                "operationId": "openflare_attack_group_update",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "Attack protection group ID from openflare_attack_group_list",
-                        "name": "group_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "description": "Replacement group settings",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_waf.AttackGroupInput"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "allOf": [
-                                {
-                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.AttackGroupSaved"
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
-                        }
-                    }
-                },
-                "x-automation": {
-                    "cli": "attack-group update",
-                    "effect": "write",
-                    "parameters": {
-                        "group_id": {
-                            "pattern": "^[1-9][0-9]{0,18}$"
-                        }
-                    },
-                    "scope": "security:write"
+                    "cli": "waf attack-logs",
+                    "effect": "read",
+                    "scope": "security:read"
                 }
             }
         },
@@ -9671,20 +14345,26 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Discover existing WAF flows by name and ID. Supply site_id to read the site's explicit flow IDs in execution order. Enabled global flows apply independently of site bindings.",
+                "description": "Discover existing WAF flows by name and ID. Supply site_id to inspect a site's ordered flow IDs, or flow_id to return detailed flow metadata without raw visual graph payloads.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List WAF flows and optionally website bindings",
+                "summary": "List WAF flows or inspect one flow and site bindings",
                 "operationId": "openflare_waf_list",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Site record ID from openflare_site_list",
+                        "description": "Optional site record ID from openflare_site_list",
                         "name": "site_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional WAF flow ID for detailed metadata and site bindings",
+                        "name": "flow_id",
                         "in": "query"
                     }
                 ],
@@ -9742,6 +14422,9 @@ const docTemplate = `{
                     "cli": "waf list",
                     "effect": "read",
                     "parameters": {
+                        "flow_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
                         "site_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         }
@@ -9750,22 +14433,43 @@ const docTemplate = `{
                 }
             }
         },
-        "/api/v1/automation/waf/ip-groups": {
-            "get": {
+        "/api/v1/automation/waf/flows/{flow_id}": {
+            "patch": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Read IP group IDs, entry counts, flow reference counts, and synchronization status. Use openflare_ip_group_get to read the entries of a selected group.",
+                "description": "Update the display name and enabled state of a WAF flow without altering its rule graph.",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List WAF IP groups",
-                "operationId": "openflare_ip_group_list",
+                "summary": "Rename or toggle a WAF flow",
+                "operationId": "openflare_waf_update_meta",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "WAF flow ID from openflare_waf_list",
+                        "name": "flow_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Updated WAF flow metadata",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.WAFRuleMetaBody"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -9778,11 +14482,17 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupList"
+                                            "$ref": "#/definitions/apps_openflare_automation.WAFRuleWriteResult"
                                         }
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
                     "401": {
@@ -9803,6 +14513,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -9811,35 +14527,39 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "ip-group list",
-                    "effect": "read",
-                    "scope": "security:read"
+                    "cli": "waf update-meta",
+                    "effect": "write",
+                    "parameters": {
+                        "flow_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "security:write"
                 }
             }
         },
-        "/api/v1/automation/waf/ip-groups/{group_id}": {
+        "/api/v1/automation/waf/ip-groups": {
             "get": {
                 "security": [
                     {
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Return manual IP addresses and CIDRs, synchronized entries, and refresh status. Subscription URLs and source configurations are omitted.",
+                "description": "Read IP group IDs, entry counts, flow reference counts, and synchronization status, or pass group_id to return manual and synchronized entries without subscription URLs.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "Read entries of a WAF IP group",
-                "operationId": "openflare_ip_group_get",
+                "summary": "List WAF IP groups or inspect entries of one group",
+                "operationId": "openflare_ip_group_list",
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "IP group ID from openflare_ip_group_list",
+                        "description": "Optional IP group ID for manual and synchronized entry details",
                         "name": "group_id",
-                        "in": "path",
-                        "required": true
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -9854,7 +14574,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupDetails"
+                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupList"
                                         }
                                     }
                                 }
@@ -9893,7 +14613,7 @@ const docTemplate = `{
                     }
                 },
                 "x-automation": {
-                    "cli": "ip-group get",
+                    "cli": "ip-group list",
                     "effect": "read",
                     "parameters": {
                         "group_id": {
@@ -9901,6 +14621,522 @@ const docTemplate = `{
                         }
                     },
                     "scope": "security:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Create a manual, automatic, or subscription WAF IP group, or supply group_id to replace an existing group's configuration. Subscription URLs are write-only and omitted from reads.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or update a WAF IP group",
+                "operationId": "openflare_ip_group_save",
+                "parameters": [
+                    {
+                        "description": "WAF IP group configuration",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.IPGroupWriteBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "ip-group save",
+                    "effect": "write",
+                    "scope": "security:write"
+                }
+            }
+        },
+        "/api/v1/automation/waf/ip-groups/{group_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete a WAF IP group. Fails with conflict while any WAF flow references it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an unused WAF IP group",
+                "operationId": "openflare_ip_group_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "IP group ID from openflare_ip_group_list",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "ip-group delete",
+                    "effect": "write",
+                    "parameters": {
+                        "group_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "security:write"
+                }
+            }
+        },
+        "/api/v1/automation/waf/ip-groups/{group_id}/sync": {
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Execute an immediate refresh of an automatic or subscription WAF IP group. Manual groups are rejected.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Synchronize an automatic or subscription WAF IP group",
+                "operationId": "openflare_ip_group_sync",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "IP group ID from openflare_ip_group_list",
+                        "name": "group_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.IPGroupSyncOutput"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "ip-group sync",
+                    "effect": "write",
+                    "parameters": {
+                        "group_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "security:write"
+                }
+            }
+        },
+        "/api/v1/automation/waf/whitelist": {
+            "get": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Return all global host-and-path exemptions that bypass WAF flows.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "List global WAF request whitelist rules",
+                "operationId": "openflare_whitelist_list",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.WhitelistList"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "whitelist list",
+                    "effect": "read",
+                    "scope": "security:read"
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Create a host and path exemption rule, or supply entry_id to replace an existing global WAF whitelist rule.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Create or update a global WAF request whitelist rule",
+                "operationId": "openflare_whitelist_save",
+                "parameters": [
+                    {
+                        "description": "Whitelist rule",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.WhitelistSaveBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.WhitelistWriteResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "whitelist save",
+                    "effect": "write",
+                    "scope": "security:write"
+                }
+            }
+        },
+        "/api/v1/automation/waf/whitelist/{entry_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Remove a global WAF request whitelist rule by ID.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete a global WAF request whitelist rule",
+                "operationId": "openflare_whitelist_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Whitelist entry ID from openflare_whitelist_list",
+                        "name": "entry_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.WhitelistDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "whitelist delete",
+                    "effect": "write",
+                    "parameters": {
+                        "entry_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "security:write"
                 }
             }
         },
@@ -9911,21 +15147,27 @@ const docTemplate = `{
                         "AutomationBearer": []
                     }
                 ],
-                "description": "Resolve a registered root domain to its zone_id before adding hostnames. Omit root_domain to list all zones.",
+                "description": "Resolve a registered root domain to its zone_id, or supply zone_id to include its domain records overview.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "automation"
                 ],
-                "summary": "List registered root domains",
+                "summary": "List registered root domains or inspect one Zone",
                 "operationId": "openflare_zone_list",
                 "parameters": [
                     {
                         "maxLength": 253,
                         "type": "string",
-                        "description": "Exact registered root domain; omit to list all zones",
+                        "description": "Exact registered root domain filter",
                         "name": "root_domain",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Optional Zone record ID to include overview and registered hostnames",
+                        "name": "zone_id",
                         "in": "query"
                     }
                 ],
@@ -9982,6 +15224,11 @@ const docTemplate = `{
                 "x-automation": {
                     "cli": "zone list",
                     "effect": "read",
+                    "parameters": {
+                        "zone_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
                     "scope": "sites:read"
                 }
             },
@@ -10073,6 +15320,99 @@ const docTemplate = `{
                 "x-automation": {
                     "cli": "zone create",
                     "effect": "write",
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/zones/{zone_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete a Zone record. Fails with conflict if any domain records still exist under the Zone.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an empty Zone",
+                "operationId": "openflare_zone_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Zone record ID from openflare_zone_list",
+                        "name": "zone_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.ZoneDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "zone delete",
+                    "effect": "write",
+                    "parameters": {
+                        "zone_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
                     "scope": "sites:write"
                 }
             }
@@ -10260,6 +15600,225 @@ const docTemplate = `{
                     "effect": "write",
                     "parameters": {
                         "certificate_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "zone_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            }
+        },
+        "/api/v1/automation/zones/{zone_id}/domains/{domain_record_id}": {
+            "delete": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Delete a domain record from a Zone. Fails if the domain is currently bound to any site.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Delete an unbound domain record",
+                "operationId": "openflare_domain_delete",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Zone record ID from openflare_zone_list",
+                        "name": "zone_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Domain record ID from openflare_domain_list",
+                        "name": "domain_record_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.DomainDeleted"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "domain delete",
+                    "effect": "write",
+                    "parameters": {
+                        "domain_record_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        },
+                        "zone_id": {
+                            "pattern": "^[1-9][0-9]{0,18}$"
+                        }
+                    },
+                    "scope": "sites:write"
+                }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "AutomationBearer": []
+                    }
+                ],
+                "description": "Update the hostname or associated TLS certificate ID for a domain under a Zone.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "automation"
+                ],
+                "summary": "Update hostname or certificate on a domain record",
+                "operationId": "openflare_domain_update",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Zone record ID from openflare_zone_list",
+                        "name": "zone_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Domain record ID from openflare_domain_list",
+                        "name": "domain_record_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Updated hostname and certificate binding",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.UpdateDomainBody"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_automation.DomainSummary"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/apps_openflare_automation.OperationResponse"
+                        }
+                    }
+                },
+                "x-automation": {
+                    "cli": "domain update",
+                    "effect": "write",
+                    "parameters": {
+                        "certificate_id": {
+                            "pattern": "^([1-9][0-9]{0,18})?$"
+                        },
+                        "domain_record_id": {
                             "pattern": "^[1-9][0-9]{0,18}$"
                         },
                         "zone_id": {
@@ -10737,6 +16296,558 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/d/access-logs/incidents": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "按连续安全命中聚合攻击事件",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "1 至 24 小时，默认 1",
+                        "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "可复用上一页的 UTC 截止时间",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "ongoing 或 ended，省略返回全部",
+                        "name": "state",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码，从 0 开始",
+                        "name": "p",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数，最多 200",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.incidentPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/intelligence": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查询情报中心设置、检测进度及最近发现",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.intelligenceStatus"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/intelligence/pause": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "暂停 IP 批量分析与评分任务",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/intelligence/replay": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "重新分析近 30 天保留的请求",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/intelligence/start": {
+            "post": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "启动或恢复 IP 批量分析与评分任务",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/intelligence/trend": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "按时段查询完成评分的不同来源 IP 数量",
+                "parameters": [
+                    {
+                        "enum": [
+                            1,
+                            6,
+                            24
+                        ],
+                        "type": "integer",
+                        "default": 1,
+                        "description": "时间范围（小时）",
+                        "name": "hours",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "type": "array",
+                                            "items": {
+                                                "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_security.AssessmentPoint"
+                                            }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/ip-profiles": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查询 IP 访问画像、当前分组与评分状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "IP 地址或 CIDR",
+                        "name": "remote_addr",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "all、observed、blocked，省略时统计全部请求",
+                        "name": "waf_action",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "1 至 720 小时，默认 24",
+                        "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上一页返回的截止时间",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码，从 0 开始",
+                        "name": "p",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数，最多 200",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.ipProfilePage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/ip-profiles/stats": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "IP 画像的访问趋势与热门主机和路径",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "清单中的单个 IP，精确匹配",
+                        "name": "remote_addr",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "all、observed、blocked，省略时统计全部请求",
+                        "name": "waf_action",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "1 至 720 小时，默认 24",
+                        "name": "hours",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "清单返回的截止时间",
+                        "name": "until",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.profileStats"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/d/access-logs/ip-summary": {
             "get": {
                 "security": [
@@ -11047,7 +17158,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "返回访问日志明细的汇总指标、趋势和排行。PostgreSQL / SQLite 另返回窗口内完整 UTC 日期的归档请求统计。需要管理员权限。",
+                "description": "返回访问日志汇总指标、趋势与 Top 排行，需要管理员权限",
                 "produces": [
                     "application/json"
                 ],
@@ -11130,6 +17241,449 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "内部错误",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/requests": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "仅管理员会话。默认最近一小时，时间窗最长 31 天。精确请求或事件 ID 未指定时间且未筛规则或有效详情时可跨保留期查询；只有精确定位时返回检测事件和裁决摘要。详情内容必须另行通过审计接口读取。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查询统一请求日志",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "精确域名，不和 host 前缀同时使用",
+                        "name": "exact_host",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "请求记录的站点路由 ID，0 表示未知",
+                        "name": "site_route_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "请求 ID",
+                        "name": "request_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "检测事件 ID",
+                        "name": "event_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "原始方法",
+                        "name": "http_method",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "防护结果：all、none、blocked、observed",
+                        "name": "waf_action",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "检测规则 ID",
+                        "name": "rule_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "按当前过滤条件查询请求与命中趋势，精确 ID 查询不返回趋势",
+                        "name": "trend",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "采集状态或 available（存在未到期行）",
+                        "name": "detail_state",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "节点 ID",
+                        "name": "node_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "来源地址精确匹配",
+                        "name": "remote_addr",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "主机前缀",
+                        "name": "host",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "路径前缀",
+                        "name": "path",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "HTTP 状态码",
+                        "name": "status_code",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "起始时间 RFC3339（包含）",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "结束时间 RFC3339（不含）",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "从 0 开始，最多 10000",
+                        "name": "p",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页最多 200",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.requestPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/site-posture": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查询启用站点近一小时的安全命中和当前事件",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "页码，从 0 开始",
+                        "name": "p",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页条数，最多 200",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.sitePosturePage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/temporal-evidence": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查询单个来源的时序检测线索",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "单个来源 IP",
+                        "name": "remote_addr",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "触发时间下界，默认截止前 31 天",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "触发时间和首次可用时间的截止时刻，默认当前",
+                        "name": "until",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "站点 ID，与 exact_host 一起使用",
+                        "name": "site_route_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "站点主机名",
+                        "name": "exact_host",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "关联请求 ID，需要同时指定站点和主机名",
+                        "name": "request_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上一页最后一条记录的 end",
+                        "name": "before",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上一页最后一条记录的 evidence_id",
+                        "name": "before_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.temporalPage"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/d/access-logs/{request_id}/detail": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-observability"
+                ],
+                "summary": "查看请求头与正文的受控详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "32 位小写十六进制请求 ID",
+                        "name": "request_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_observability.requestDetailView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -13731,6 +20285,14 @@ const docTemplate = `{
                     "openflare-dashboard"
                 ],
                 "summary": "获取仪表盘概览",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "统计时间范围（24、72 或 168 小时，默认 24）",
+                        "name": "hours",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "仪表盘概览",
@@ -13784,7 +20346,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "通过 SSE 分别发送 overview 和 pressure 事件，每分钟更新。hours 和 hosts 只筛选 pressure。section-error 的数据为出错的事件名称。",
+                "description": "通过 SSE 分别发送 overview 和 pressure 事件，每分钟更新。hours 控制整体看板统计窗口（24、72 或 168 小时，并自适应请求压力分桶粒度），hosts 仅筛选 pressure。section-error 的数据为出错的事件名称。",
                 "produces": [
                     "text/event-stream"
                 ],
@@ -13795,7 +20357,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "请求压力统计范围（24 或 72 小时，默认 24）",
+                        "description": "统计时间范围（24、72 或 168 小时，默认 24）",
                         "name": "hours",
                         "in": "query"
                     },
@@ -17033,7 +23595,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "向指定节点下发 OpenResty 重启指令，需要管理员权限",
+                "description": "向指定节点下发 OpenFlare Edge 重启指令，需要管理员权限",
                 "produces": [
                     "application/json"
                 ],
@@ -18918,7 +25480,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure 分别控制内网访问和证书验证。不创建持久部署源。",
+                "description": "已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源",
                 "consumes": [
                     "application/json"
                 ],
@@ -20980,6 +27542,55 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/d/remote-exec/status": {
+            "get": {
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "description": "返回服务端启动配置是否允许远程命令执行以及当前是否处于只读演示模式，需要管理员权限",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "openflare-exec"
+                ],
+                "summary": "获取远程执行功能状态",
+                "responses": {
+                    "200": {
+                        "description": "远程执行状态",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/apps_openflare_exec.StatusView"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "未登录",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "404": {
+                        "description": "无权限",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/d/remote-exec/tasks": {
             "get": {
                 "security": [
@@ -20998,7 +27609,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "返回数量上限（默认 50，最大 200）",
+                        "description": "返回数量上限（默认 20，最大 20）",
                         "name": "limit",
                         "in": "query"
                     }
@@ -23202,7 +29813,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/model.TLSCertificate"
+                                            "$ref": "#/definitions/apps_openflare_tls.CertificateDetailView"
                                         }
                                     }
                                 }
@@ -25051,7 +31662,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "可按类别配置防护等级。rule_overrides 以规则 ID 为键，支持 off（关闭）、enabled（开启）、observe（记录），优先于类别等级。",
+                "description": "可按类别配置防护等级、拦截阈值（1-1000，默认 70）及单规则覆盖。rule_overrides 以规则 ID 为键，支持 off（关闭）、enabled（开启）、observe（记录），优先于类别等级。",
                 "tags": [
                     "openflare-waf"
                 ],
@@ -25120,7 +31731,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "替换规则组等级配置，省略的类别按禁用处理。rule_overrides 支持 off、enabled、observe；省略字段时保留已有逐条设置，传入空对象时清空。",
+                "description": "替换规则组等级配置，省略的类别按禁用处理。block_threshold 为 1-1000（默认 70），省略时保留原阈值。rule_overrides 支持 off、enabled、observe；省略字段时保留已有逐条设置，传入空对象时清空。",
                 "tags": [
                     "openflare-waf"
                 ],
@@ -25627,6 +32238,15 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "enum": [
+                            "countries"
+                        ],
+                        "type": "string",
+                        "description": "传 countries 包含本地 GeoIP 数据库可确认的成员国家代码",
+                        "name": "include",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -25796,6 +32416,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "记录不存在",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
+                        }
+                    },
+                    "409": {
+                        "description": "同步期间 IP 组已更新",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -30530,12 +37156,6 @@ const docTemplate = `{
                 "update_available": {
                     "type": "boolean"
                 },
-                "upgrade_error": {
-                    "type": "string"
-                },
-                "upgrade_in_progress": {
-                    "type": "boolean"
-                },
                 "upstream_repository": {
                     "type": "string"
                 }
@@ -30856,6 +37476,16 @@ const docTemplate = `{
         "apps_openflare_agent.HeartbeatResponse": {
             "type": "object",
             "properties": {
+                "access_detail_scope": {
+                    "description": "security_v1 permits filtered security attachments for at most 30 seconds; absent revokes.",
+                    "type": "string"
+                },
+                "access_log_receipts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "agent_settings": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.AgentSettings"
                 },
@@ -30880,33 +37510,8 @@ const docTemplate = `{
                 "config": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.ConfigManifest"
                 },
-                "node": {
-                    "$ref": "#/definitions/model.OpenFlareNode"
-                }
-            }
-        },
-        "apps_openflare_agent.RegistrationResponseDocs": {
-            "type": "object",
-            "properties": {
-                "access_token": {
-                    "type": "string"
-                },
-                "agent_token": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "node_id": {
-                    "type": "string"
-                }
-            }
-        },
-        "apps_openflare_agent.archiveSeedResponse": {
-            "type": "object",
-            "properties": {
-                "granted": {
-                    "type": "boolean"
+                "schema_version": {
+                    "type": "integer"
                 }
             }
         },
@@ -31006,9 +37611,26 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.AdminAuditPage": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_automation_internal_store.AuditEntry"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
         "apps_openflare_automation.AttackGroup": {
             "type": "object",
             "properties": {
+                "block_threshold": {
+                    "type": "integer"
+                },
                 "group_id": {
                     "type": "string"
                 },
@@ -31029,17 +37651,6 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.AttackGroupDeleted": {
-            "type": "object",
-            "properties": {
-                "group_id": {
-                    "type": "string"
-                },
-                "state": {
-                    "type": "string"
-                }
-            }
-        },
         "apps_openflare_automation.AttackGroupList": {
             "type": "object",
             "properties": {
@@ -31051,6 +37662,45 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.AttackGroupSaveBody": {
+            "type": "object",
+            "required": [
+                "levels",
+                "name"
+            ],
+            "properties": {
+                "block_threshold": {
+                    "description": "Cumulative raw evidence threshold triggering block (1-1000, default 70). Omit on update to preserve existing threshold.",
+                    "type": "integer",
+                    "maximum": 1000,
+                    "minimum": 1
+                },
+                "group_id": {
+                    "description": "Optional decimal group ID; omit to create or supply to update an existing group.",
+                    "type": "string"
+                },
+                "levels": {
+                    "description": "Category-to-level map. Levels are off, observe, essential, balanced, or strict.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "description": "Display name for the attack protection group.",
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
+                },
+                "rule_overrides": {
+                    "description": "Decimal CRS rule IDs mapped to off, enabled, or observe. Omit to preserve existing overrides.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "apps_openflare_automation.AttackGroupSaved": {
             "type": "object",
             "properties": {
@@ -31058,6 +37708,112 @@ const docTemplate = `{
                     "$ref": "#/definitions/apps_openflare_automation.AttackGroup"
                 },
                 "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.CFGroupDetail": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.GroupItem"
+                },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.MemberItem"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.CFGroupItem": {
+            "type": "object",
+            "properties": {
+                "active_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "backup_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "default_proxied": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "member_count": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "primary_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "record_content": {
+                    "type": "string"
+                },
+                "record_type": {
+                    "type": "string"
+                },
+                "smartdns_policy_id": {
+                    "type": "integer"
+                },
+                "smartdns_policy_name": {
+                    "type": "string"
+                },
+                "smartdns_target_host": {
+                    "type": "string"
+                },
+                "target_mode": {
+                    "type": "string"
+                },
+                "ttl": {
+                    "description": "TTL 为 1 时自动，否则为 DNS-only 成员使用的秒数。",
+                    "type": "integer",
+                    "example": 1
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.CFGroupList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.CFGroupDetail"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.CFGroupItem"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.CFSyncBody": {
+            "type": "object",
+            "properties": {
+                "member_id": {
+                    "description": "Optional decimal member record ID; omit to synchronize all members in the group.",
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.CFSyncReceipt": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "task_id": {
                     "type": "string"
                 }
             }
@@ -31076,14 +37832,194 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.CertificateACMEBody": {
+            "type": "object",
+            "required": [
+                "name",
+                "primary_domain"
+            ],
+            "properties": {
+                "acme_account_id": {
+                    "description": "Optional ACME account record ID; omit to use the default ACME account.",
+                    "type": "string"
+                },
+                "auto_renew": {
+                    "description": "Whether automatic renewal is enabled.",
+                    "type": "boolean"
+                },
+                "certificate_id": {
+                    "description": "Optional decimal certificate ID; omit to issue a new ACME certificate or supply to update and reissue an existing ACME certificate.",
+                    "type": "string"
+                },
+                "disable_cname": {
+                    "description": "Disable CNAME delegation fallback during DNS-01 challenges.",
+                    "type": "boolean"
+                },
+                "dns1": {
+                    "description": "Primary DNS resolver override for propagation checks.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "dns2": {
+                    "description": "Secondary DNS resolver override for propagation checks.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "dns_account_id": {
+                    "description": "Optional DNS account record ID from openflare_dns_account_list for DNS-01 validation.",
+                    "type": "string"
+                },
+                "key_algorithm": {
+                    "description": "Key algorithm such as EC256, EC384, RSA2048, or RSA4096.",
+                    "type": "string",
+                    "maxLength": 32
+                },
+                "name": {
+                    "description": "Unique certificate display name.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "other_domains": {
+                    "description": "Comma-separated additional SAN domains or wildcards.",
+                    "type": "string",
+                    "maxLength": 2048
+                },
+                "primary_domain": {
+                    "description": "Primary domain covered by the certificate.",
+                    "type": "string",
+                    "maxLength": 253,
+                    "minLength": 1
+                },
+                "remark": {
+                    "description": "Optional operator note.",
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "skip_dns": {
+                    "description": "Skip local DNS propagation checks before ACME verification.",
+                    "type": "boolean"
+                }
+            }
+        },
+        "apps_openflare_automation.CertificateDeleted": {
+            "type": "object",
+            "properties": {
+                "certificate_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.CertificateDetail": {
+            "type": "object",
+            "properties": {
+                "acme_account_id": {
+                    "type": "string"
+                },
+                "apply_message": {
+                    "type": "string"
+                },
+                "auto_renew": {
+                    "type": "boolean"
+                },
+                "certificate_id": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "disable_cname": {
+                    "type": "boolean"
+                },
+                "dns_account_id": {
+                    "type": "string"
+                },
+                "key_algorithm": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "not_after": {
+                    "type": "string"
+                },
+                "not_before": {
+                    "type": "string"
+                },
+                "other_domains": {
+                    "type": "string"
+                },
+                "primary_domain": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "remark": {
+                    "type": "string"
+                },
+                "skip_dns": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
         "apps_openflare_automation.CertificateList": {
             "type": "object",
             "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.CertificateDetail"
+                },
                 "results": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/apps_openflare_automation.CertificateSummary"
                     }
+                }
+            }
+        },
+        "apps_openflare_automation.CertificateManualBody": {
+            "type": "object",
+            "required": [
+                "cert_pem",
+                "key_pem",
+                "name"
+            ],
+            "properties": {
+                "cert_pem": {
+                    "description": "X.509 certificate chain in PEM format.",
+                    "type": "string",
+                    "maxLength": 65536,
+                    "minLength": 1
+                },
+                "certificate_id": {
+                    "description": "Optional decimal certificate ID; omit to create a new certificate or supply to replace PEM material.",
+                    "type": "string"
+                },
+                "key_pem": {
+                    "description": "Matching private key in PEM format (write-only; never returned by tools).",
+                    "type": "string",
+                    "maxLength": 65536,
+                    "minLength": 1
+                },
+                "name": {
+                    "description": "Unique certificate display name.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "remark": {
+                    "description": "Optional operator note.",
+                    "type": "string",
+                    "maxLength": 500
                 }
             }
         },
@@ -31107,6 +38043,302 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.CertificateWriteResult": {
+            "type": "object",
+            "properties": {
+                "certificate": {
+                    "$ref": "#/definitions/apps_openflare_automation.CertificateDetail"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeDeployment": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "package_sha256": {
+                    "type": "string"
+                },
+                "package_size": {
+                    "type": "integer"
+                },
+                "project_id": {
+                    "type": "integer"
+                },
+                "runtime": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "source_ref": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeDeploymentImportBody": {
+            "type": "object",
+            "required": [
+                "source"
+            ],
+            "properties": {
+                "asset": {
+                    "description": "Exact release asset filename when source is github_release.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "repository": {
+                    "description": "GitHub repository (owner/repo) when source is github_release.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "source": {
+                    "description": "Artifact source kind: url or github_release.",
+                    "type": "string",
+                    "enum": [
+                        "url",
+                        "github_release"
+                    ]
+                },
+                "tag": {
+                    "description": "Optional release tag when source is github_release; omit to select latest release.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "url": {
+                    "description": "Public HTTPS package URL when source is url.",
+                    "type": "string",
+                    "maxLength": 4096
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeDeploymentList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.ComputeDeploymentView"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.ComputeDeploymentView"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeDeploymentView": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "package_retired": {
+                    "type": "boolean"
+                },
+                "package_sha256": {
+                    "type": "string"
+                },
+                "package_size": {
+                    "type": "integer"
+                },
+                "project_id": {
+                    "type": "integer"
+                },
+                "replicas": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_compute.Replica"
+                    }
+                },
+                "runtime": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "source_ref": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeMetricBucket": {
+            "type": "object",
+            "properties": {
+                "bucket_epoch": {
+                    "type": "integer"
+                },
+                "cancelled": {
+                    "type": "integer"
+                },
+                "cpu_micros": {
+                    "type": "integer"
+                },
+                "elapsed_micros": {
+                    "type": "integer"
+                },
+                "executions": {
+                    "type": "integer"
+                },
+                "failures": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeMetricList": {
+            "type": "object",
+            "properties": {
+                "hours": {
+                    "type": "integer"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.ComputeMetricBucket"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeProject": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "intent_revision": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "owner_user_id": {
+                    "type": "string",
+                    "example": ""
+                },
+                "stopped": {
+                    "type": "boolean"
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_compute.Target"
+                    }
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeProjectBody": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "name": {
+                    "description": "Application name (1 to 128 characters).",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeProjectDeleted": {
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeProjectList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.ComputeProject"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.ComputeProject"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeReleaseBody": {
+            "type": "object",
+            "required": [
+                "action",
+                "intent_revision"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Release action: deploy, revoke, start, stop, or restart.",
+                    "type": "string",
+                    "enum": [
+                        "deploy",
+                        "revoke",
+                        "start",
+                        "stop",
+                        "restart"
+                    ]
+                },
+                "deployment_id": {
+                    "description": "Deployment record ID (required when action is deploy).",
+                    "type": "string"
+                },
+                "executor_node_ids": {
+                    "description": "Optional explicit executor compute node record IDs (at most 256, when action is deploy).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "intent_revision": {
+                    "description": "Expected current project intent_revision for optimistic concurrency control.",
+                    "type": "string"
+                },
+                "region_id": {
+                    "description": "Target execution region ID (optional when action is deploy; defaults to 0 for the main region).",
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ComputeRuntimeLogsSnapshot": {
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "project_id": {
+                    "type": "string"
+                },
+                "timed_out": {
+                    "type": "boolean"
+                },
+                "truncated": {
+                    "type": "boolean"
                 }
             }
         },
@@ -31150,10 +38382,17 @@ const docTemplate = `{
             "required": [
                 "domain_record_ids",
                 "enable_https",
-                "site_name",
-                "upstreams"
+                "site_name"
             ],
             "properties": {
+                "compute_project_id": {
+                    "description": "Compute project ID when upstream_type is compute.",
+                    "type": "string"
+                },
+                "compute_region_id": {
+                    "description": "Optional Compute region tag ID (0 or omitted for main region).",
+                    "type": "string"
+                },
                 "domain_record_ids": {
                     "description": "Unbound domain record IDs from openflare_domain_list. Use decimal strings, not hostnames.",
                     "type": "array",
@@ -31162,13 +38401,29 @@ const docTemplate = `{
                     }
                 },
                 "enable_https": {
-                    "description": "True enables browser-facing HTTPS and requires a covering certificate on each domain. False serves HTTP only. Independent of upstream URL schemes.",
+                    "description": "True enables browser-facing HTTPS and requires a covering certificate on each domain. False serves HTTP only.",
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "description": "Whether the site serves traffic on creation (defaults to true).",
                     "type": "boolean"
                 },
                 "origin_host": {
-                    "description": "Optional upstream Host override. If omitted, use normal edge Host handling.",
+                    "description": "Optional upstream Host header override for direct sites.",
                     "type": "string",
                     "maxLength": 253
+                },
+                "origin_id": {
+                    "description": "Optional shared origin record ID when upstream_type is direct.",
+                    "type": "string"
+                },
+                "pages_project_id": {
+                    "description": "Pages project ID when upstream_type is pages.",
+                    "type": "string"
+                },
+                "redirect_http": {
+                    "description": "Redirect HTTP requests to HTTPS (requires enable_https).",
+                    "type": "boolean"
                 },
                 "site_name": {
                     "description": "Unique display name for the new site.",
@@ -31176,8 +38431,40 @@ const docTemplate = `{
                     "maxLength": 128,
                     "minLength": 1
                 },
+                "tunnel_id": {
+                    "description": "Tunnel ID when upstream_type is tunnel.",
+                    "type": "string"
+                },
+                "tunnel_options_json": {
+                    "description": "Optional JSON object string of tunnel forwarding options.",
+                    "type": "string",
+                    "maxLength": 4096
+                },
+                "tunnel_target_addr": {
+                    "description": "Tunnel target host:port when upstream_type is tunnel.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "tunnel_target_protocol": {
+                    "description": "Tunnel target protocol (http or https) when upstream_type is tunnel.",
+                    "type": "string",
+                    "enum": [
+                        "http",
+                        "https"
+                    ]
+                },
+                "upstream_type": {
+                    "description": "Upstream backend type (defaults to direct): direct, compute, pages, or tunnel.",
+                    "type": "string",
+                    "enum": [
+                        "direct",
+                        "compute",
+                        "pages",
+                        "tunnel"
+                    ]
+                },
                 "upstreams": {
-                    "description": "Ordered direct HTTP(S) URLs including scheme and optional port. No credentials, query strings or fragments. Multiple upstreams must share a scheme and have no path prefix.",
+                    "description": "Ordered direct HTTP(S) URLs when upstream_type is direct (unless origin_id is used).",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -31199,11 +38486,54 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.DomainBindingResult": {
+        "apps_openflare_automation.DNSAccountList": {
             "type": "object",
             "properties": {
-                "domain": {
-                    "$ref": "#/definitions/apps_openflare_automation.DomainSummary"
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.DNSAccountSummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.DNSAccountSummary": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "dns_account_id": {
+                    "type": "string"
+                },
+                "domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "last_checked_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "verification_status": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.DomainDeleted": {
+            "type": "object",
+            "properties": {
+                "domain_record_id": {
+                    "type": "string"
                 },
                 "state": {
                     "type": "string"
@@ -31277,6 +38607,43 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_exec.TaskView"
                     }
+                },
+                "task": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_exec.TaskView"
+                }
+            }
+        },
+        "apps_openflare_automation.GeoIPLookupResult": {
+            "type": "object",
+            "properties": {
+                "ip": {
+                    "type": "string"
+                },
+                "iso_code": {
+                    "type": "string"
+                },
+                "latitude": {
+                    "type": "number"
+                },
+                "longitude": {
+                    "type": "number"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.IPGroupDeleted": {
+            "type": "object",
+            "properties": {
+                "group_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
                 }
             }
         },
@@ -31303,6 +38670,9 @@ const docTemplate = `{
         "apps_openflare_automation.IPGroupList": {
             "type": "object",
             "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.IPGroupDetails"
+                },
                 "results": {
                     "type": "array",
                     "items": {
@@ -31314,6 +38684,9 @@ const docTemplate = `{
         "apps_openflare_automation.IPGroupSummary": {
             "type": "object",
             "properties": {
+                "builtin_key": {
+                    "type": "string"
+                },
                 "enabled": {
                     "type": "boolean"
                 },
@@ -31346,6 +38719,543 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.IPGroupSyncOutput": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "$ref": "#/definitions/apps_openflare_automation.IPGroupSummary"
+                },
+                "ip_count": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "next_sync_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "synced_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.IPGroupWriteBody": {
+            "type": "object",
+            "required": [
+                "enabled",
+                "name",
+                "type"
+            ],
+            "properties": {
+                "auto_config": {
+                    "description": "Automatic expression rule configuration object when type is automatic.",
+                    "type": "object"
+                },
+                "enabled": {
+                    "description": "Whether the IP group is active.",
+                    "type": "boolean"
+                },
+                "group_id": {
+                    "description": "Optional decimal IP group ID; omit to create or supply to replace an existing group's configuration.",
+                    "type": "string"
+                },
+                "ip_list": {
+                    "description": "Manual IP addresses or CIDRs when type is manual.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "description": "Display name for the IP group.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "subscription_format": {
+                    "description": "Subscription payload format (text or json) when type is subscription.",
+                    "type": "string",
+                    "enum": [
+                        "text",
+                        "json"
+                    ]
+                },
+                "subscription_mapping_rule": {
+                    "description": "JSON mapping expression when subscription_format is json.",
+                    "type": "string",
+                    "maxLength": 512
+                },
+                "subscription_url": {
+                    "description": "Public HTTP/HTTPS subscription URL when type is subscription (write-only; omitted from reads).",
+                    "type": "string",
+                    "maxLength": 2048
+                },
+                "sync_interval_minutes": {
+                    "description": "Sync interval in minutes (1 to 43200; defaults to 1440).",
+                    "type": "integer",
+                    "maximum": 43200,
+                    "minimum": 1
+                },
+                "type": {
+                    "description": "Group mode: manual, automatic, or subscription.",
+                    "type": "string",
+                    "enum": [
+                        "manual",
+                        "automatic",
+                        "subscription"
+                    ]
+                }
+            }
+        },
+        "apps_openflare_automation.IPGroupWriteResult": {
+            "type": "object",
+            "properties": {
+                "group": {
+                    "$ref": "#/definitions/apps_openflare_automation.IPGroupSummary"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.LogsIPStatsOutput": {
+            "type": "object",
+            "properties": {
+                "analysis": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPAnalysisView"
+                },
+                "summary": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPSummaryList"
+                },
+                "trend": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPTrendView"
+                },
+                "view": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsASNDetailResponse": {
+            "type": "object",
+            "properties": {
+                "asn_info": {
+                    "$ref": "#/definitions/netintel.ASNInfo"
+                },
+                "attribution": {
+                    "type": "string"
+                },
+                "neighbors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ASNeighborItem"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsASPathResponse": {
+            "type": "object",
+            "properties": {
+                "attribution": {
+                    "type": "string"
+                },
+                "ip_family": {
+                    "type": "string"
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.NodeASPathComparison"
+                    }
+                },
+                "target_asn": {
+                    "type": "integer"
+                },
+                "target_asn_info": {
+                    "$ref": "#/definitions/netintel.ASNInfo"
+                },
+                "target_country": {
+                    "type": "string"
+                },
+                "target_region": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsDNSQueryResponse": {
+            "type": "object",
+            "properties": {
+                "direct_result": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.DirectDNSQueryResult"
+                },
+                "mode": {
+                    "description": "\"direct\" or \"nodes\"",
+                    "type": "string"
+                },
+                "task": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ProbeTaskState"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsIPLookupResponse": {
+            "type": "object",
+            "properties": {
+                "all_results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/netintel.IPLookupResult"
+                    }
+                },
+                "asn_info": {
+                    "$ref": "#/definitions/netintel.ASNInfo"
+                },
+                "attribution": {
+                    "type": "string"
+                },
+                "neighbors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ASNeighborItem"
+                    }
+                },
+                "primary": {
+                    "$ref": "#/definitions/netintel.IPLookupResult"
+                },
+                "query": {
+                    "type": "string"
+                },
+                "resolved_ips": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsLookupOutput": {
+            "type": "object",
+            "properties": {
+                "asn": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsASNDetailResponse"
+                },
+                "geoip": {
+                    "$ref": "#/definitions/apps_openflare_automation.GeoIPLookupResult"
+                },
+                "ip": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsIPLookupResponse"
+                },
+                "kind": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsPredictOutput": {
+            "type": "object",
+            "properties": {
+                "as_path": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsASPathResponse"
+                },
+                "prediction": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsQualityPredictResponse"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsProbeBody": {
+            "type": "object",
+            "required": [
+                "method",
+                "target"
+            ],
+            "properties": {
+                "count": {
+                    "description": "Number of ping probes per node (1-10).",
+                    "type": "integer",
+                    "maximum": 10,
+                    "minimum": 0
+                },
+                "ecs_subnet": {
+                    "description": "Optional EDNS0 Client Subnet CIDR (for example 1.2.3.0/24, when method is dns).",
+                    "type": "string",
+                    "maxLength": 64
+                },
+                "interval_ms": {
+                    "description": "Interval between ping probes in milliseconds (100-2000).",
+                    "type": "integer",
+                    "maximum": 2000,
+                    "minimum": 0
+                },
+                "max_hops": {
+                    "description": "Maximum traceroute TTL hops (1-40).",
+                    "type": "integer",
+                    "maximum": 40,
+                    "minimum": 0
+                },
+                "method": {
+                    "description": "Probe method: ping, traceroute, or dns.",
+                    "type": "string",
+                    "enum": [
+                        "ping",
+                        "traceroute",
+                        "dns"
+                    ]
+                },
+                "node_ids": {
+                    "description": "Optional edge node public IDs; omit for all online edge nodes (or control-plane direct for dns).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "port": {
+                    "description": "Optional TCP/UDP/HTTP destination port (1-65535).",
+                    "type": "integer",
+                    "maximum": 65535,
+                    "minimum": 0
+                },
+                "probes_per_hop": {
+                    "description": "Traceroute probes per hop (1-5).",
+                    "type": "integer",
+                    "maximum": 5,
+                    "minimum": 0
+                },
+                "protocol": {
+                    "description": "Protocol (icmp/tcp/http for ping; icmp/udp/tcp for traceroute) or DNS record type (A, AAAA, CNAME, MX, TXT, NS) for dns.",
+                    "type": "string",
+                    "maxLength": 16
+                },
+                "resolver": {
+                    "description": "Upstream DNS resolver IP or host:port (when method is dns).",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "target": {
+                    "description": "Target IP, hostname, or URL (ping/traceroute) or domain name (dns).",
+                    "type": "string",
+                    "maxLength": 512,
+                    "minLength": 1
+                },
+                "timeout_ms": {
+                    "description": "Probe or DNS query timeout in milliseconds (1-15000).",
+                    "type": "integer",
+                    "maximum": 15000,
+                    "minimum": 0
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsProbeOutput": {
+            "type": "object",
+            "properties": {
+                "dns": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsDNSQueryResponse"
+                },
+                "method": {
+                    "type": "string"
+                },
+                "task": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsTaskState"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsProbeResultOutput": {
+            "type": "object",
+            "properties": {
+                "history": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsTracerouteHistoryPage"
+                },
+                "task": {
+                    "$ref": "#/definitions/apps_openflare_automation.NetToolsTaskState"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsQualityMatrixPage": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.QualityMatrixItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsQualityPredictResponse": {
+            "type": "object",
+            "properties": {
+                "anycast_status": {
+                    "type": "string"
+                },
+                "attribution": {
+                    "type": "string"
+                },
+                "geo_source": {
+                    "type": "string"
+                },
+                "ip_family": {
+                    "type": "string"
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.NodeQualityPrediction"
+                    }
+                },
+                "target_asn": {
+                    "type": "integer"
+                },
+                "target_asn_info": {
+                    "$ref": "#/definitions/netintel.ASNInfo"
+                },
+                "target_country": {
+                    "type": "string"
+                },
+                "target_ip": {
+                    "type": "string"
+                },
+                "target_region": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsTaskState": {
+            "type": "object",
+            "properties": {
+                "completed_nodes": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "executor_id": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ProbeNodeResult"
+                    }
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "string"
+                },
+                "total_nodes": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_automation.NetToolsTracerouteHistoryPage": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.TracerouteHistoryItem"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_automation.NodeControlBody": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Lifecycle or sync action: quarantine, force_sync, edge_restart, or agent_update.",
+                    "type": "string",
+                    "enum": [
+                        "quarantine",
+                        "force_sync",
+                        "edge_restart",
+                        "agent_update"
+                    ]
+                },
+                "channel": {
+                    "description": "Release channel when action is agent_update: stable or preview.",
+                    "type": "string",
+                    "enum": [
+                        "stable",
+                        "preview"
+                    ]
+                },
+                "reason": {
+                    "description": "Operator reason when action is quarantine.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "rotate_acme_certs": {
+                    "description": "Whether to rotate and revoke ACME certs recently delivered to the quarantined node.",
+                    "type": "boolean"
+                },
+                "tag_name": {
+                    "description": "Optional explicit release tag name when action is agent_update.",
+                    "type": "string",
+                    "maxLength": 64
+                }
+            }
+        },
+        "apps_openflare_automation.NodeControlOutput": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "dns_switched_groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "dns_unbacked_groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "node": {
+                    "$ref": "#/definitions/apps_openflare_automation.NodeSummary"
+                },
+                "rotated_certificate_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NodeDeleted": {
+            "type": "object",
+            "properties": {
+                "node_record_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "apps_openflare_automation.NodeHealthEvent": {
             "type": "object",
             "properties": {
@@ -31357,26 +39267,6 @@ const docTemplate = `{
                 },
                 "type": {
                     "type": "string"
-                }
-            }
-        },
-        "apps_openflare_automation.NodeHealthPage": {
-            "type": "object",
-            "properties": {
-                "page": {
-                    "type": "integer"
-                },
-                "page_size": {
-                    "type": "integer"
-                },
-                "results": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/apps_openflare_automation.NodeHealthSummary"
-                    }
-                },
-                "total": {
-                    "type": "integer"
                 }
             }
         },
@@ -31415,6 +39305,9 @@ const docTemplate = `{
                 "node": {
                     "$ref": "#/definitions/apps_openflare_automation.NodeSummary"
                 },
+                "ping": {
+                    "$ref": "#/definitions/apps_openflare_automation.NodePingMetrics"
+                },
                 "profile": {
                     "$ref": "#/definitions/model.OpenFlareNodeSystemProfile"
                 },
@@ -31426,6 +39319,15 @@ const docTemplate = `{
         "apps_openflare_automation.NodePage": {
             "type": "object",
             "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.NodeHealthSummary"
+                },
+                "health": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.NodeHealthSummary"
+                    }
+                },
                 "page": {
                     "type": "integer"
                 },
@@ -31449,9 +39351,6 @@ const docTemplate = `{
                 "hours": {
                     "type": "integer"
                 },
-                "node": {
-                    "$ref": "#/definitions/apps_openflare_automation.NodeSummary"
-                },
                 "records": {
                     "type": "array",
                     "items": {
@@ -31463,6 +39362,29 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_ping.PingTaskStatsView"
                     }
+                }
+            }
+        },
+        "apps_openflare_automation.NodeRuntimeLogsSnapshot": {
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_record_id": {
+                    "type": "string"
+                },
+                "timed_out": {
+                    "type": "boolean"
+                },
+                "truncated": {
+                    "type": "boolean"
                 }
             }
         },
@@ -31510,6 +39432,161 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.NodeTagBindingInput": {
+            "type": "object",
+            "properties": {
+                "slug": {
+                    "description": "Tag slug alternative when tag_id is omitted.",
+                    "type": "string",
+                    "maxLength": 64
+                },
+                "tag_id": {
+                    "description": "Existing tag record ID.",
+                    "type": "string"
+                },
+                "weight_override": {
+                    "description": "Optional node-level weight override in [0.01, 100] as a decimal string.",
+                    "type": "string",
+                    "maxLength": 16
+                }
+            }
+        },
+        "apps_openflare_automation.NodeTagList": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.NodeTagSummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.NodeTagSummary": {
+            "type": "object",
+            "properties": {
+                "color": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "default_weight": {
+                    "type": "number"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "slug": {
+                    "type": "string"
+                },
+                "tag_id": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.NodeWriteBody": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "auto_update_enabled": {
+                    "description": "Enable automatic agent updates.",
+                    "type": "boolean"
+                },
+                "capacity_bandwidth_mbps": {
+                    "description": "Advertised bandwidth capacity in Mbps (\u003e= 0).",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "capacity_connections": {
+                    "description": "Advertised connection capacity (\u003e= 0).",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "capacity_weight": {
+                    "description": "Routing weight (\u003e= 0).",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "geo_latitude": {
+                    "description": "Geographic latitude in [-90, 90] as a decimal string.",
+                    "type": "string",
+                    "maxLength": 32
+                },
+                "geo_longitude": {
+                    "description": "Geographic longitude in [-180, 180] as a decimal string.",
+                    "type": "string",
+                    "maxLength": 32
+                },
+                "geo_manual_override": {
+                    "description": "Lock geographic coordinates against GeoIP overwrites.",
+                    "type": "boolean"
+                },
+                "geo_name": {
+                    "description": "Human-readable location name.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "ip": {
+                    "description": "Optional IPv4 or IPv6 address.",
+                    "type": "string",
+                    "maxLength": 64
+                },
+                "ip_manual_override": {
+                    "description": "Lock the configured IP against automatic heartbeat overwrites.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Node display name.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "node_type": {
+                    "description": "Node type: edge_node or compute_node (defaults to edge_node).",
+                    "type": "string",
+                    "enum": [
+                        "edge_node",
+                        "compute_node"
+                    ]
+                },
+                "ofc_peer_listen_port": {
+                    "description": "Optional OFC peer listen port for edge_node.",
+                    "type": "integer",
+                    "maximum": 65535,
+                    "minimum": 1
+                },
+                "tags": {
+                    "description": "Routing and region tag bindings.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.NodeTagBindingInput"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.NodeWriteResult": {
+            "type": "object",
+            "properties": {
+                "node": {
+                    "$ref": "#/definitions/apps_openflare_automation.NodeSummary"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "apps_openflare_automation.OperationResponse": {
             "type": "object",
             "properties": {
@@ -31517,6 +39594,575 @@ const docTemplate = `{
                 "error_msg": {
                     "type": "string",
                     "example": ""
+                }
+            }
+        },
+        "apps_openflare_automation.OriginDeleted": {
+            "type": "object",
+            "properties": {
+                "origin_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.OriginDetail": {
+            "type": "object",
+            "properties": {
+                "origin": {
+                    "$ref": "#/definitions/apps_openflare_automation.OriginSummary"
+                },
+                "routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.OriginRouteSummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.OriginList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.OriginDetail"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.OriginSummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.OriginRouteSummary": {
+            "type": "object",
+            "properties": {
+                "domain": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "origin_url": {
+                    "type": "string"
+                },
+                "site_id": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.OriginSaveBody": {
+            "type": "object",
+            "required": [
+                "address"
+            ],
+            "properties": {
+                "address": {
+                    "description": "Origin host or host:port address, without scheme or path.",
+                    "type": "string",
+                    "maxLength": 255,
+                    "minLength": 1
+                },
+                "name": {
+                    "description": "Display name for the shared origin.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "origin_id": {
+                    "description": "Optional decimal origin ID; omit to create a new shared origin or supply to update an existing one.",
+                    "type": "string"
+                },
+                "remark": {
+                    "description": "Optional operator note.",
+                    "type": "string",
+                    "maxLength": 500
+                }
+            }
+        },
+        "apps_openflare_automation.OriginSummary": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "origin_id": {
+                    "type": "string"
+                },
+                "remark": {
+                    "type": "string"
+                },
+                "route_count": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.OriginWriteResult": {
+            "type": "object",
+            "properties": {
+                "origin": {
+                    "$ref": "#/definitions/apps_openflare_automation.OriginSummary"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesDeploymentActionBody": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Deployment action: activate or delete.",
+                    "type": "string",
+                    "enum": [
+                        "activate",
+                        "delete"
+                    ]
+                }
+            }
+        },
+        "apps_openflare_automation.PagesDeploymentActionResult": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "deployment_id": {
+                    "type": "string"
+                },
+                "project": {
+                    "$ref": "#/definitions/apps_openflare_automation.PagesView"
+                },
+                "project_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesDeploymentList": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.PagesDeploymentView"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.PagesDeploymentURLBody": {
+            "type": "object",
+            "required": [
+                "url"
+            ],
+            "properties": {
+                "url": {
+                    "description": "Remote ZIP/tar.gz package URL to ingest as a new Pages deployment.",
+                    "type": "string",
+                    "maxLength": 2048,
+                    "minLength": 1
+                }
+            }
+        },
+        "apps_openflare_automation.PagesDeploymentView": {
+            "type": "object",
+            "properties": {
+                "activated_at": {
+                    "type": "string"
+                },
+                "checksum": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "deployment_number": {
+                    "type": "integer"
+                },
+                "file_count": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "project_id": {
+                    "type": "integer"
+                },
+                "source_label": {
+                    "type": "string"
+                },
+                "source_type": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "total_size": {
+                    "type": "integer"
+                },
+                "trigger_type": {
+                    "type": "string"
+                },
+                "upload_id": {
+                    "type": "string",
+                    "example": "0"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesProjectDeleted": {
+            "type": "object",
+            "properties": {
+                "project_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesProjectList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.PagesView"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.PagesView"
+                    }
+                },
+                "source": {
+                    "$ref": "#/definitions/apps_openflare_automation.PagesSourceView"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSaveBody": {
+            "type": "object",
+            "properties": {
+                "api_proxy_enabled": {
+                    "description": "Enable built-in API reverse proxy rewrite rule.",
+                    "type": "boolean"
+                },
+                "api_proxy_pass": {
+                    "description": "Target origin URL when api_proxy_enabled is true.",
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "api_proxy_path": {
+                    "description": "URL prefix path matched by the API proxy (must start with /).",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "api_proxy_rewrite": {
+                    "description": "Path rewrite rule for proxied API requests.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "description": {
+                    "description": "Optional description.",
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "enabled": {
+                    "description": "Enable or disable serving for this project (defaults to true on create).",
+                    "type": "boolean"
+                },
+                "entry_file": {
+                    "description": "Default directory index file name (defaults to index.html).",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "name": {
+                    "description": "Project display name (required on create).",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "project_id": {
+                    "description": "Optional decimal project ID; omit to create a new Pages project or supply for partial update.",
+                    "type": "string"
+                },
+                "root_dir": {
+                    "description": "Artifact subdirectory served as site root.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "slug": {
+                    "description": "Unique lowercase URL slug (required on create).",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "spa_fallback_enabled": {
+                    "description": "Enable SPA history fallback to spa_fallback_path on 404.",
+                    "type": "boolean"
+                },
+                "spa_fallback_path": {
+                    "description": "SPA fallback document path relative to root_dir (for example /index.html).",
+                    "type": "string",
+                    "maxLength": 255
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSourceActionBody": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Source task action: check or sync.",
+                    "type": "string",
+                    "enum": [
+                        "check",
+                        "sync"
+                    ]
+                },
+                "confirmed_revision": {
+                    "description": "Optional previously observed revision identifier to confirm synchronization.",
+                    "type": "string",
+                    "maxLength": 255
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSourceActionReceipt": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSourceBody": {
+            "type": "object",
+            "required": [
+                "source_type"
+            ],
+            "properties": {
+                "allow_insecure": {
+                    "description": "Allow TLS verification bypass when downloading remote_url.",
+                    "type": "boolean"
+                },
+                "asset_name": {
+                    "description": "Release asset filename filter.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "auto_update_enabled": {
+                    "description": "Enable scheduled automatic checks and synchronization.",
+                    "type": "boolean"
+                },
+                "check_interval_minutes": {
+                    "description": "Automatic check interval in minutes.",
+                    "type": "integer",
+                    "maximum": 10080,
+                    "minimum": 0
+                },
+                "release_selector": {
+                    "description": "Release selector: latest or tag.",
+                    "type": "string",
+                    "enum": [
+                        "latest",
+                        "tag"
+                    ]
+                },
+                "release_tag": {
+                    "description": "Exact tag when release_selector is tag.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "remote_url": {
+                    "description": "Archive download URL when source_type is remote_url.",
+                    "type": "string",
+                    "maxLength": 2048
+                },
+                "repository_url": {
+                    "description": "GitHub repository URL or owner/repo when source_type is github_release.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "source_type": {
+                    "description": "Source mode: github_release or remote_url.",
+                    "type": "string",
+                    "enum": [
+                        "github_release",
+                        "remote_url"
+                    ]
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSourceUpdateResult": {
+            "type": "object",
+            "properties": {
+                "check_task": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_pages.SourceActionReceipt"
+                },
+                "source": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_pages.SourceView"
+                },
+                "warning": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesSourceView": {
+            "type": "object",
+            "properties": {
+                "allow_insecure": {
+                    "type": "boolean"
+                },
+                "asset_name": {
+                    "type": "string"
+                },
+                "auto_update_enabled": {
+                    "type": "boolean"
+                },
+                "check_interval_minutes": {
+                    "type": "integer"
+                },
+                "github_repository": {
+                    "type": "string"
+                },
+                "last_applied": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_pages.SourceRevisionView"
+                },
+                "last_checked_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_seen": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_pages.SourceRevisionView"
+                },
+                "last_synced_at": {
+                    "type": "string"
+                },
+                "next_check_at": {
+                    "type": "string"
+                },
+                "release_selector": {
+                    "type": "string"
+                },
+                "release_tag": {
+                    "type": "string"
+                },
+                "remote_url": {
+                    "type": "string"
+                },
+                "source_type": {
+                    "type": "string"
+                },
+                "sync_status": {
+                    "type": "string"
+                },
+                "update_available": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "apps_openflare_automation.PagesView": {
+            "type": "object",
+            "properties": {
+                "active_deployment": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_pages.DeploymentView"
+                },
+                "active_deployment_id": {
+                    "type": "integer"
+                },
+                "api_proxy_enabled": {
+                    "type": "boolean"
+                },
+                "api_proxy_pass": {
+                    "type": "string"
+                },
+                "api_proxy_path": {
+                    "type": "string"
+                },
+                "api_proxy_rewrite": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "deployment_count": {
+                    "type": "integer"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "entry_file": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "ofpd_deployment_id": {
+                    "type": "integer"
+                },
+                "root_dir": {
+                    "type": "string"
+                },
+                "slug": {
+                    "type": "string"
+                },
+                "spa_fallback_enabled": {
+                    "type": "boolean"
+                },
+                "spa_fallback_path": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PerformanceAssignBody": {
+            "type": "object",
+            "required": [
+                "node_ids"
+            ],
+            "properties": {
+                "node_ids": {
+                    "description": "Edge node registration identifiers (node_id values from openflare_node_list).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -31606,20 +40252,46 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.PerformanceWriteResult": {
+        "apps_openflare_automation.PerformancePolicyAssigned": {
             "type": "object",
             "properties": {
-                "key": {
-                    "type": "string"
+                "node_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "policy_id": {
                     "type": "string"
                 },
                 "state": {
                     "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PerformancePolicySaved": {
+            "type": "object",
+            "properties": {
+                "policy": {
+                    "$ref": "#/definitions/apps_openflare_automation.PerformancePolicy"
                 },
-                "value": {
+                "state": {
                     "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.PerformanceUpdateBody": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "description": "Updated display name (1 to 100 characters); omit to keep existing name.",
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1
+                },
+                "settings": {
+                    "description": "Partial or complete parameter map keyed by keys from openflare_performance_list; omitted keys retain current values.",
+                    "type": "object"
                 }
             }
         },
@@ -31660,6 +40332,10 @@ const docTemplate = `{
                     "maxLength": 255,
                     "minLength": 1
                 },
+                "task_id": {
+                    "description": "Optional decimal task ID; omit to create a new probe task or supply to update an existing task.",
+                    "type": "string"
+                },
                 "type": {
                     "description": "Probe protocol: icmp, tcp, or http.",
                     "type": "string",
@@ -31692,21 +40368,6 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/apps_openflare_automation.PingTaskSummary"
-                    }
-                }
-            }
-        },
-        "apps_openflare_automation.PingTaskReorderBody": {
-            "type": "object",
-            "required": [
-                "task_ids"
-            ],
-            "properties": {
-                "task_ids": {
-                    "description": "Ordered list of decimal ping task IDs from highest priority (weight 0) to lowest.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
                     }
                 }
             }
@@ -31760,45 +40421,6 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.SetPerformanceBody": {
-            "type": "object",
-            "required": [
-                "key",
-                "value"
-            ],
-            "properties": {
-                "key": {
-                    "description": "Exact parameter key from openflare_performance_list, not a display label.",
-                    "type": "string",
-                    "maxLength": 128
-                },
-                "value": {
-                    "description": "Text representation: a decimal integer within min/max, true/false for a boolean, or an exact choice. Follow the metadata returned by openflare_performance_list.",
-                    "type": "string",
-                    "maxLength": 128
-                }
-            }
-        },
-        "apps_openflare_automation.SetUpstreamsBody": {
-            "type": "object",
-            "required": [
-                "upstreams"
-            ],
-            "properties": {
-                "origin_host": {
-                    "description": "New upstream Host override. Omit to preserve the existing override or pass an empty string to clear it.",
-                    "type": "string",
-                    "maxLength": 253
-                },
-                "upstreams": {
-                    "description": "Complete replacement list of direct HTTP(S) origin URLs without credentials, query strings or fragments. Multiple upstreams must share a scheme and have no path prefix.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                }
-            }
-        },
         "apps_openflare_automation.SiteAuthBody": {
             "type": "object",
             "required": [
@@ -31829,6 +40451,85 @@ const docTemplate = `{
                     "description": "Username. Omit to preserve an existing credential.",
                     "type": "string",
                     "maxLength": 255
+                }
+            }
+        },
+        "apps_openflare_automation.SiteDeleted": {
+            "type": "object",
+            "properties": {
+                "site_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.SiteFullDetail": {
+            "type": "object",
+            "properties": {
+                "compute_project_id": {
+                    "type": "string"
+                },
+                "compute_region_id": {
+                    "type": "string"
+                },
+                "domains": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.DomainSummary"
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "https_enabled": {
+                    "type": "boolean"
+                },
+                "origin_host": {
+                    "type": "string"
+                },
+                "origin_id": {
+                    "type": "string"
+                },
+                "pages_project_id": {
+                    "type": "string"
+                },
+                "pow": {
+                    "$ref": "#/definitions/apps_openflare_automation.SitePoW"
+                },
+                "settings": {
+                    "$ref": "#/definitions/apps_openflare_automation.SiteSettings"
+                },
+                "site_id": {
+                    "type": "string"
+                },
+                "site_name": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "string"
+                },
+                "tunnel_target_addr": {
+                    "type": "string"
+                },
+                "tunnel_target_protocol": {
+                    "type": "string"
+                },
+                "upstream_type": {
+                    "type": "string"
+                },
+                "upstreams": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "waf_flow_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -31958,6 +40659,26 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_automation.SiteSetWAFBody": {
+            "type": "object",
+            "properties": {
+                "add_flow_id": {
+                    "description": "Single non-global WAF flow ID to bind to this site.",
+                    "type": "string"
+                },
+                "flow_ids": {
+                    "description": "Replacement ordered decimal WAF flow IDs (empty array clears explicit site bindings).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "remove_flow_id": {
+                    "description": "Single non-global WAF flow ID to unbind from this site.",
+                    "type": "string"
+                }
+            }
+        },
         "apps_openflare_automation.SiteSettings": {
             "type": "object",
             "properties": {
@@ -31993,9 +40714,6 @@ const docTemplate = `{
                 },
                 "redirect_http": {
                     "type": "boolean"
-                },
-                "site": {
-                    "$ref": "#/definitions/apps_openflare_automation.SiteSummary"
                 }
             }
         },
@@ -32054,15 +40772,20 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.SiteWAFBody": {
+        "apps_openflare_automation.SiteWAFFlowsResult": {
             "type": "object",
-            "required": [
-                "bound"
-            ],
             "properties": {
-                "bound": {
-                    "description": "True appends the flow if absent; false removes only this flow.",
-                    "type": "boolean"
+                "bound_flow_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "site_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
                 }
             }
         },
@@ -32074,6 +40797,387 @@ const docTemplate = `{
                 },
                 "state": {
                     "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSInstanceControlBody": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Control action: quarantine (requires instance_record_id) or update_binary (requires instance_ids).",
+                    "type": "string",
+                    "enum": [
+                        "quarantine",
+                        "update_binary"
+                    ]
+                },
+                "channel": {
+                    "description": "Target release channel when action is update_binary: stable or canary.",
+                    "type": "string",
+                    "enum": [
+                        "stable",
+                        "canary"
+                    ]
+                },
+                "instance_ids": {
+                    "description": "Decimal instance record IDs when action is update_binary.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "instance_record_id": {
+                    "description": "Decimal SmartDNS instance record ID when action is quarantine.",
+                    "type": "string"
+                },
+                "reason": {
+                    "description": "Operator-visible isolation reason when action is quarantine.",
+                    "type": "string",
+                    "maxLength": 255
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSInstanceControlResult": {
+            "type": "object",
+            "properties": {
+                "instance": {
+                    "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceSafe"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "update": {
+                    "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceUpdateResult"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSInstanceList": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.SmartDNSInstanceSafe"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSInstanceSafe": {
+            "type": "object",
+            "properties": {
+                "cache_hit_ratio": {
+                    "type": "number"
+                },
+                "connected": {
+                    "type": "boolean"
+                },
+                "cpu_usage_percent": {
+                    "type": "number"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "error_total": {
+                    "type": "integer"
+                },
+                "geo_latitude": {
+                    "type": "number"
+                },
+                "geo_longitude": {
+                    "type": "number"
+                },
+                "geo_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "instance_id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "listen_addr": {
+                    "type": "string"
+                },
+                "memory_usage_percent": {
+                    "type": "number"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "p50_ms": {
+                    "type": "number"
+                },
+                "p95_ms": {
+                    "type": "number"
+                },
+                "p99_ms": {
+                    "type": "number"
+                },
+                "public_addr": {
+                    "type": "string"
+                },
+                "qps": {
+                    "type": "number"
+                },
+                "quarantine_reason": {
+                    "type": "string"
+                },
+                "quarantined_at": {
+                    "type": "string"
+                },
+                "remote_update_supported": {
+                    "type": "boolean"
+                },
+                "snapshot_etag": {
+                    "type": "string"
+                },
+                "snapshot_version": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "success_total": {
+                    "type": "integer"
+                },
+                "update_channel": {
+                    "type": "string"
+                },
+                "update_requested_at": {
+                    "type": "string"
+                },
+                "update_status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSInstanceUpdateResult": {
+            "type": "object",
+            "properties": {
+                "queued": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSOverview": {
+            "type": "object",
+            "properties": {
+                "active_policies": {
+                    "type": "integer"
+                },
+                "avg_cache_hit_ratio": {
+                    "type": "number"
+                },
+                "avg_p50_ms": {
+                    "type": "number"
+                },
+                "avg_p95_ms": {
+                    "type": "number"
+                },
+                "avg_p99_ms": {
+                    "type": "number"
+                },
+                "delegation_domain": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "managed_domains": {
+                    "type": "integer"
+                },
+                "online_instances": {
+                    "type": "integer"
+                },
+                "series": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_smartdns.OverviewSeriesPoint"
+                    }
+                },
+                "snapshot_etag": {
+                    "type": "string"
+                },
+                "snapshot_version": {
+                    "type": "integer"
+                },
+                "total_instances": {
+                    "type": "integer"
+                },
+                "total_qps": {
+                    "type": "number"
+                },
+                "window": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSPolicyList": {
+            "type": "object",
+            "properties": {
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.SmartDNSPolicySummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSPolicySummary": {
+            "type": "object",
+            "properties": {
+                "countries": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "fallback_node_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "fallback_strategy": {
+                    "type": "string"
+                },
+                "geo_weight": {
+                    "type": "number"
+                },
+                "has_graph": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_default": {
+                    "type": "boolean"
+                },
+                "jdm_json": {
+                    "type": "string"
+                },
+                "latency_weight": {
+                    "type": "number"
+                },
+                "load_weight": {
+                    "type": "number"
+                },
+                "max_answers": {
+                    "type": "integer"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "priority": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "scope_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "scope_type": {
+                    "type": "string"
+                },
+                "strategy_type": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "ttl": {
+                    "type": "integer"
+                },
+                "use_tag_weights": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSResourceState": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "target_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.SmartDNSSimulateSummary": {
+            "type": "object",
+            "properties": {
+                "client": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_smartdns.SimulatorClientContext"
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "qtype": {
+                    "type": "string"
+                },
+                "selection": {
+                    "$ref": "#/definitions/apps_openflare_smartdns.SelectionResult"
+                }
+            }
+        },
+        "apps_openflare_automation.TopologySnapshot": {
+            "type": "object",
+            "properties": {
+                "captured_at": {
+                    "type": "string"
+                },
+                "links": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.Link"
+                    }
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.Node"
+                    }
                 }
             }
         },
@@ -32089,6 +41193,9 @@ const docTemplate = `{
                 "hours": {
                     "type": "integer"
                 },
+                "overview": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverview"
+                },
                 "status_codes": {
                     "type": "array",
                     "items": {
@@ -32100,6 +41207,616 @@ const docTemplate = `{
                 },
                 "trends": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverviewTrends"
+                },
+                "zone_stats": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.Stats"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelBody": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "allowed_target_cidrs": {
+                    "description": "Allowed destination CIDRs/hosts enforced by connectors.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "auto_update_enabled": {
+                    "description": "Enable automatic connector binary updates.",
+                    "type": "boolean"
+                },
+                "blocked_target_cidrs": {
+                    "description": "Blocked destination CIDRs/hosts enforced by connectors.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "client_proxy_url": {
+                    "description": "Optional outbound SOCKS5/HTTP proxy URL used by connector nodes.",
+                    "type": "string",
+                    "maxLength": 512
+                },
+                "description": {
+                    "description": "Optional tunnel description.",
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "enabled": {
+                    "description": "Enable or disable tunnel traffic forwarding (defaults to true).",
+                    "type": "boolean"
+                },
+                "ha_relay_count": {
+                    "description": "Number of active HA relays (1 to 10; 0 uses default).",
+                    "type": "integer",
+                    "maximum": 10,
+                    "minimum": 0
+                },
+                "max_connectors": {
+                    "description": "Maximum concurrent connector replicas allowed (0 means unlimited).",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "name": {
+                    "description": "Display name for the tunnel.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "region_id": {
+                    "description": "Execution region record ID (defaults to main region 0).",
+                    "type": "string"
+                },
+                "update_channel": {
+                    "description": "Binary update release channel: stable or preview.",
+                    "type": "string",
+                    "enum": [
+                        "stable",
+                        "preview"
+                    ]
+                },
+                "update_tag": {
+                    "description": "Target connector release tag when pinning updates.",
+                    "type": "string",
+                    "maxLength": 64
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelControlBody": {
+            "type": "object",
+            "required": [
+                "action"
+            ],
+            "properties": {
+                "action": {
+                    "description": "Control action: quarantine, update_binary, or revoke_connector.",
+                    "type": "string",
+                    "enum": [
+                        "quarantine",
+                        "update_binary",
+                        "revoke_connector"
+                    ]
+                },
+                "channel": {
+                    "description": "Target release channel when action is update_binary: stable or preview.",
+                    "type": "string",
+                    "enum": [
+                        "stable",
+                        "preview"
+                    ]
+                },
+                "connector_id": {
+                    "description": "Connector instance public identifier when action is revoke_connector.",
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "reason": {
+                    "description": "Operator-visible isolation reason when action is quarantine.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "tag": {
+                    "description": "Specific tunnel release tag when action is update_binary.",
+                    "type": "string",
+                    "maxLength": 64
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelControlResult": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "target_id": {
+                    "type": "string"
+                },
+                "tunnel": {
+                    "$ref": "#/definitions/apps_openflare_automation.TunnelView"
+                },
+                "tunnel_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelDeleted": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "target_id": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelDetailView": {
+            "type": "object",
+            "properties": {
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelAttachmentView"
+                    }
+                },
+                "bound_routes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelBoundRouteView"
+                    }
+                },
+                "connectors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelConnectorView"
+                    }
+                },
+                "ingress_edges": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelIngressEdgeView"
+                    }
+                },
+                "services": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelServiceView"
+                    }
+                },
+                "tunnel": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelView"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.TunnelDetailView"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.TunnelView"
+                    }
+                },
+                "topology": {
+                    "$ref": "#/definitions/apps_openflare_automation.TunnelTopologyView"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelServiceSaveBody": {
+            "type": "object",
+            "required": [
+                "edge_node_id",
+                "listen_port",
+                "name",
+                "service_type",
+                "target_addr"
+            ],
+            "properties": {
+                "edge_node_id": {
+                    "description": "Edge node record ID where the public port is exposed.",
+                    "type": "string"
+                },
+                "enabled": {
+                    "description": "Enable or disable this L4 service (defaults to true).",
+                    "type": "boolean"
+                },
+                "listen_port": {
+                    "description": "Public listener port on the selected edge node (1-65535).",
+                    "type": "integer",
+                    "maximum": 65535,
+                    "minimum": 1
+                },
+                "name": {
+                    "description": "Service display name.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "service_id": {
+                    "description": "Optional decimal L4 service ID; omit to create or supply to update an existing service.",
+                    "type": "string"
+                },
+                "service_type": {
+                    "description": "Transport protocol: tcp or udp.",
+                    "type": "string",
+                    "enum": [
+                        "tcp",
+                        "udp"
+                    ]
+                },
+                "target_addr": {
+                    "description": "Private target host:port reachable from the tunnel connector.",
+                    "type": "string",
+                    "maxLength": 255,
+                    "minLength": 1
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelServiceView": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "edge_node_id": {
+                    "type": "integer"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "listen_port": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "options": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "target_addr": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelServiceWriteResult": {
+            "type": "object",
+            "properties": {
+                "service": {
+                    "$ref": "#/definitions/apps_openflare_automation.TunnelServiceView"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelTopologyView": {
+            "type": "object",
+            "properties": {
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelAttachmentView"
+                    }
+                },
+                "connectors": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelConnectorView"
+                    }
+                },
+                "tunnels": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelView"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelView": {
+            "type": "object",
+            "properties": {
+                "active_attachments": {
+                    "type": "integer"
+                },
+                "allowed_target_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "auto_update_enabled": {
+                    "type": "boolean"
+                },
+                "blocked_target_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "bound_routes_count": {
+                    "type": "integer"
+                },
+                "client_proxy_url": {
+                    "type": "string"
+                },
+                "config_revision": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "ha_relay_count": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "max_connectors": {
+                    "type": "integer"
+                },
+                "metadata": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "name": {
+                    "type": "string"
+                },
+                "online_connectors": {
+                    "type": "integer"
+                },
+                "owner_user_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "quarantine_reason": {
+                    "type": "string"
+                },
+                "quarantined_at": {
+                    "type": "string"
+                },
+                "region_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "string"
+                },
+                "update_channel": {
+                    "type": "string"
+                },
+                "update_requested": {
+                    "type": "boolean"
+                },
+                "update_tag": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.TunnelWriteResult": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "tunnel": {
+                    "$ref": "#/definitions/apps_openflare_automation.TunnelView"
+                }
+            }
+        },
+        "apps_openflare_automation.UpdateDomainBody": {
+            "type": "object",
+            "required": [
+                "hostname"
+            ],
+            "properties": {
+                "certificate_id": {
+                    "description": "Certificate record ID from openflare_certificate_list; omit or pass empty string to clear.",
+                    "type": "string"
+                },
+                "hostname": {
+                    "description": "Exact hostname such as www.example.com, or an explicit wildcard such as *.example.com.",
+                    "type": "string",
+                    "maxLength": 253,
+                    "minLength": 1
+                }
+            }
+        },
+        "apps_openflare_automation.UpdateSiteBody": {
+            "type": "object",
+            "properties": {
+                "add_domain_record_ids": {
+                    "description": "Additional unbound domain record IDs to append to this site (mutually exclusive with domain_record_ids).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "cache_enabled": {
+                    "description": "Whether edge caching is enabled.",
+                    "type": "boolean"
+                },
+                "cache_policy": {
+                    "description": "Cache policy: static, all, suffix, path_prefix, or path_exact.",
+                    "type": "string",
+                    "enum": [
+                        "static",
+                        "all",
+                        "suffix",
+                        "path_prefix",
+                        "path_exact"
+                    ]
+                },
+                "cache_rules": {
+                    "description": "Replacement custom cache rules (empty array clears rules when permitted).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "compute_project_id": {
+                    "description": "Compute project ID when upstream_type is compute.",
+                    "type": "string"
+                },
+                "compute_region_id": {
+                    "description": "Optional Compute region tag ID.",
+                    "type": "string"
+                },
+                "custom_headers": {
+                    "description": "Replacement custom response headers (empty array clears them).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.CustomHeaderInput"
+                    }
+                },
+                "domain_record_ids": {
+                    "description": "Complete replacement list of domain record IDs bound to this site (mutually exclusive with add_domain_record_ids).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "enable_http2": {
+                    "description": "Whether HTTP/2 is enabled on the HTTPS listener.",
+                    "type": "boolean"
+                },
+                "enable_https": {
+                    "description": "Whether the site serves HTTPS (each bound domain needs a covering certificate).",
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "description": "Whether the site serves traffic.",
+                    "type": "boolean"
+                },
+                "limits": {
+                    "description": "Partial site connection, bandwidth, and request limits.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.SiteLimitsPatch"
+                        }
+                    ]
+                },
+                "origin_host": {
+                    "description": "Optional upstream Host header override for direct sites (empty string clears).",
+                    "type": "string",
+                    "maxLength": 253
+                },
+                "origin_id": {
+                    "description": "Optional shared origin record ID when upstream_type is direct.",
+                    "type": "string"
+                },
+                "pages_project_id": {
+                    "description": "Pages project ID when upstream_type is pages.",
+                    "type": "string"
+                },
+                "redirect_http": {
+                    "description": "Whether to redirect HTTP to HTTPS (requires HTTPS).",
+                    "type": "boolean"
+                },
+                "site_name": {
+                    "description": "Display name for the site.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                },
+                "tunnel_id": {
+                    "description": "Tunnel ID when upstream_type is tunnel.",
+                    "type": "string"
+                },
+                "tunnel_options_json": {
+                    "description": "Optional JSON object string of tunnel forwarding options.",
+                    "type": "string",
+                    "maxLength": 4096
+                },
+                "tunnel_target_addr": {
+                    "description": "Tunnel target host:port when upstream_type is tunnel.",
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "tunnel_target_protocol": {
+                    "description": "Tunnel target protocol (http or https) when upstream_type is tunnel.",
+                    "type": "string",
+                    "enum": [
+                        "http",
+                        "https"
+                    ]
+                },
+                "upstream_type": {
+                    "description": "Upstream backend type: direct, compute, pages, or tunnel.",
+                    "type": "string",
+                    "enum": [
+                        "direct",
+                        "compute",
+                        "pages",
+                        "tunnel"
+                    ]
+                },
+                "upstreams": {
+                    "description": "Replacement direct HTTP(S) upstream URLs. Detaches any previous origin_id unless origin_id is also supplied.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.WAFAttackLogsOutput": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.OpenFlareAttackEvent"
+                    }
+                },
+                "logs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_waf.AttackLogEntry"
+                    }
+                },
+                "request": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFRequestPreview"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "view": {
+                    "type": "string"
                 }
             }
         },
@@ -32129,6 +41846,9 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.WAFRuleSummary"
+                },
                 "results": {
                     "type": "array",
                     "items": {
@@ -32137,14 +41857,191 @@ const docTemplate = `{
                 }
             }
         },
-        "apps_openflare_automation.ZoneList": {
+        "apps_openflare_automation.WAFRuleMetaBody": {
+            "type": "object",
+            "required": [
+                "enabled",
+                "name"
+            ],
+            "properties": {
+                "enabled": {
+                    "description": "Whether the WAF flow is active.",
+                    "type": "boolean"
+                },
+                "name": {
+                    "description": "Display name for the WAF flow.",
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1
+                }
+            }
+        },
+        "apps_openflare_automation.WAFRuleSummary": {
+            "type": "object",
+            "properties": {
+                "applied_site_count": {
+                    "type": "integer"
+                },
+                "applied_site_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "flow_id": {
+                    "type": "string"
+                },
+                "global": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.WAFRuleWriteResult": {
+            "type": "object",
+            "properties": {
+                "flow": {
+                    "$ref": "#/definitions/apps_openflare_automation.WAFRuleSummary"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.WhitelistDeleted": {
+            "type": "object",
+            "properties": {
+                "entry_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.WhitelistEntrySummary": {
+            "type": "object",
+            "properties": {
+                "domain": {
+                    "type": "string"
+                },
+                "entry_id": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "path_match": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.WhitelistList": {
             "type": "object",
             "properties": {
                 "results": {
                     "type": "array",
                     "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.WhitelistEntrySummary"
+                    }
+                }
+            }
+        },
+        "apps_openflare_automation.WhitelistSaveBody": {
+            "type": "object",
+            "required": [
+                "domain",
+                "path",
+                "path_match"
+            ],
+            "properties": {
+                "domain": {
+                    "description": "Exact hostname or a single left-most wildcard label.",
+                    "type": "string",
+                    "maxLength": 253
+                },
+                "entry_id": {
+                    "description": "Optional whitelist entry ID; omit to create or supply to replace an existing rule.",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Case-sensitive URL path or regular expression (excluding query string).",
+                    "type": "string",
+                    "maxLength": 1024
+                },
+                "path_match": {
+                    "description": "Path matching mode: prefix, suffix, regex, or exact.",
+                    "type": "string",
+                    "enum": [
+                        "prefix",
+                        "suffix",
+                        "regex",
+                        "exact"
+                    ]
+                }
+            }
+        },
+        "apps_openflare_automation.WhitelistWriteResult": {
+            "type": "object",
+            "properties": {
+                "entry": {
+                    "$ref": "#/definitions/apps_openflare_automation.WhitelistEntrySummary"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ZoneDeleted": {
+            "type": "object",
+            "properties": {
+                "state": {
+                    "type": "string"
+                },
+                "zone_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_automation.ZoneList": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "$ref": "#/definitions/apps_openflare_automation.ZoneOverview"
+                },
+                "results": {
+                    "type": "array",
+                    "items": {
                         "$ref": "#/definitions/apps_openflare_automation.ZoneSummary"
                     }
+                }
+            }
+        },
+        "apps_openflare_automation.ZoneOverview": {
+            "type": "object",
+            "properties": {
+                "domains": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_automation.DomainSummary"
+                    }
+                },
+                "zone": {
+                    "$ref": "#/definitions/apps_openflare_automation.ZoneSummary"
                 }
             }
         },
@@ -32736,6 +42633,12 @@ const docTemplate = `{
         "apps_openflare_dashboard.Traffic": {
             "type": "object",
             "properties": {
+                "bytes_provided": {
+                    "type": "integer"
+                },
+                "bytes_received": {
+                    "type": "integer"
+                },
                 "error_count": {
                     "type": "integer"
                 },
@@ -32773,7 +42676,35 @@ const docTemplate = `{
                         "items": {}
                     }
                 },
+                "top_browsers": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {}
+                    }
+                },
                 "top_domains": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {}
+                    }
+                },
+                "top_operating_systems": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {}
+                    }
+                },
+                "top_paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {}
+                    }
+                },
+                "top_user_agents": {
                     "type": "array",
                     "items": {
                         "type": "array",
@@ -32867,6 +42798,17 @@ const docTemplate = `{
                 },
                 "task_id": {
                     "type": "string"
+                }
+            }
+        },
+        "apps_openflare_exec.StatusView": {
+            "type": "object",
+            "properties": {
+                "demo_mode": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
                 }
             }
         },
@@ -34659,6 +44601,12 @@ const docTemplate = `{
                 "current_version": {
                     "type": "string"
                 },
+                "edge_message": {
+                    "type": "string"
+                },
+                "edge_status": {
+                    "type": "string"
+                },
                 "edge_update_supported": {
                     "type": "boolean"
                 },
@@ -34735,12 +44683,6 @@ const docTemplate = `{
                 "ofc_peer_listen_port": {
                     "type": "integer"
                 },
-                "openresty_message": {
-                    "type": "string"
-                },
-                "openresty_status": {
-                    "type": "string"
-                },
                 "owner_user_id": {
                     "type": "string",
                     "example": "0"
@@ -34751,7 +44693,7 @@ const docTemplate = `{
                 "quarantined_at": {
                     "type": "string"
                 },
-                "restart_openresty_requested": {
+                "restart_edge_requested": {
                     "type": "boolean"
                 },
                 "status": {
@@ -35026,13 +44968,6 @@ const docTemplate = `{
         "apps_openflare_observability.AccessLogOverview": {
             "type": "object",
             "properties": {
-                "archived_days": {
-                    "description": "ArchivedDays counts only compacted requests. The other fields use event rows.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay"
-                    }
-                },
                 "bucket_minutes": {
                     "type": "integer"
                 },
@@ -35323,6 +45258,659 @@ const docTemplate = `{
                 },
                 "unique_ip_count": {
                     "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_observability.decisionView": {
+            "type": "object",
+            "properties": {
+                "actual_action": {
+                    "type": "string"
+                },
+                "display_score": {
+                    "type": "number"
+                },
+                "family_contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFFamilyContribution"
+                    }
+                },
+                "raw_block_boundary": {
+                    "type": "integer"
+                },
+                "raw_units": {
+                    "type": "integer"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "apps_openflare_observability.detectionView": {
+            "type": "object",
+            "properties": {
+                "attack_group_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "attack_group_name": {
+                    "type": "string"
+                },
+                "event_id": {
+                    "type": "string"
+                },
+                "flow_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "flow_name": {
+                    "type": "string"
+                },
+                "flow_node_id": {
+                    "type": "string"
+                },
+                "flow_node_name": {
+                    "type": "string"
+                },
+                "flow_node_type": {
+                    "type": "string"
+                },
+                "ordinal": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "rule_id": {
+                    "type": "integer"
+                },
+                "rule_level": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.incidentPage": {
+            "type": "object",
+            "properties": {
+                "as_of": {
+                    "type": "string"
+                },
+                "gap_seconds": {
+                    "type": "integer"
+                },
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.incidentView"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.incidentView": {
+            "type": "object",
+            "properties": {
+                "blocked": {
+                    "type": "integer"
+                },
+                "detection_count": {
+                    "type": "integer"
+                },
+                "detections_truncated": {
+                    "type": "boolean"
+                },
+                "first": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "last": {
+                    "type": "string"
+                },
+                "ongoing": {
+                    "type": "boolean"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "requests": {
+                    "type": "integer"
+                },
+                "site_route_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.intelligenceStatus": {
+            "type": "object",
+            "properties": {
+                "capture": {
+                    "type": "boolean"
+                },
+                "database": {
+                    "type": "string"
+                },
+                "detector_running": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "eta_seconds": {
+                    "type": "integer"
+                },
+                "failed": {
+                    "type": "boolean"
+                },
+                "findings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_security.Review"
+                    }
+                },
+                "paused": {
+                    "type": "boolean"
+                },
+                "processed": {
+                    "type": "integer"
+                },
+                "processing": {
+                    "type": "boolean"
+                },
+                "rate": {
+                    "type": "number"
+                },
+                "replay_at": {
+                    "type": "string"
+                },
+                "replaying": {
+                    "type": "boolean"
+                },
+                "retention_days": {
+                    "type": "integer"
+                },
+                "scorer_running": {
+                    "type": "boolean"
+                },
+                "tables": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_observability.ipProfilePage": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.ipProfileView"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "total_ip": {
+                    "type": "integer"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.ipProfileView": {
+            "type": "object",
+            "properties": {
+                "assessment": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_observability.IPAssessment"
+                },
+                "bytes_received": {
+                    "type": "integer"
+                },
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_security.IPGroupTag"
+                    }
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "recent_requests": {
+                    "description": "RecentRequests is deprecated and always 0.",
+                    "type": "integer"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "success_2xx_count": {
+                    "type": "integer"
+                },
+                "success_ratio": {
+                    "type": "number"
+                },
+                "total_requests": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_observability.profileRank": {
+            "type": "object",
+            "properties": {
+                "requests": {
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.profileStats": {
+            "type": "object",
+            "properties": {
+                "bucket_seconds": {
+                    "type": "integer"
+                },
+                "bytes_in": {
+                    "type": "integer"
+                },
+                "bytes_out": {
+                    "type": "integer"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "requests": {
+                    "type": "integer"
+                },
+                "server_errors": {
+                    "type": "integer"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "top_hosts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.profileRank"
+                    }
+                },
+                "top_paths": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.profileRank"
+                    }
+                },
+                "trend": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.requestTrendPoint"
+                    }
+                },
+                "unique_hosts": {
+                    "type": "integer"
+                },
+                "unique_paths": {
+                    "type": "integer"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.requestDetailView": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "body_encoding": {
+                    "type": "string",
+                    "enum": [
+                        "utf8",
+                        "base64"
+                    ]
+                },
+                "body_state": {
+                    "type": "string",
+                    "enum": [
+                        "absent",
+                        "not_observed",
+                        "over_limit",
+                        "withheld",
+                        "projected"
+                    ]
+                },
+                "body_truncated": {
+                    "type": "boolean"
+                },
+                "headers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.ProjectedHeader"
+                    }
+                },
+                "headers_truncated": {
+                    "type": "boolean"
+                },
+                "query": {
+                    "type": "string"
+                },
+                "query_truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "apps_openflare_observability.requestPage": {
+            "type": "object",
+            "properties": {
+                "bucket_seconds": {
+                    "type": "integer"
+                },
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.requestView"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total_ip": {
+                    "type": "integer"
+                },
+                "total_record": {
+                    "type": "integer"
+                },
+                "trend": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.requestTrendPoint"
+                    }
+                }
+            }
+        },
+        "apps_openflare_observability.requestTrendPoint": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string"
+                },
+                "requests": {
+                    "type": "integer"
+                },
+                "security_hits": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_observability.requestView": {
+            "type": "object",
+            "properties": {
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "cache_status": {
+                    "type": "string"
+                },
+                "client_ip_source": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "decision": {
+                    "$ref": "#/definitions/apps_openflare_observability.decisionView"
+                },
+                "detail_state": {
+                    "type": "string"
+                },
+                "detection_count": {
+                    "type": "integer"
+                },
+                "detections": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.detectionView"
+                    }
+                },
+                "detections_truncated": {
+                    "type": "boolean"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "http_method": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "logged_at": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "peer_addr": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "request_length": {
+                    "type": "integer"
+                },
+                "request_time_ms": {
+                    "type": "integer"
+                },
+                "site_route_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "started_at_unix_us": {
+                    "type": "integer"
+                },
+                "status_code": {
+                    "type": "integer"
+                },
+                "tcp_rtt_us": {
+                    "type": "integer"
+                },
+                "user_agent": {
+                    "type": "string"
+                },
+                "waf_action": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.sitePosturePage": {
+            "type": "object",
+            "properties": {
+                "active_sites": {
+                    "type": "integer"
+                },
+                "as_of": {
+                    "type": "string"
+                },
+                "blocked": {
+                    "type": "integer"
+                },
+                "gap_seconds": {
+                    "type": "integer"
+                },
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.sitePostureView"
+                    }
+                },
+                "ongoing": {
+                    "type": "integer"
+                },
+                "outside_roster": {
+                    "type": "integer"
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "quiet_sites": {
+                    "type": "integer"
+                },
+                "sites": {
+                    "type": "integer"
+                }
+            }
+        },
+        "apps_openflare_observability.sitePostureView": {
+            "type": "object",
+            "properties": {
+                "blocked": {
+                    "type": "integer"
+                },
+                "last": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "ongoing": {
+                    "type": "integer"
+                },
+                "requests": {
+                    "type": "integer"
+                },
+                "site_route_id": {
+                    "type": "string",
+                    "example": "0"
+                }
+            }
+        },
+        "apps_openflare_observability.temporalPage": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_observability.temporalView"
+                    }
+                },
+                "since": {
+                    "type": "string"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "apps_openflare_observability.temporalView": {
+            "type": "object",
+            "properties": {
+                "available_at": {
+                    "type": "string"
+                },
+                "end": {
+                    "type": "string"
+                },
+                "event_count": {
+                    "type": "integer"
+                },
+                "evidence_id": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "request_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "scenario": {
+                    "type": "string"
+                },
+                "scenario_version": {
+                    "type": "string"
+                },
+                "site_route_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "start": {
+                    "type": "string"
                 }
             }
         },
@@ -35653,7 +46241,6 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "allow_insecure": {
-                    "description": "Skip TLS certificate verification.",
                     "type": "boolean"
                 },
                 "asset_name": {
@@ -35670,14 +46257,6 @@ const docTemplate = `{
                 },
                 "release_tag": {
                     "type": "string"
-                },
-                "remote_network_policy": {
-                    "type": "string",
-                    "default": "public",
-                    "enum": [
-                        "public",
-                        "trusted_internal"
-                    ]
                 },
                 "remote_url": {
                     "type": "string"
@@ -35746,13 +46325,6 @@ const docTemplate = `{
                 "release_tag": {
                     "type": "string"
                 },
-                "remote_network_policy": {
-                    "type": "string",
-                    "enum": [
-                        "public",
-                        "trusted_internal"
-                    ]
-                },
                 "remote_url": {
                     "type": "string"
                 },
@@ -35770,18 +46342,6 @@ const docTemplate = `{
         "apps_openflare_pages.UploadFromURLInput": {
             "type": "object",
             "properties": {
-                "allow_insecure": {
-                    "description": "Skip TLS certificate verification.",
-                    "type": "boolean"
-                },
-                "remote_network_policy": {
-                    "type": "string",
-                    "default": "public",
-                    "enum": [
-                        "public",
-                        "trusted_internal"
-                    ]
-                },
                 "url": {
                     "type": "string"
                 }
@@ -36184,14 +46744,6 @@ const docTemplate = `{
                 "origin_scheme": {
                     "type": "string"
                 },
-                "origin_timeouts": {
-                    "description": "Omit or send null to preserve timeouts on update. An empty object clears the overrides.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts"
-                        }
-                    ]
-                },
                 "origin_uri": {
                     "type": "string"
                 },
@@ -36313,9 +46865,6 @@ const docTemplate = `{
                 },
                 "origin_id": {
                     "type": "integer"
-                },
-                "origin_timeouts": {
-                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts"
                 },
                 "origin_url": {
                     "type": "string"
@@ -37507,6 +48056,74 @@ const docTemplate = `{
                 }
             }
         },
+        "apps_openflare_tls.CertificateDetailView": {
+            "type": "object",
+            "properties": {
+                "acme_account_id": {
+                    "type": "integer"
+                },
+                "apply_message": {
+                    "type": "string"
+                },
+                "apply_status": {
+                    "type": "string"
+                },
+                "auto_renew": {
+                    "type": "boolean"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "disable_cname": {
+                    "type": "boolean"
+                },
+                "dns1": {
+                    "type": "string"
+                },
+                "dns2": {
+                    "type": "string"
+                },
+                "dns_account_id": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "key_algorithm": {
+                    "type": "string"
+                },
+                "linked_domains": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "not_after": {
+                    "type": "string"
+                },
+                "not_before": {
+                    "type": "string"
+                },
+                "other_domains": {
+                    "type": "string"
+                },
+                "primary_domain": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "remark": {
+                    "type": "string"
+                },
+                "skip_dns": {
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
         "apps_openflare_tls.CertificateInput": {
             "type": "object",
             "properties": {
@@ -37564,6 +48181,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "key_algorithm": {
+                    "type": "string"
+                },
+                "leaf_key_algorithm": {
                     "type": "string"
                 },
                 "name": {
@@ -37674,6 +48294,26 @@ const docTemplate = `{
                 },
                 "status": {
                     "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/apps_openflare_topology.NodeTag"
+                    }
+                }
+            }
+        },
+        "apps_openflare_topology.NodeTag": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "tag_id": {
+                    "type": "integer"
                 }
             }
         },
@@ -38208,6 +48848,12 @@ const docTemplate = `{
                 "name"
             ],
             "properties": {
+                "block_threshold": {
+                    "description": "Cumulative raw evidence threshold triggering block (1-1000, default 70). Omit on update to retain existing threshold.",
+                    "type": "integer",
+                    "maximum": 1000,
+                    "minimum": 1
+                },
                 "levels": {
                     "description": "Category-to-level map. Levels are off, observe, essential, balanced, or strict. Omitted categories are disabled.",
                     "type": "object",
@@ -38289,8 +48935,14 @@ const docTemplate = `{
                 "captured_at": {
                     "type": "string"
                 },
+                "confidence": {
+                    "type": "number"
+                },
                 "ip": {
                     "type": "string"
+                },
+                "score": {
+                    "type": "integer"
                 }
             }
         },
@@ -38364,6 +49016,9 @@ const docTemplate = `{
                         "type": "integer"
                     }
                 },
+                "builtin_key": {
+                    "type": "string"
+                },
                 "created_at": {
                     "type": "string"
                 },
@@ -38393,6 +49048,13 @@ const docTemplate = `{
                 },
                 "last_synced_at": {
                     "type": "string"
+                },
+                "member_countries": {
+                    "description": "ISO codes from the local MMDB; absent if not requested or unavailable.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 },
                 "name": {
                     "type": "string"
@@ -38637,11 +49299,38 @@ const docTemplate = `{
                 "action": {
                     "type": "string"
                 },
+                "actual_action": {
+                    "type": "string"
+                },
+                "anomaly_score": {
+                    "type": "integer"
+                },
                 "attack_group_id": {
                     "type": "integer"
                 },
                 "attack_group_name": {
                     "type": "string"
+                },
+                "calibration_status": {
+                    "type": "string"
+                },
+                "candidate_decision": {
+                    "type": "string"
+                },
+                "decision_branch": {
+                    "type": "string"
+                },
+                "decision_reason": {
+                    "type": "string"
+                },
+                "display_score": {
+                    "type": "number"
+                },
+                "family_contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFFamilyContribution"
+                    }
                 },
                 "flow_id": {
                     "type": "integer"
@@ -38651,6 +49340,15 @@ const docTemplate = `{
                 },
                 "flow_node_id": {
                     "type": "string"
+                },
+                "flow_node_name": {
+                    "type": "string"
+                },
+                "flow_node_type": {
+                    "type": "string"
+                },
+                "group_count": {
+                    "type": "integer"
                 },
                 "host": {
                     "type": "string"
@@ -38662,8 +49360,20 @@ const docTemplate = `{
                     "type": "string",
                     "example": "0"
                 },
+                "inspection_capability": {
+                    "type": "string"
+                },
+                "inspection_failure_reason": {
+                    "type": "string"
+                },
+                "inspection_status": {
+                    "type": "string"
+                },
                 "logged_at": {
                     "type": "string"
+                },
+                "max_evidence_weight": {
+                    "type": "integer"
                 },
                 "method": {
                     "type": "string"
@@ -38673,6 +49383,24 @@ const docTemplate = `{
                 },
                 "path": {
                     "type": "string"
+                },
+                "policy_id": {
+                    "type": "string"
+                },
+                "protected_patterns_matched": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "protection_contract_version": {
+                    "type": "string"
+                },
+                "raw_block_boundary": {
+                    "type": "integer"
+                },
+                "raw_units": {
+                    "type": "integer"
                 },
                 "reason": {
                     "type": "string"
@@ -38688,6 +49416,15 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFRuleMatch"
                     }
+                },
+                "scale_id": {
+                    "type": "string"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                },
+                "snapshot_id": {
+                    "type": "string"
                 },
                 "status_code": {
                     "type": "integer"
@@ -39154,6 +49891,12 @@ const docTemplate = `{
                 },
                 "scope": {
                     "type": "string"
+                },
+                "transports": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -39216,6 +49959,26 @@ const docTemplate = `{
                 },
                 "website": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_apply_log.ListResult": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "type": "integer"
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_publication.ApplyLog"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "totalPage": {
+                    "type": "integer"
                 }
             }
         },
@@ -39287,6 +50050,113 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.GroupItem": {
+            "type": "object",
+            "properties": {
+                "active_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "backup_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "default_proxied": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "member_count": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "primary_node": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption"
+                },
+                "record_content": {
+                    "type": "string"
+                },
+                "record_type": {
+                    "type": "string"
+                },
+                "smartdns_policy_id": {
+                    "type": "integer"
+                },
+                "smartdns_policy_name": {
+                    "type": "string"
+                },
+                "smartdns_target_host": {
+                    "type": "string"
+                },
+                "target_mode": {
+                    "type": "string"
+                },
+                "ttl": {
+                    "description": "TTL 为 1 时自动，否则为 DNS-only 成员使用的秒数。",
+                    "type": "integer",
+                    "example": 1
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.MemberItem": {
+            "type": "object",
+            "properties": {
+                "desired_ip": {
+                    "type": "string"
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "group_id": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "proxied": {
+                    "type": "boolean"
+                },
+                "sync_status": {
+                    "type": "string"
+                },
+                "synced_at": {
+                    "type": "string"
+                },
+                "zone_domain_id": {
+                    "type": "integer"
+                },
+                "zone_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_cloudflare.NodeOption": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "ip": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },
@@ -39495,6 +50365,794 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ASNeighborItem": {
+            "type": "object",
+            "properties": {
+                "observed_rtt_ms": {
+                    "type": "number"
+                },
+                "peer_asn": {
+                    "type": "integer"
+                },
+                "peer_class": {
+                    "type": "string"
+                },
+                "peer_country": {
+                    "type": "string"
+                },
+                "peer_name": {
+                    "type": "string"
+                },
+                "relation": {
+                    "type": "string"
+                },
+                "sample_count": {
+                    "type": "integer"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ASPathHopNode": {
+            "type": "object",
+            "properties": {
+                "asn": {
+                    "type": "integer"
+                },
+                "country": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.DirectDNSQueryResult": {
+            "type": "object",
+            "properties": {
+                "authoritative": {
+                    "type": "boolean"
+                },
+                "domain": {
+                    "type": "string"
+                },
+                "ecs_subnet": {
+                    "type": "string"
+                },
+                "latency_ms": {
+                    "type": "number"
+                },
+                "rcode": {
+                    "type": "string"
+                },
+                "record_type": {
+                    "type": "string"
+                },
+                "records": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.EnrichedDNSRecord"
+                    }
+                },
+                "resolver": {
+                    "type": "string"
+                },
+                "truncated": {
+                    "type": "boolean"
+                },
+                "used_tcp": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.EnrichedDNSRecord": {
+            "type": "object",
+            "properties": {
+                "asn": {
+                    "type": "integer"
+                },
+                "asn_name": {
+                    "type": "string"
+                },
+                "asn_tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "city_name": {
+                    "type": "string"
+                },
+                "country_iso": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "record_type": {
+                    "type": "string"
+                },
+                "ttl": {
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.EnrichedTracerouteResult": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "hop_count": {
+                    "type": "integer"
+                },
+                "hops": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_netquality.EnrichedTracerouteHop"
+                    }
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "reached": {
+                    "type": "boolean"
+                },
+                "resolved_ip": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "total_rtt_ms": {
+                    "type": "number"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.NodeASPathComparison": {
+            "type": "object",
+            "properties": {
+                "anycast_isolated": {
+                    "type": "boolean"
+                },
+                "as_hops": {
+                    "type": "integer"
+                },
+                "candidate_dispersion_ms": {
+                    "type": "number"
+                },
+                "confidence": {
+                    "type": "number"
+                },
+                "data_source": {
+                    "type": "string"
+                },
+                "distinct_prefixes": {
+                    "type": "integer"
+                },
+                "effective_rtt_ms": {
+                    "type": "number"
+                },
+                "geo_base_known": {
+                    "type": "boolean"
+                },
+                "geo_base_rtt_ms": {
+                    "type": "number"
+                },
+                "geo_source": {
+                    "type": "string"
+                },
+                "last_observed_at": {
+                    "type": "string"
+                },
+                "measurement_source": {
+                    "type": "string"
+                },
+                "node_asn": {
+                    "type": "integer"
+                },
+                "node_asn_name": {
+                    "type": "string"
+                },
+                "node_geo": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_ip": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ASPathHopNode"
+                    }
+                },
+                "prediction_error_ms": {
+                    "type": "number"
+                },
+                "prediction_method": {
+                    "type": "string"
+                },
+                "quality_score": {
+                    "type": "number"
+                },
+                "rtt_p95_ms": {
+                    "type": "number"
+                },
+                "sample_count": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.NodeQualityPrediction": {
+            "type": "object",
+            "properties": {
+                "anycast_isolated": {
+                    "type": "boolean"
+                },
+                "candidate_dispersion_ms": {
+                    "type": "number"
+                },
+                "confidence": {
+                    "type": "number"
+                },
+                "data_source": {
+                    "type": "string"
+                },
+                "distinct_prefixes": {
+                    "type": "integer"
+                },
+                "effective_rtt_ms": {
+                    "type": "number"
+                },
+                "geo_base_known": {
+                    "type": "boolean"
+                },
+                "geo_base_rtt_ms": {
+                    "type": "number"
+                },
+                "geo_source": {
+                    "type": "string"
+                },
+                "last_observed_at": {
+                    "type": "string"
+                },
+                "measurement_source": {
+                    "type": "string"
+                },
+                "node_asn": {
+                    "type": "integer"
+                },
+                "node_asn_name": {
+                    "type": "string"
+                },
+                "node_geo": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_ip": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "prediction_error_ms": {
+                    "type": "number"
+                },
+                "prediction_method": {
+                    "type": "string"
+                },
+                "quality_score": {
+                    "type": "number"
+                },
+                "rtt_p95_ms": {
+                    "type": "number"
+                },
+                "sample_count": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ProbeNodeResult": {
+            "type": "object",
+            "properties": {
+                "compute": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.ComputeConnectivitySample"
+                    }
+                },
+                "dns": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DNSQueryResult"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "node_asn": {
+                    "type": "integer"
+                },
+                "node_geo": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "ping": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.PingBatchResult"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "traceroute": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.EnrichedTracerouteResult"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ProbeTaskState": {
+            "type": "object",
+            "properties": {
+                "completed_nodes": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "executor_id": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.ProbeNodeResult"
+                    }
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "string"
+                },
+                "total_nodes": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.QualityMatrixItem": {
+            "type": "object",
+            "properties": {
+                "aggregation_level": {
+                    "type": "string"
+                },
+                "client_asn": {
+                    "type": "integer"
+                },
+                "client_asn_name": {
+                    "type": "string"
+                },
+                "client_country": {
+                    "type": "string"
+                },
+                "client_region": {
+                    "type": "string"
+                },
+                "confidence": {
+                    "type": "number"
+                },
+                "consecutive_good_windows": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "data_source": {
+                    "type": "string"
+                },
+                "distinct_prefix_count": {
+                    "type": "integer"
+                },
+                "effective_rtt_ms": {
+                    "type": "number"
+                },
+                "explore_priority": {
+                    "type": "number"
+                },
+                "geo_accuracy_km": {
+                    "type": "number"
+                },
+                "geo_base_rtt_ms": {
+                    "type": "number"
+                },
+                "geo_confidence": {
+                    "type": "number"
+                },
+                "geo_source": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "ip_family": {
+                    "type": "string"
+                },
+                "last_observed_at": {
+                    "type": "string"
+                },
+                "measurement_source": {
+                    "type": "string"
+                },
+                "node_asn": {
+                    "type": "integer"
+                },
+                "node_geo": {
+                    "type": "string"
+                },
+                "node_geo_source": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "node_status": {
+                    "type": "string"
+                },
+                "observed_rtt_ms": {
+                    "type": "number"
+                },
+                "predicted_rtt_ms": {
+                    "type": "number"
+                },
+                "probe_last_seen_at": {
+                    "type": "string"
+                },
+                "probe_loss_rate": {
+                    "type": "number"
+                },
+                "probe_proto": {
+                    "type": "string"
+                },
+                "probe_rtt_p50_ms": {
+                    "type": "number"
+                },
+                "probe_sample_count": {
+                    "type": "integer"
+                },
+                "quality_score": {
+                    "type": "number"
+                },
+                "quality_state": {
+                    "type": "string"
+                },
+                "rtt_ewma_ms": {
+                    "type": "number"
+                },
+                "short_rtt_p50_ms": {
+                    "type": "number"
+                },
+                "short_rtt_p95_ms": {
+                    "type": "number"
+                },
+                "short_sample_count": {
+                    "type": "integer"
+                },
+                "stats_version": {
+                    "type": "integer"
+                },
+                "tcp_last_seen_at": {
+                    "type": "string"
+                },
+                "tcp_min_rtt_ms": {
+                    "type": "number"
+                },
+                "tcp_retrans_rate": {
+                    "type": "number"
+                },
+                "tcp_rtt_p50_ms": {
+                    "type": "number"
+                },
+                "tcp_rtt_p95_ms": {
+                    "type": "number"
+                },
+                "tcp_sample_count": {
+                    "type": "integer"
+                },
+                "trace_as_path": {
+                    "type": "string"
+                },
+                "trace_hop_count": {
+                    "type": "integer"
+                },
+                "trace_last_seen_at": {
+                    "type": "string"
+                },
+                "trace_loss_rate": {
+                    "type": "number"
+                },
+                "trace_rtt_p50_ms": {
+                    "type": "number"
+                },
+                "trace_sample_count": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_nettools.TracerouteHistoryItem": {
+            "type": "object",
+            "properties": {
+                "as_path": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "error_message": {
+                    "type": "string"
+                },
+                "hop_count": {
+                    "type": "integer"
+                },
+                "hops": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_netquality.EnrichedTracerouteHop"
+                    }
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "reached": {
+                    "type": "boolean"
+                },
+                "resolved_ip": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "target_asn": {
+                    "type": "integer"
+                },
+                "target_country": {
+                    "type": "string"
+                },
+                "task_id": {
+                    "type": "string"
+                },
+                "total_rtt_ms": {
+                    "type": "number"
+                },
+                "trigger_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPAnalysisSummary": {
+            "type": "object",
+            "properties": {
+                "bandwidth_served": {
+                    "type": "integer"
+                },
+                "bytes_received": {
+                    "type": "integer"
+                },
+                "error_count": {
+                    "type": "integer"
+                },
+                "total_requests": {
+                    "type": "integer"
+                },
+                "unique_hosts": {
+                    "type": "integer"
+                },
+                "unique_paths": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPAnalysisView": {
+            "type": "object",
+            "properties": {
+                "device_types": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "generated_at": {
+                    "type": "string"
+                },
+                "hours": {
+                    "type": "integer"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "status_codes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "summary": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPAnalysisSummary"
+                },
+                "top_browsers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_hosts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_paths": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_user_agents": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPSummaryList": {
+            "type": "object",
+            "properties": {
+                "has_more": {
+                    "type": "boolean"
+                },
+                "hours": {
+                    "type": "integer"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPSummaryView"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "sort_by": {
+                    "type": "string"
+                },
+                "sort_order": {
+                    "type": "string"
+                },
+                "total_ip": {
+                    "type": "integer"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPSummaryView": {
+            "type": "object",
+            "properties": {
+                "bytes_received": {
+                    "type": "integer"
+                },
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "recent_requests": {
+                    "description": "RecentRequests is deprecated and always 0.",
+                    "type": "integer"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "success_2xx_count": {
+                    "type": "integer"
+                },
+                "success_ratio": {
+                    "type": "number"
+                },
+                "total_requests": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPTrendPoint": {
+            "type": "object",
+            "properties": {
+                "bucket_started_at": {
+                    "type": "string"
+                },
+                "request_count": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPTrendView": {
+            "type": "object",
+            "properties": {
+                "bucket_minutes": {
+                    "type": "integer"
+                },
+                "hours": {
+                    "type": "integer"
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogIPTrendPoint"
+                    }
+                },
+                "remote_addr": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogList": {
             "type": "object",
             "properties": {
@@ -39518,6 +51176,74 @@ const docTemplate = `{
                 },
                 "total_record": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverview": {
+            "type": "object",
+            "properties": {
+                "bucket_minutes": {
+                    "type": "integer"
+                },
+                "device_types": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "generated_at": {
+                    "type": "string"
+                },
+                "hours": {
+                    "type": "integer"
+                },
+                "status_codes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "summary": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverviewSummary"
+                },
+                "top_browsers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_hosts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_ips": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_operating_systems": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_paths": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "top_user_agents": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.DistributionItem"
+                    }
+                },
+                "trends": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverviewTrends"
                 }
             }
         },
@@ -39744,6 +51470,9 @@ const docTemplate = `{
                 "disk_write_bytes": {
                     "type": "integer"
                 },
+                "edge_connections": {
+                    "type": "integer"
+                },
                 "gpu_usage_percent": {
                     "type": "number"
                 },
@@ -39779,9 +51508,6 @@ const docTemplate = `{
                 },
                 "node_id": {
                     "type": "string"
-                },
-                "openresty_connections": {
-                    "type": "integer"
                 },
                 "process_count": {
                     "type": "integer"
@@ -39988,64 +51714,6 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.SettingsPatch": {
-            "type": "object",
-            "properties": {
-                "cache_enabled": {
-                    "description": "Whether edge caching is enabled.",
-                    "type": "boolean"
-                },
-                "cache_policy": {
-                    "description": "Cache policy: static, all, suffix, path_prefix, or path_exact.",
-                    "type": "string",
-                    "enum": [
-                        "static",
-                        "all",
-                        "suffix",
-                        "path_prefix",
-                        "path_exact"
-                    ]
-                },
-                "cache_rules": {
-                    "description": "Replace custom cache rules; an empty array clears the rules when permitted by the cache policy.",
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "custom_headers": {
-                    "description": "Replace custom response headers; an empty array clears them.",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.CustomHeaderInput"
-                    }
-                },
-                "enable_http2": {
-                    "description": "Whether HTTP/2 is enabled on the HTTPS listener.",
-                    "type": "boolean"
-                },
-                "enable_https": {
-                    "description": "Whether the site serves HTTPS. Each bound domain needs a covering certificate.",
-                    "type": "boolean"
-                },
-                "enabled": {
-                    "description": "Whether the site serves traffic.",
-                    "type": "boolean"
-                },
-                "limits": {
-                    "description": "Update site-specific connection, bandwidth, and request limits. Omitted limits are preserved.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.SiteLimitsPatch"
-                        }
-                    ]
-                },
-                "redirect_http": {
-                    "description": "Whether to redirect HTTP to HTTPS; requires HTTPS.",
-                    "type": "boolean"
-                }
-            }
-        },
         "github_com_Rain-kl_OpenFlare_internal_apps_openflare_proxy_route.SiteLimitsPatch": {
             "type": "object",
             "properties": {
@@ -40069,32 +51737,613 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_waf.AttackGroupInput": {
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_smartdns.OverviewSeriesPoint": {
             "type": "object",
-            "required": [
-                "levels",
-                "name"
-            ],
             "properties": {
-                "levels": {
-                    "description": "Category-to-level map. Levels are off, observe, essential, balanced, or strict. Omitted categories are disabled.",
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
+                "cache_hit_ratio": {
+                    "type": "number"
+                },
+                "latency_p50_ms": {
+                    "type": "number"
+                },
+                "latency_p95_ms": {
+                    "type": "number"
+                },
+                "latency_p99_ms": {
+                    "type": "number"
+                },
+                "qps": {
+                    "type": "number"
+                },
+                "queries_error": {
+                    "type": "integer"
+                },
+                "queries_total": {
+                    "type": "integer"
+                },
+                "timestamp": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_smartdns.SimulatorClientContext": {
+            "type": "object",
+            "properties": {
+                "anycast_status": {
+                    "type": "string"
+                },
+                "asn": {
+                    "type": "integer"
+                },
+                "asn_name": {
+                    "type": "string"
+                },
+                "city_name": {
+                    "type": "string"
+                },
+                "client_ip": {
+                    "type": "string"
+                },
+                "client_prefix": {
+                    "type": "string"
+                },
+                "country_iso": {
+                    "type": "string"
+                },
+                "geo_accuracy_km": {
+                    "type": "number"
+                },
+                "geo_source": {
+                    "type": "string"
+                },
+                "ip_family": {
+                    "type": "string"
+                },
+                "latitude": {
+                    "type": "number"
+                },
+                "longitude": {
+                    "type": "number"
+                },
+                "region_code": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.Link": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "type": "string"
+                },
+                "diagnostic_code": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "observed_at": {
+                    "type": "string"
+                },
+                "protocol": {
+                    "type": "string"
+                },
+                "rtt_ms": {
+                    "type": "number"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "integer"
+                },
+                "via": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.Node": {
+            "type": "object",
+            "properties": {
+                "access": {
+                    "type": "string"
+                },
+                "address": {
+                    "type": "string"
+                },
+                "diagnostic_code": {
+                    "type": "string"
+                },
+                "group": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
                 },
                 "name": {
-                    "description": "Display name for the attack protection group.",
-                    "type": "string",
-                    "maxLength": 100,
-                    "minLength": 1
+                    "type": "string"
                 },
-                "rule_overrides": {
-                    "description": "Decimal CRS rule IDs mapped to off, enabled, or observe. Omit on update to retain overrides; {} clears them.",
-                    "type": "object",
-                    "additionalProperties": {
+                "node_id": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "ref_id": {
+                    "type": "integer"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.NodeTag"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_topology.NodeTag": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "tag_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelAttachmentView": {
+            "type": "object",
+            "properties": {
+                "active_streams": {
+                    "type": "integer"
+                },
+                "connector_id": {
+                    "type": "string"
+                },
+                "edge_name": {
+                    "type": "string"
+                },
+                "edge_node_id": {
+                    "type": "integer"
+                },
+                "edge_public_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "lease_expires_at": {
+                    "type": "string"
+                },
+                "primary_link": {
+                    "type": "boolean"
+                },
+                "relay_verified_at": {
+                    "type": "string"
+                },
+                "rtt_ms": {
+                    "type": "integer"
+                },
+                "service_name": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "transport": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelBoundRouteView": {
+            "type": "object",
+            "properties": {
+                "domains": {
+                    "type": "array",
+                    "items": {
                         "type": "string"
                     }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "route_id": {
+                    "type": "integer"
+                },
+                "site_name": {
+                    "type": "string"
+                },
+                "tunnel_target_addr": {
+                    "type": "string"
+                },
+                "tunnel_target_protocol": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelConnectorView": {
+            "type": "object",
+            "properties": {
+                "applied_revision": {
+                    "type": "integer"
+                },
+                "capabilities": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "connected_relays": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.TunnelConnectedRelayReport"
+                    }
+                },
+                "connector_id": {
+                    "type": "string"
+                },
+                "contract_version": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "draining": {
+                    "type": "boolean"
+                },
+                "effective_status": {
+                    "type": "string"
+                },
+                "engine_version": {
+                    "type": "string"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "os_arch": {
+                    "type": "string"
+                },
+                "public_ip": {
+                    "type": "string"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "ws_connected": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelIngressEdgeView": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelServiceView": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "edge_node_id": {
+                    "type": "integer"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "listen_port": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "options": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "target_addr": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "integer"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_tunnel.TunnelView": {
+            "type": "object",
+            "properties": {
+                "active_attachments": {
+                    "type": "integer"
+                },
+                "allowed_target_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "auto_update_enabled": {
+                    "type": "boolean"
+                },
+                "blocked_target_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "bound_routes_count": {
+                    "type": "integer"
+                },
+                "client_proxy_url": {
+                    "type": "string"
+                },
+                "config_revision": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "ha_relay_count": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "max_connectors": {
+                    "type": "integer"
+                },
+                "metadata": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "name": {
+                    "type": "string"
+                },
+                "online_connectors": {
+                    "type": "integer"
+                },
+                "owner_user_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "quarantine_reason": {
+                    "type": "string"
+                },
+                "quarantined_at": {
+                    "type": "string"
+                },
+                "region_id": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tunnel_id": {
+                    "type": "string"
+                },
+                "update_channel": {
+                    "type": "string"
+                },
+                "update_requested": {
+                    "type": "boolean"
+                },
+                "update_tag": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_waf.AttackLogEntry": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "actual_action": {
+                    "type": "string"
+                },
+                "anomaly_score": {
+                    "type": "integer"
+                },
+                "attack_group_id": {
+                    "type": "integer"
+                },
+                "attack_group_name": {
+                    "type": "string"
+                },
+                "calibration_status": {
+                    "type": "string"
+                },
+                "candidate_decision": {
+                    "type": "string"
+                },
+                "decision_branch": {
+                    "type": "string"
+                },
+                "decision_reason": {
+                    "type": "string"
+                },
+                "display_score": {
+                    "type": "number"
+                },
+                "family_contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFFamilyContribution"
+                    }
+                },
+                "flow_id": {
+                    "type": "integer"
+                },
+                "flow_name": {
+                    "type": "string"
+                },
+                "flow_node_id": {
+                    "type": "string"
+                },
+                "flow_node_name": {
+                    "type": "string"
+                },
+                "flow_node_type": {
+                    "type": "string"
+                },
+                "group_count": {
+                    "type": "integer"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "https": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "inspection_capability": {
+                    "type": "string"
+                },
+                "inspection_failure_reason": {
+                    "type": "string"
+                },
+                "inspection_status": {
+                    "type": "string"
+                },
+                "logged_at": {
+                    "type": "string"
+                },
+                "max_evidence_weight": {
+                    "type": "integer"
+                },
+                "method": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "policy_id": {
+                    "type": "string"
+                },
+                "protected_patterns_matched": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "protection_contract_version": {
+                    "type": "string"
+                },
+                "raw_block_boundary": {
+                    "type": "integer"
+                },
+                "raw_units": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "rules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFRuleMatch"
+                    }
+                },
+                "scale_id": {
+                    "type": "string"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                },
+                "snapshot_id": {
+                    "type": "string"
+                },
+                "status_code": {
+                    "type": "integer"
                 }
             }
         },
@@ -40104,10 +52353,87 @@ const docTemplate = `{
                 "captured_at": {
                     "type": "string"
                 },
+                "confidence": {
+                    "type": "number"
+                },
                 "ip": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.Stats": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "bucket_minutes": {
+                    "type": "integer"
+                },
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "domain_count": {
+                    "type": "integer"
+                },
+                "range": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.StatsRange"
+                },
+                "range_hours": {
+                    "type": "integer"
+                },
+                "request_count": {
+                    "type": "integer"
+                },
+                "series": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.StatsPoint"
+                    }
+                },
+                "unique_visitors": {
+                    "type": "integer"
+                },
+                "window_ended_at": {
+                    "type": "string"
+                },
+                "window_started_at": {
                     "type": "string"
                 }
             }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.StatsPoint": {
+            "type": "object",
+            "properties": {
+                "bucket_started_at": {
+                    "type": "string"
+                },
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "request_count": {
+                    "type": "integer"
+                },
+                "unique_visitors": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_apps_openflare_zone.StatsRange": {
+            "type": "string",
+            "enum": [
+                "24h",
+                "7d",
+                "30d"
+            ],
+            "x-enum-varnames": [
+                "StatsRange24h",
+                "StatsRange7d",
+                "StatsRange30d"
+            ]
         },
         "github_com_Rain-kl_OpenFlare_internal_controlplane_compute.Assignment": {
             "type": "object",
@@ -40270,6 +52596,81 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_observability.AssessmentSignal": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "episodes": {
+                    "type": "integer"
+                },
+                "events": {
+                    "type": "integer"
+                },
+                "last_seen": {
+                    "type": "string"
+                },
+                "points": {
+                    "type": "integer"
+                },
+                "targets": {
+                    "type": "integer"
+                },
+                "taxonomy": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_observability.IPAssessment": {
+            "type": "object",
+            "properties": {
+                "assessed_at": {
+                    "type": "string"
+                },
+                "confidence": {
+                    "type": "number",
+                    "x-nullable": true
+                },
+                "eligible": {
+                    "type": "integer"
+                },
+                "episodes": {
+                    "type": "integer"
+                },
+                "mixed_traffic": {
+                    "type": "boolean"
+                },
+                "model_version": {
+                    "type": "string"
+                },
+                "observed": {
+                    "type": "integer"
+                },
+                "score": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "signals": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_observability.AssessmentSignal"
+                    }
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "scored",
+                        "insufficient",
+                        "unavailable"
+                    ]
+                },
+                "window_truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
         "github_com_Rain-kl_OpenFlare_internal_controlplane_pages.DeploymentView": {
             "type": "object",
             "properties": {
@@ -40388,13 +52789,6 @@ const docTemplate = `{
                 "release_tag": {
                     "type": "string"
                 },
-                "remote_network_policy": {
-                    "type": "string",
-                    "enum": [
-                        "public",
-                        "trusted_internal"
-                    ]
-                },
                 "remote_url": {
                     "type": "string"
                 },
@@ -40449,6 +52843,95 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_security.AssessmentPoint": {
+            "type": "object",
+            "properties": {
+                "at": {
+                    "type": "string"
+                },
+                "ips": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_security.IPGroupTag": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_security.Review": {
+            "type": "object",
+            "properties": {
+                "assessed_at": {
+                    "type": "string"
+                },
+                "eligible": {
+                    "type": "integer"
+                },
+                "episodes": {
+                    "type": "integer"
+                },
+                "last_hit": {
+                    "type": "string"
+                },
+                "mixed_traffic": {
+                    "type": "boolean"
+                },
+                "model_version": {
+                    "type": "string"
+                },
+                "observed": {
+                    "type": "integer"
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "integer"
+                },
+                "signals": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_controlplane_security.RiskSignal"
+                    }
+                },
+                "window_truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_controlplane_security.RiskSignal": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "episodes": {
+                    "type": "integer"
+                },
+                "events": {
+                    "type": "integer"
+                },
+                "last_seen": {
+                    "type": "string"
+                },
+                "points": {
+                    "type": "integer"
+                },
+                "targets": {
+                    "type": "integer"
+                },
+                "taxonomy": {
                     "type": "string"
                 }
             }
@@ -40617,23 +53100,15 @@ const docTemplate = `{
                 }
             }
         },
-        "github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay": {
+        "github_com_Rain-kl_OpenFlare_internal_model_analytics.ProjectedHeader": {
             "type": "object",
             "properties": {
-                "bytes_sent": {
-                    "type": "integer"
-                },
-                "day_start": {
+                "name": {
                     "type": "string"
                 },
-                "request_count": {
-                    "type": "integer"
-                },
-                "request_length": {
-                    "type": "integer"
-                },
-                "unique_ip_count": {
-                    "type": "integer"
+                "value": {
+                    "type": "string",
+                    "x-nullable": true
                 }
             }
         },
@@ -40645,36 +53120,6 @@ const docTemplate = `{
                 },
                 "name": {
                     "type": "string"
-                }
-            }
-        },
-        "github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts": {
-            "type": "object",
-            "properties": {
-                "connect_seconds": {
-                    "type": "integer",
-                    "maximum": 86400,
-                    "minimum": 1
-                },
-                "idle_seconds": {
-                    "type": "integer",
-                    "maximum": 86400,
-                    "minimum": 1
-                },
-                "read_seconds": {
-                    "type": "integer",
-                    "maximum": 86400,
-                    "minimum": 1
-                },
-                "total_connect_seconds": {
-                    "type": "integer",
-                    "maximum": 86400,
-                    "minimum": 1
-                },
-                "write_seconds": {
-                    "type": "integer",
-                    "maximum": 86400,
-                    "minimum": 1
                 }
             }
         },
@@ -40798,6 +53243,23 @@ const docTemplate = `{
             "type": "object",
             "additionalProperties": {}
         },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.AccessLogBatch": {
+            "type": "object",
+            "properties": {
+                "batch_id": {
+                    "type": "string"
+                },
+                "issued_at": {
+                    "type": "integer"
+                },
+                "logs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeAccessLog"
+                    }
+                }
+            }
+        },
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.AgentSettings": {
             "type": "object",
             "properties": {
@@ -40847,26 +53309,6 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "string"
-                }
-            }
-        },
-        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.BufferedObservabilityRecord": {
-            "type": "object",
-            "properties": {
-                "access_logs": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeAccessLog"
-                    }
-                },
-                "captured_at_unix": {
-                    "type": "integer"
-                },
-                "edge_health": {
-                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeEdgeHealth"
-                },
-                "host_metrics": {
-                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeMetricSnapshot"
                 }
             }
         },
@@ -41741,6 +54183,65 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetailCapture": {
+            "type": "string",
+            "enum": [
+                "disabled",
+                "not_observed",
+                "collected",
+                "over_limit"
+            ],
+            "x-enum-varnames": [
+                "DetailDisabled",
+                "DetailNotObserved",
+                "DetailCollected",
+                "DetailOverLimit"
+            ]
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetectionBatch": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetectionEvent"
+                    }
+                },
+                "truncated": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetectionEvent": {
+            "type": "object",
+            "properties": {
+                "attack_group_id": {
+                    "type": "integer"
+                },
+                "effective_attack_rule": {
+                    "description": "Positive evidence for a complete primary preset block, never a client assertion.",
+                    "type": "boolean"
+                },
+                "event_id": {
+                    "type": "string"
+                },
+                "flow_id": {
+                    "type": "integer"
+                },
+                "flow_node_id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "rule_id": {
+                    "type": "integer"
+                },
+                "rule_level": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.EdgeUpdateSettings": {
             "type": "object",
             "properties": {
@@ -41826,16 +54327,38 @@ const docTemplate = `{
                     "description": "$upstream_cache_status",
                     "type": "string"
                 },
+                "detail_state": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetailCapture"
+                },
+                "detections": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.DetectionBatch"
+                },
+                "forwarded_client_ip": {
+                    "type": "boolean"
+                },
                 "host": {
+                    "type": "string"
+                },
+                "http_method": {
                     "type": "string"
                 },
                 "logged_at_unix": {
                     "type": "integer"
                 },
+                "logged_at_unix_us": {
+                    "type": "integer"
+                },
                 "path": {
                     "type": "string"
                 },
+                "peer_addr": {
+                    "type": "string"
+                },
                 "remote_addr": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "description": "32 lowercase hex digits, absent on legacy entries.",
                     "type": "string"
                 },
                 "request_length": {
@@ -41844,6 +54367,12 @@ const docTemplate = `{
                 },
                 "request_time_ms": {
                     "description": "optional",
+                    "type": "integer"
+                },
+                "site_match": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.SiteMatch"
+                },
+                "started_at_unix_us": {
                     "type": "integer"
                 },
                 "status_code": {
@@ -41872,23 +54401,6 @@ const docTemplate = `{
                 },
                 "waf": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFAudit"
-                }
-            }
-        },
-        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeEdgeHealth": {
-            "type": "object",
-            "properties": {
-                "captured_at_unix": {
-                    "type": "integer"
-                },
-                "connections": {
-                    "type": "integer"
-                },
-                "message": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
                 }
             }
         },
@@ -41992,16 +54504,17 @@ const docTemplate = `{
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodePayload": {
             "type": "object",
             "properties": {
-                "access_logs": {
+                "access_log_batches": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeAccessLog"
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.AccessLogBatch"
                     }
                 },
-                "buffered": {
+                "access_log_details": {
+                    "description": "Optional canonical projections keyed by batch_id and request_id; see the Edge detail contract.",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.BufferedObservabilityRecord"
+                        "type": "object"
                     }
                 },
                 "compute_capacity": {
@@ -42025,9 +54538,6 @@ const docTemplate = `{
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.ComputePathObservationReport"
                     }
                 },
-                "compute_rolling_supported": {
-                    "type": "boolean"
-                },
                 "compute_routing_supported": {
                     "type": "boolean"
                 },
@@ -42040,8 +54550,14 @@ const docTemplate = `{
                 "current_version": {
                     "type": "string"
                 },
-                "edge_health": {
-                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeEdgeHealth"
+                "edge_connections": {
+                    "type": "integer"
+                },
+                "edge_message": {
+                    "type": "string"
+                },
+                "edge_status": {
+                    "type": "string"
                 },
                 "edge_update_ready": {
                     "type": "boolean"
@@ -42050,9 +54566,6 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "engine": {
-                    "type": "string"
-                },
-                "ext_version": {
                     "type": "string"
                 },
                 "health_events": {
@@ -42079,17 +54592,8 @@ const docTemplate = `{
                 "name": {
                     "type": "string"
                 },
-                "node_id": {
-                    "type": "string"
-                },
                 "ofc_peer": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.OFCPeerAdvertisement"
-                },
-                "openresty_message": {
-                    "type": "string"
-                },
-                "openresty_status": {
-                    "type": "string"
                 },
                 "profile": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeSystemProfile"
@@ -42167,9 +54671,6 @@ const docTemplate = `{
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.OFCLinkObservation": {
             "type": "object",
             "properties": {
-                "backbone": {
-                    "type": "boolean"
-                },
                 "connection_id": {
                     "type": "string"
                 },
@@ -42179,30 +54680,27 @@ const docTemplate = `{
                 "node_id": {
                     "type": "string"
                 },
-                "probe": {
-                    "type": "boolean"
-                },
                 "rtt_micros": {
                     "type": "integer"
                 },
                 "sent_packets": {
                     "type": "integer"
-                },
-                "staging": {
-                    "type": "boolean"
                 }
             }
         },
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.OFCPeerAdvertisement": {
             "type": "object",
             "properties": {
-                "backbone_supported": {
-                    "type": "boolean"
-                },
                 "certificate": {
                     "type": "string"
                 },
                 "compute_supported": {
+                    "type": "boolean"
+                },
+                "grpc_port": {
+                    "type": "integer"
+                },
+                "grpc_supported": {
                     "type": "boolean"
                 },
                 "links": {
@@ -42214,16 +54712,13 @@ const docTemplate = `{
                 "port": {
                     "type": "integer"
                 },
-                "probe_supported": {
+                "quic_v2_supported": {
                     "type": "boolean"
                 },
-                "three_hop_supported": {
+                "spf_supported": {
                     "type": "boolean"
                 },
-                "topology_graph_supported": {
-                    "type": "boolean"
-                },
-                "topology_supported": {
+                "tunnel_supported": {
                     "type": "boolean"
                 }
             }
@@ -42275,6 +54770,9 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "expires_at": {
+                    "type": "integer"
+                },
+                "ttl_sec": {
                     "type": "integer"
                 },
                 "url": {
@@ -42398,16 +54896,17 @@ const docTemplate = `{
         "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.RegisterNodeRequest": {
             "type": "object",
             "properties": {
-                "access_logs": {
+                "access_log_batches": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeAccessLog"
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.AccessLogBatch"
                     }
                 },
-                "buffered": {
+                "access_log_details": {
+                    "description": "Optional canonical projections keyed by batch_id and request_id; see the Edge detail contract.",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.BufferedObservabilityRecord"
+                        "type": "object"
                     }
                 },
                 "compute_capacity": {
@@ -42431,9 +54930,6 @@ const docTemplate = `{
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.ComputePathObservationReport"
                     }
                 },
-                "compute_rolling_supported": {
-                    "type": "boolean"
-                },
                 "compute_routing_supported": {
                     "type": "boolean"
                 },
@@ -42446,8 +54942,14 @@ const docTemplate = `{
                 "current_version": {
                     "type": "string"
                 },
-                "edge_health": {
-                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeEdgeHealth"
+                "edge_connections": {
+                    "type": "integer"
+                },
+                "edge_message": {
+                    "type": "string"
+                },
+                "edge_status": {
+                    "type": "string"
                 },
                 "edge_update_ready": {
                     "type": "boolean"
@@ -42456,9 +54958,6 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "engine": {
-                    "type": "string"
-                },
-                "ext_version": {
                     "type": "string"
                 },
                 "health_events": {
@@ -42485,17 +54984,8 @@ const docTemplate = `{
                 "name": {
                     "type": "string"
                 },
-                "node_id": {
-                    "type": "string"
-                },
                 "ofc_peer": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.OFCPeerAdvertisement"
-                },
-                "openresty_message": {
-                    "type": "string"
-                },
-                "openresty_status": {
-                    "type": "string"
                 },
                 "profile": {
                     "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.NodeSystemProfile"
@@ -42511,6 +55001,23 @@ const docTemplate = `{
                 },
                 "version": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.RegisterNodeResponse": {
+            "type": "object",
+            "properties": {
+                "agent_token": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "schema_version": {
+                    "type": "integer"
                 }
             }
         },
@@ -42545,6 +55052,20 @@ const docTemplate = `{
                 },
                 "task_id": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.SiteMatch": {
+            "type": "object",
+            "properties": {
+                "payload_checksum": {
+                    "type": "string"
+                },
+                "release_sequence": {
+                    "type": "integer"
+                },
+                "route_id": {
+                    "type": "integer"
                 }
             }
         },
@@ -43068,11 +55589,38 @@ const docTemplate = `{
                 "action": {
                     "type": "string"
                 },
+                "actual_action": {
+                    "type": "string"
+                },
+                "anomaly_score": {
+                    "type": "integer"
+                },
                 "attack_group_id": {
                     "type": "integer"
                 },
                 "attack_group_name": {
                     "type": "string"
+                },
+                "calibration_status": {
+                    "type": "string"
+                },
+                "candidate_decision": {
+                    "type": "string"
+                },
+                "decision_branch": {
+                    "type": "string"
+                },
+                "decision_reason": {
+                    "type": "string"
+                },
+                "display_score": {
+                    "type": "number"
+                },
+                "family_contributions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFFamilyContribution"
+                    }
                 },
                 "flow_id": {
                     "type": "integer"
@@ -43083,11 +55631,44 @@ const docTemplate = `{
                 "flow_node_id": {
                     "type": "string"
                 },
+                "group_count": {
+                    "type": "integer"
+                },
                 "https": {
                     "type": "boolean"
                 },
+                "inspection_capability": {
+                    "type": "string"
+                },
+                "inspection_failure_reason": {
+                    "type": "string"
+                },
+                "inspection_status": {
+                    "type": "string"
+                },
+                "max_evidence_weight": {
+                    "type": "integer"
+                },
                 "method": {
                     "type": "string"
+                },
+                "policy_id": {
+                    "type": "string"
+                },
+                "protected_patterns_matched": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "protection_contract_version": {
+                    "type": "string"
+                },
+                "raw_block_boundary": {
+                    "type": "integer"
+                },
+                "raw_units": {
+                    "type": "integer"
                 },
                 "reason": {
                     "type": "string"
@@ -43100,6 +55681,26 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFRuleMatch"
                     }
+                },
+                "scale_id": {
+                    "type": "string"
+                },
+                "score_complete": {
+                    "type": "boolean"
+                },
+                "snapshot_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_protocol.WAFFamilyContribution": {
+            "type": "object",
+            "properties": {
+                "family_id": {
+                    "type": "string"
+                },
+                "units": {
+                    "type": "integer"
                 }
             }
         },
@@ -43131,6 +55732,109 @@ const docTemplate = `{
                 },
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_platform_upgrade.ConfirmNoticesRequest": {
+            "type": "object",
+            "properties": {
+                "versions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_platform_upgrade.NoticeItem": {
+            "type": "object",
+            "properties": {
+                "applied_at": {
+                    "type": "string"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_platform_upgrade.PendingNoticesResponse": {
+            "type": "object",
+            "properties": {
+                "current_version": {
+                    "type": "string"
+                },
+                "from_version": {
+                    "type": "string"
+                },
+                "notices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_platform_upgrade.NoticeItem"
+                    }
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_platform_upgrade.VersionHistoryItem": {
+            "type": "object",
+            "properties": {
+                "applied_at": {
+                    "type": "string"
+                },
+                "apply_error": {
+                    "type": "string"
+                },
+                "confirmed_at": {
+                    "type": "string"
+                },
+                "confirmed_by": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "is_applied": {
+                    "type": "boolean"
+                },
+                "is_confirmed": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_platform_upgrade.VersionUpgradesResponse": {
+            "type": "object",
+            "properties": {
+                "build_time": {
+                    "type": "string"
+                },
+                "build_version": {
+                    "type": "string"
+                },
+                "current_version": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_platform_upgrade.VersionHistoryItem"
+                    }
                 }
             }
         },
@@ -43410,6 +56114,9 @@ const docTemplate = `{
         "model.OpenFlareAttackGroup": {
             "type": "object",
             "properties": {
+                "block_threshold": {
+                    "type": "integer"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -43473,141 +56180,6 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "model.OpenFlareNode": {
-            "type": "object",
-            "properties": {
-                "asn": {
-                    "type": "integer"
-                },
-                "asn_org": {
-                    "type": "string"
-                },
-                "auto_update_enabled": {
-                    "type": "boolean"
-                },
-                "capabilities_json": {
-                    "type": "string"
-                },
-                "capacity_bandwidth_mbps": {
-                    "type": "integer"
-                },
-                "capacity_connections": {
-                    "type": "integer"
-                },
-                "capacity_weight": {
-                    "type": "integer"
-                },
-                "compute_invoke_socket": {
-                    "type": "string"
-                },
-                "contract_version": {
-                    "type": "integer"
-                },
-                "created_at": {
-                    "type": "string"
-                },
-                "current_version": {
-                    "type": "string"
-                },
-                "engine": {
-                    "type": "string"
-                },
-                "ext_version": {
-                    "type": "string"
-                },
-                "geo_latitude": {
-                    "type": "number"
-                },
-                "geo_longitude": {
-                    "type": "number"
-                },
-                "geo_manual_override": {
-                    "type": "boolean"
-                },
-                "geo_name": {
-                    "type": "string"
-                },
-                "geo_source": {
-                    "type": "string"
-                },
-                "host_fingerprint": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "integer"
-                },
-                "ip": {
-                    "type": "string"
-                },
-                "ip_manual_override": {
-                    "type": "boolean"
-                },
-                "last_error": {
-                    "type": "string"
-                },
-                "last_seen_at": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "node_id": {
-                    "type": "string"
-                },
-                "node_type": {
-                    "type": "string"
-                },
-                "ofc_peer_listen_port": {
-                    "type": "integer"
-                },
-                "openresty_connections": {
-                    "type": "integer"
-                },
-                "openresty_message": {
-                    "type": "string"
-                },
-                "openresty_status": {
-                    "type": "string"
-                },
-                "owner_user_id": {
-                    "type": "string",
-                    "example": "0"
-                },
-                "quarantine_reason": {
-                    "type": "string"
-                },
-                "quarantined_at": {
-                    "type": "string"
-                },
-                "restart_openresty_requested": {
-                    "type": "boolean"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "tunnel_ingress_live_port": {
-                    "type": "integer"
-                },
-                "tunnel_ingress_port": {
-                    "type": "integer"
-                },
-                "update_channel": {
-                    "type": "string"
-                },
-                "update_requested": {
-                    "type": "boolean"
-                },
-                "update_tag": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                },
-                "version": {
                     "type": "string"
                 }
             }
