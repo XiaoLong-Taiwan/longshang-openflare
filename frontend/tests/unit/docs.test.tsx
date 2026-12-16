@@ -93,7 +93,9 @@ describe('F08 docs layout and Markdown export', () => {
       </NextIntlClientProvider>,
     );
 
-    const supportLink = screen.getByRole('link', { name: 'Contact Support' });
+    const supportLink = screen
+      .getAllByRole('link')
+      .find((link) => link.getAttribute('href')?.endsWith('/issues'));
     expect(supportLink).toHaveAttribute(
       'href',
       'https://github.com/XiaoLong-Taiwan/longshang-openflare/issues',

@@ -69,7 +69,7 @@ describe('SmartDNS delegation settings tab', () => {
       'ns1.example.com\nns2.example.com',
     );
     expect(
-      screen.getByPlaceholderText('XiaoLong-Taiwan/longshang-openflare'),
+      document.querySelector<HTMLInputElement>('#sdns-update-repo'),
     ).toHaveValue('example/instance-releases');
   });
 

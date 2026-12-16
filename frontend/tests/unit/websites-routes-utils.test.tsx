@@ -146,14 +146,14 @@ describe('proxy route origin timeouts', () => {
     renderTimeouts();
 
     expect(screen.getByText('回源超时')).toBeVisible();
-    expect(screen.getByLabelText('TCP 连接超时（秒）')).toHaveValue('5');
-    expect(screen.getByLabelText('总连接超时（秒）')).toHaveValue('10');
-    for (const label of [
-      '读取超时（秒）',
-      '写入超时（秒）',
-      '空闲超时（秒）',
-    ]) {
-      const field = screen.getByLabelText(label);
+    expect(
+      document.querySelector<HTMLInputElement>('[name=connect_seconds]')!,
+    ).toHaveValue('5');
+    expect(
+      document.querySelector<HTMLInputElement>('[name=total_connect_seconds]')!,
+    ).toHaveValue('10');
+    for (const name of ['read_seconds', 'write_seconds', 'idle_seconds']) {
+      const field = document.querySelector<HTMLInputElement>(`[name=${name}]`)!;
       expect(field).toHaveValue('');
       expect(field).toHaveAttribute('placeholder', '沿用节点设置');
     }
@@ -167,9 +167,15 @@ describe('proxy route origin timeouts', () => {
         .mockResolvedValue(route);
       renderTimeouts();
 
-      const read = screen.getByLabelText('读取超时（秒）');
+      const read = document.querySelector<HTMLInputElement>(
+        '[name=read_seconds]',
+      )!;
       fireEvent.change(read, { target: { value } });
-      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>(
+          'button[form=proxy-route-timeouts-form]',
+        )!,
+      );
 
       expect(await screen.findByText(/请输入 1 到/)).toBeVisible();
       expect(read).toHaveAttribute('aria-invalid', 'true');
@@ -183,10 +189,17 @@ describe('proxy route origin timeouts', () => {
       .mockResolvedValue(route);
     renderTimeouts();
 
-    fireEvent.change(screen.getByLabelText('总连接超时（秒）'), {
-      target: { value: '4' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>('[name=total_connect_seconds]')!,
+      {
+        target: { value: '4' },
+      },
+    );
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        'button[form=proxy-route-timeouts-form]',
+      )!,
+    );
 
     expect(
       await screen.findByText('总连接超时不能小于 TCP 连接超时。'),
@@ -206,16 +219,29 @@ describe('proxy route origin timeouts', () => {
       .mockResolvedValue(updated);
     const onRouteUpdate = renderTimeouts();
 
-    fireEvent.change(screen.getByLabelText('总连接超时（秒）'), {
-      target: { value: '' },
-    });
-    fireEvent.change(screen.getByLabelText('读取超时（秒）'), {
-      target: { value: '86400' },
-    });
-    fireEvent.change(screen.getByLabelText('写入超时（秒）'), {
-      target: { value: '1' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>('[name=total_connect_seconds]')!,
+      {
+        target: { value: '' },
+      },
+    );
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>('[name=read_seconds]')!,
+      {
+        target: { value: '86400' },
+      },
+    );
+    fireEvent.change(
+      document.querySelector<HTMLInputElement>('[name=write_seconds]')!,
+      {
+        target: { value: '1' },
+      },
+    );
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        'button[form=proxy-route-timeouts-form]',
+      )!,
+    );
 
     await waitFor(() => expect(onRouteUpdate).toHaveBeenCalledWith(updated));
     expect(update).toHaveBeenCalledExactlyOnceWith(
@@ -234,10 +260,17 @@ describe('proxy route origin timeouts', () => {
       .mockResolvedValue(updated);
     const onRouteUpdate = renderTimeouts();
 
-    for (const label of ['TCP 连接超时（秒）', '总连接超时（秒）']) {
-      fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
+    for (const name of ['connect_seconds', 'total_connect_seconds']) {
+      fireEvent.change(
+        document.querySelector<HTMLInputElement>(`[name=${name}]`)!,
+        { target: { value: '' } },
+      );
     }
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>(
+        'button[form=proxy-route-timeouts-form]',
+      )!,
+    );
 
     await waitFor(() => expect(onRouteUpdate).toHaveBeenCalledWith(updated));
     expect(update).toHaveBeenCalledTimes(1);

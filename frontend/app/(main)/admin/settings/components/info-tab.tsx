@@ -253,6 +253,7 @@ export function InfoTab() {
                 <Button
                   type='button'
                   size='sm'
+                  data-testid='apply-app-update'
                   disabled={upgradeDisabled}
                   onClick={() => setUpgradeDialogOpen(true)}
                 >
