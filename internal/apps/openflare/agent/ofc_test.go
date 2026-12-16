@@ -366,3 +366,9 @@ func BenchmarkMeshNeighborFanout(b *testing.B) {
 		}
 	}
 }
+
+func resetMeshSnapshotCache() {
+	meshSnapshotCache.mu.Lock()
+	defer meshSnapshotCache.mu.Unlock()
+	clear(meshSnapshotCache.entries)
+}

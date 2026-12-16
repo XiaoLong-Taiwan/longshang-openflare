@@ -54,49 +54,9 @@ func (h *IntelligenceAnalysisHandler) Execute(ctx context.Context, _ []byte) (*t
 }
 
 func (h *IntelligenceAnalysisHandler) execute(ctx context.Context, sliceBudget, pageDelay time.Duration) (*task.TaskResult, error) {
-	if ctx.Err() != nil {
-		msg := "IP threat analysis stopping cleanly for shutdown"
-		task.AppendLog(context.WithoutCancel(ctx), "%s", msg)
-		return &task.TaskResult{Message: msg}, nil
-	}
-	values, err := settings.PrimaryValues(ctx, []string{model.ConfigKeyIntelligenceEngineEnabled, model.ConfigKeyLogDBMigration})
-	if err != nil {
-		if ctx.Err() != nil {
-			msg := "IP threat analysis stopping cleanly for shutdown"
-			task.AppendLog(context.WithoutCancel(ctx), "%s", msg)
-			return &task.TaskResult{Message: msg}, nil
-		}
-		return nil, err
-	}
-	if values[model.ConfigKeyIntelligenceEngineEnabled] != "true" {
-		msg := "IP threat analysis engine is disabled; skipping batch"
-		task.AppendLog(ctx, "%s", msg)
-		return &task.TaskResult{Message: msg}, nil
-	}
-	if values[model.ConfigKeyLogDBMigration] == "migrating" {
-		msg := "Log database migration is in progress; skipping batch"
-		task.AppendLog(ctx, "%s", msg)
-		return &task.TaskResult{Message: msg}, nil
-	}
-	progress, err := cpsecurity.ReadProgress(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if progress.Paused {
-		msg := "IP threat analysis is paused; preserving checkpoint"
-		task.AppendLog(ctx, "%s", msg)
-		return &task.TaskResult{Message: msg}, nil
-	}
-
-	token := uuid.NewString()
-	acquired, err := cpsecurity.AcquireAnalysisLease(ctx, token, intelligenceLeaseTTL)
-	if err != nil {
-		return nil, err
-	}
-	if !acquired {
-		msg := "Another IP threat analysis worker holds the active lease; skipping"
-		task.AppendLog(ctx, "%s", msg)
-		return &task.TaskResult{Message: msg}, nil
+	token, skipped, err := prepareIntelligenceAnalysis(ctx)
+	if err != nil || skipped != nil {
+		return skipped, err
 	}
 
 	var releaseOnce sync.Once
@@ -182,16 +142,74 @@ func (h *IntelligenceAnalysisHandler) execute(ctx context.Context, sliceBudget, 
 			msg := fmt.Sprintf("IP threat analysis slice finished (%d pages, %d addresses analyzed); continuation scheduled", pages, totalConsumed)
 			return &task.TaskResult{Message: msg}, nil
 		}
-		if pageDelay > 0 {
-			timer := time.NewTimer(pageDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				msg := fmt.Sprintf("IP threat analysis stopping cleanly for shutdown (%d pages, %d addresses analyzed)", pages, totalConsumed)
-				task.AppendLog(ctx, "%s", msg)
-				return &task.TaskResult{Message: msg}, nil
-			case <-timer.C:
-			}
+		if !waitIntelligencePage(ctx, pageDelay) {
+			msg := fmt.Sprintf("IP threat analysis stopping cleanly for shutdown (%d pages, %d addresses analyzed)", pages, totalConsumed)
+			task.AppendLog(ctx, "%s", msg)
+			return &task.TaskResult{Message: msg}, nil
 		}
+
+	}
+}
+
+func prepareIntelligenceAnalysis(ctx context.Context) (string, *task.TaskResult, error) {
+	if ctx.Err() != nil {
+		msg := "IP threat analysis stopping cleanly for shutdown"
+		task.AppendLog(context.WithoutCancel(ctx), "%s", msg)
+		return "", &task.TaskResult{Message: msg}, nil //nolint:nilerr // Cancellation is a successful shutdown that preserves the resumable checkpoint.
+	}
+	values, err := settings.PrimaryValues(ctx, []string{model.ConfigKeyIntelligenceEngineEnabled, model.ConfigKeyLogDBMigration})
+	if err != nil {
+		if ctx.Err() != nil {
+			msg := "IP threat analysis stopping cleanly for shutdown"
+			task.AppendLog(context.WithoutCancel(ctx), "%s", msg)
+			return "", &task.TaskResult{Message: msg}, nil //nolint:nilerr // Shutdown cancellation preserves the checkpoint for the next worker.
+		}
+		return "", nil, err
+	}
+	if values[model.ConfigKeyIntelligenceEngineEnabled] != "true" {
+		msg := "IP threat analysis engine is disabled; skipping batch"
+		task.AppendLog(ctx, "%s", msg)
+		return "", &task.TaskResult{Message: msg}, nil
+	}
+	if values[model.ConfigKeyLogDBMigration] == "migrating" {
+		msg := "Log database migration is in progress; skipping batch"
+		task.AppendLog(ctx, "%s", msg)
+		return "", &task.TaskResult{Message: msg}, nil
+	}
+	progress, err := cpsecurity.ReadProgress(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if progress.Paused {
+		msg := "IP threat analysis is paused; preserving checkpoint"
+		task.AppendLog(ctx, "%s", msg)
+		return "", &task.TaskResult{Message: msg}, nil
+	}
+
+	token := uuid.NewString()
+	acquired, err := cpsecurity.AcquireAnalysisLease(ctx, token, intelligenceLeaseTTL)
+	if err != nil {
+		return "", nil, err
+	}
+	if !acquired {
+		msg := "Another IP threat analysis worker holds the active lease; skipping"
+		task.AppendLog(ctx, "%s", msg)
+		return "", &task.TaskResult{Message: msg}, nil
+	}
+
+	return token, nil, nil
+}
+
+func waitIntelligencePage(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return true
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }

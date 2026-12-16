@@ -22,19 +22,7 @@ func InstallHourSchema(t *testing.T, db *gorm.DB) {
 	_, file, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 	dir := filepath.Join(filepath.Dir(file), "../../../infra/persistence/migrator/goose", db.Name())
-	var files []string
-	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("of_temporal_evidence") {
-		files = append(files, "202612120043_temporal_evidence.sql")
-	}
-	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("of_access_hour_store") {
-		files = append(files, "202612120010_align_access_hour_storage.sql", "202612120011_initialize_access_hour_source.sql")
-	}
-	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("w_access_delivery_receipts") {
-		files = append(files, "202612120033_access_delivery_receipts.sql")
-	}
-	if db.Migrator().HasTable("of_node_metric_snapshots") && !db.Migrator().HasTable("of_node_capacity_hours") {
-		files = append(files, "202612120020_create_node_capacity_hours.sql")
-	}
+	files := missingHourMigrations(db)
 	for _, name := range files {
 		body, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- fixed migration names from this package
 		require.NoError(t, err)
@@ -48,4 +36,21 @@ func InstallHourSchema(t *testing.T, db *gorm.DB) {
 		}
 		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(up).Error }))
 	}
+}
+
+func missingHourMigrations(db *gorm.DB) []string {
+	var files []string
+	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("of_temporal_evidence") {
+		files = append(files, "202612120043_temporal_evidence.sql")
+	}
+	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("of_access_hour_store") {
+		files = append(files, "202612120010_align_access_hour_storage.sql", "202612120011_initialize_access_hour_source.sql")
+	}
+	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("w_access_delivery_receipts") {
+		files = append(files, "202612120033_access_delivery_receipts.sql")
+	}
+	if db.Migrator().HasTable("of_node_metric_snapshots") && !db.Migrator().HasTable("of_node_capacity_hours") {
+		files = append(files, "202612120020_create_node_capacity_hours.sql")
+	}
+	return files
 }

@@ -74,11 +74,8 @@ func (CapacityHour) TableName() string { return "of_node_capacity_hours" }
 // entire result. An empty input yields nil, never a manufactured zero bucket.
 func ReduceCapacityHour(node string, hour time.Time, predecessor *NodeMetricSnapshot, samples iter.Seq2[NodeMetricSnapshot, error]) (*CapacityHour, error) {
 	hour = hour.UTC()
-	if node == "" || !hour.Equal(hour.Truncate(time.Hour)) || hour.IsZero() {
-		return nil, errors.New("capacity hour requires a node and UTC hour boundary")
-	}
-	if predecessor != nil && (predecessor.NodeID != node || !predecessor.CapturedAt.Before(hour) || predecessor.CapturedAt.IsZero()) {
-		return nil, errors.New("capacity predecessor outside node or before-hour contract")
+	if err := validateCapacityHourInput(node, hour, predecessor); err != nil {
+		return nil, err
 	}
 	fact := CapacityHour{NodeID: node, Hour: hour.Unix(), SourceAlgorithm: CapacityAdjacent}
 	// Distinct observations without an ID can share a clock tick. Keep each
@@ -215,6 +212,16 @@ func (f *CapacityHour) validateSample(s, prev NodeMetricSnapshot, hour time.Time
 func (f CapacityHour) validateTotals() error {
 	if !isFinite(f.CPUUsageSum) || f.CPUUsageCount <= 0 || !isFinite(f.MemoryUsageSum) || f.MemoryUsageCount < 0 || f.MemoryUsageCount > f.CPUUsageCount || (f.MemoryUsageCount == 0 && f.MemoryUsageSum != 0) || f.NetworkRxBytes < 0 || f.NetworkTxBytes < 0 || f.DiskReadBytes < 0 || f.DiskWriteBytes < 0 {
 		return errors.New("unrepresentable capacity totals")
+	}
+	return nil
+}
+
+func validateCapacityHourInput(node string, hour time.Time, predecessor *NodeMetricSnapshot) error {
+	if node == "" || !hour.Equal(hour.Truncate(time.Hour)) || hour.IsZero() {
+		return errors.New("capacity hour requires a node and UTC hour boundary")
+	}
+	if predecessor != nil && (predecessor.NodeID != node || !predecessor.CapturedAt.Before(hour) || predecessor.CapturedAt.IsZero()) {
+		return errors.New("capacity predecessor outside node or before-hour contract")
 	}
 	return nil
 }

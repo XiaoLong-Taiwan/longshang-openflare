@@ -212,15 +212,7 @@ func pruneExpiredAutomaticWAFIPGroups(ctx context.Context, now time.Time, synced
 			logger.WarnF(ctx, "[OpenFlareWAF] decode ip_list for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
 			continue
 		}
-		remainingIPs := make([]string, 0, len(currentIPs))
-		for _, ip := range currentIPs {
-			if _, expired := expiredSet[ip]; expired {
-				if _, stillActive := activeSet[ip]; !stillActive {
-					continue
-				}
-			}
-			remainingIPs = append(remainingIPs, ip)
-		}
+		remainingIPs := retainIPGroupMembers(currentIPs, expiredSet, activeSet)
 		normalizedIPs, err := normalizeIPList(remainingIPs)
 		if err != nil {
 			logger.WarnF(ctx, "[OpenFlareWAF] normalize ip_list for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
@@ -649,4 +641,17 @@ func collectJSONStrings(node any, items *[]string) {
 			collectJSONStrings(item, items)
 		}
 	}
+}
+
+func retainIPGroupMembers(currentIPs []string, expiredSet, activeSet map[string]struct{}) []string {
+	remainingIPs := make([]string, 0, len(currentIPs))
+	for _, ip := range currentIPs {
+		if _, expired := expiredSet[ip]; expired {
+			if _, stillActive := activeSet[ip]; !stillActive {
+				continue
+			}
+		}
+		remainingIPs = append(remainingIPs, ip)
+	}
+	return remainingIPs
 }

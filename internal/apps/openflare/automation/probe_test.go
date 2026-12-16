@@ -4,8 +4,10 @@
 package automation
 
 import (
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/Rain-kl/OpenFlare/internal/automationcontract"
@@ -74,6 +76,23 @@ func TestInstanceClientNameAndRecordIDListValidation(t *testing.T) {
 
 	for _, bad := range [][]string{{"0"}, {"01"}, {"-1"}, {"abc"}} {
 		_, err := parseRecordIDList(bad, "bad ids")
+		require.Error(t, err)
+	}
+}
+
+func TestRecordIDBounds(t *testing.T) {
+	maxID := uint64(math.MaxInt64)
+	if strconv.IntSize == 32 {
+		maxID = math.MaxUint32
+	}
+	valid := strconv.FormatUint(maxID, 10)
+	id, err := parseBodyID(valid, "id")
+	require.NoError(t, err)
+	require.Equal(t, maxID, uint64(id))
+	for _, invalid := range []string{"0", "-1", strconv.FormatUint(maxID+1, 10), "18446744073709551615"} {
+		_, err := parseBodyID(invalid, "id")
+		require.Error(t, err)
+		_, err = parseRecordIDList([]string{invalid}, "bad ids")
 		require.Error(t, err)
 	}
 }

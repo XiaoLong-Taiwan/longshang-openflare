@@ -287,12 +287,7 @@ func (p *QualityProvider) refreshCacheLocked(
 		observedAdj = prev.observedAdj
 	}
 
-	var predictor *Predictor
-	if matrixChanged || topologyChanged || nodesChanged || netIntelChanged || prev == nil || prev.predictor == nil {
-		predictor = newLivePredictorWithAdj(enrichedNodes, measuredRows, observedAdj)
-	} else {
-		predictor = prev.predictor
-	}
+	predictor := newLivePredictorWithAdj(enrichedNodes, measuredRows, observedAdj)
 
 	var (
 		exportSnap *qualityapi.CompactQualitySnapshot

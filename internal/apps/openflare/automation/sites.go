@@ -6,6 +6,7 @@ package automation
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
+	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 )
 
 const upstreamTypeDirect = "direct"
@@ -918,42 +920,42 @@ func detailSite(view *proxy_route.View) SiteDetail {
 
 func applyAppTargetIDs(req *proxy_route.Input, computeID, computeRegionID, pagesID, tunnelID, originID string) *operationError {
 	if computeID != "" {
-		v, err := strconv.ParseUint(computeID, 10, 63)
+		v, err := parseBodyID(computeID, "compute_project_id")
 		if err != nil || v == 0 {
 			return invalidArguments(errors.New("compute_project_id must be a positive decimal record ID"))
 		}
-		id := uint(v)
+		id := v
 		req.ComputeProjectID = &id
 	}
 	if computeRegionID != "" {
-		v, err := strconv.ParseUint(computeRegionID, 10, 63)
-		if err != nil {
+		v, err := httpx.ParseUint(computeRegionID)
+		if err != nil || uint64(v) > math.MaxInt64 {
 			return invalidArguments(errors.New("compute_region_id must be a non-negative decimal ID"))
 		}
-		req.ComputeRegionID = uint(v)
+		req.ComputeRegionID = v
 	}
 	if pagesID != "" {
-		v, err := strconv.ParseUint(pagesID, 10, 63)
+		v, err := parseBodyID(pagesID, "pages_project_id")
 		if err != nil || v == 0 {
 			return invalidArguments(errors.New("pages_project_id must be a positive decimal record ID"))
 		}
-		id := uint(v)
+		id := v
 		req.PagesProjectID = &id
 	}
 	if tunnelID != "" {
-		v, err := strconv.ParseUint(tunnelID, 10, 63)
+		v, err := parseBodyID(tunnelID, "tunnel_id")
 		if err != nil || v == 0 {
 			return invalidArguments(errors.New("tunnel_id must be a positive decimal record ID"))
 		}
-		id := uint(v)
+		id := v
 		req.TunnelID = &id
 	}
 	if originID != "" {
-		v, err := strconv.ParseUint(originID, 10, 63)
+		v, err := parseBodyID(originID, "origin_id")
 		if err != nil || v == 0 {
 			return invalidArguments(errors.New("origin_id must be a positive decimal record ID"))
 		}
-		id := uint(v)
+		id := v
 		req.OriginID = &id
 	}
 	return nil

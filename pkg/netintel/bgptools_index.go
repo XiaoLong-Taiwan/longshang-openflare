@@ -208,7 +208,7 @@ func (idx *bgpToolsIndex) parseAndValidateSections() error {
 		{secTagIDs, uint64(idx.tagBindCount) * uint64(uint16ByteSize)},
 	}
 	for _, spec := range expectedExact {
-		if uint64(idx.sections[spec.sec].size) != spec.want {
+		if spec.want > uint64(math.MaxInt) || idx.sections[spec.sec].size != int(spec.want) {
 			return errInvalidBGPIndex
 		}
 	}
@@ -287,7 +287,7 @@ func decodeDictSection(dictRaw, pool []byte) ([]string, error) {
 }
 
 func (idx *bgpToolsIndex) validateASNRows() error {
-	poolLen := uint64(idx.sections[secStringPool].size)
+	poolLen := uint64(len(idx.sectionBytes(secStringPool)))
 	tbl := idx.sectionBytes(secASNTable)
 	tagIDs := idx.sectionBytes(secTagIDs)
 	var prevASN uint32
@@ -317,7 +317,7 @@ func (idx *bgpToolsIndex) validateASNRows() error {
 			return errInvalidBGPIndex
 		}
 		for j := range tagCount {
-			off := int(tagStart+j) * uint16ByteSize
+			off := (tagStart + j) * uint16ByteSize
 			tid := int(binary.LittleEndian.Uint16(tagIDs[off : off+uint16ByteSize]))
 			if tid >= len(idx.tagDict) {
 				return errInvalidBGPIndex

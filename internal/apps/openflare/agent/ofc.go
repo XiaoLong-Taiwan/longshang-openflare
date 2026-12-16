@@ -4,12 +4,14 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"hash/fnv"
 	"maps"
+	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 )
 
 const (
+	maxOFCVersionLength     = 16
 	ofcNeighborsKey         = "ofc-neighbors.v1"
 	ofcPeerLifetime         = 30 * time.Second
 	maxOFCReports           = 32
@@ -49,12 +52,6 @@ var meshSnapshotCache = struct {
 	group   singleflight.Group
 }{
 	entries: make(map[uint64]meshSnapshotEntry),
-}
-
-func resetMeshSnapshotCache() {
-	meshSnapshotCache.mu.Lock()
-	defer meshSnapshotCache.mu.Unlock()
-	clear(meshSnapshotCache.entries)
 }
 
 func ofcEligible(node *cpnode.OpenFlareNode) bool {
@@ -175,8 +172,8 @@ func getOrBuildMeshSnapshot(ctx context.Context, node *cpnode.OpenFlareNode) (me
 		edges := buildQuantizedLSDBEdges(publicNodes, buildNow)
 		edgesBody, _ := json.Marshal(edges)
 		version := resourceDigest(string(edgesBody))
-		if len(version) > 16 {
-			version = version[:16]
+		if len(version) > maxOFCVersionLength {
+			version = version[:maxOFCVersionLength]
 		}
 		lsdb := protocol.MeshLSDB{
 			Version: "spf-" + version,
@@ -272,20 +269,7 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 	for i := range adj {
 		adj[i] = make(map[int]struct{}, maxMeshPeers)
 	}
-	addEdge := func(u, v int) bool {
-		if u == v {
-			return false
-		}
-		if _, exists := adj[u][v]; exists {
-			return true
-		}
-		if len(adj[u]) >= maxMeshPeers || len(adj[v]) >= maxMeshPeers {
-			return false
-		}
-		adj[u][v] = struct{}{}
-		adj[v][u] = struct{}{}
-		return true
-	}
+	addEdge := meshAdjacency(adj).addEdge
 
 	// 1. Symmetric k=12 local ring (6 predecessors + 6 successors).
 	for i := range n {
@@ -308,16 +292,7 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 		}
 	}
 	slices.SortFunc(sortedEdges, func(a, b weightedPair) int {
-		if a.rtt != b.rtt {
-			if a.rtt < b.rtt {
-				return -1
-			}
-			return 1
-		}
-		if a.u != b.u {
-			return a.u - b.u
-		}
-		return a.v - b.v
+		return cmp.Or(cmp.Compare(a.rtt, b.rtt), cmp.Compare(a.u, b.u), cmp.Compare(a.v, b.v))
 	})
 	nearestUsed := make([]int, n)
 	for _, wp := range sortedEdges {
@@ -340,23 +315,23 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 
 	// 4. Periodic symmetric discovery rotation so >25-node clusters probe unobserved peers over time.
 	span := n - ringSideQuota*2 - 1
-	if span > 0 {
-		epoch := now.Unix() / int64(discoveryRotationPeriod.Seconds())
-		offset := int(((epoch % int64(span)) + int64(span)) % int64(span))
-		discoveryStride := ringSideQuota + 1 + offset
-		for i := range n {
-			addEdge(i, (i+discoveryStride)%n)
-		}
+	epoch := now.Unix() / int64(discoveryRotationPeriod.Seconds())
+	offset := int(((epoch % int64(span)) + int64(span)) % int64(span))
+	discoveryStride := ringSideQuota + 1 + offset
+	for i := range n {
+		addEdge(i, (i+discoveryStride)%n)
 	}
 
 	// 5. Symmetric FNV long-range chords filling any remaining degree headroom up to maxMeshPeers.
-	if span > 0 {
-		for i := range n {
-			h := fnv.New32a()
-			_, _ = h.Write([]byte(nodes[i].NodeID))
-			stride := ringSideQuota + 1 + int(h.Sum32()%uint32(span))
-			addEdge(i, (i+stride)%n)
+	for i := range n {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(nodes[i].NodeID))
+		hashOffset := uint64(h.Sum32()) % uint64(span)
+		if hashOffset > uint64(math.MaxInt) {
+			continue
 		}
+		stride := ringSideQuota + 1 + int(hashOffset)
+		addEdge(i, (i+stride)%n)
 	}
 
 	topology.adj = adj
@@ -369,4 +344,21 @@ func ofcNeighbor(peer cpnode.OpenFlareNode) protocol.OFCNeighbor {
 		Address:     net.JoinHostPort(peer.IP, strconv.Itoa(int(peer.OFCPeerPort))),
 		Certificate: peer.OFCPeerCertificate,
 	}
+}
+
+type meshAdjacency []map[int]struct{}
+
+func (adj meshAdjacency) addEdge(u, v int) bool {
+	if u == v {
+		return false
+	}
+	if _, exists := adj[u][v]; exists {
+		return true
+	}
+	if len(adj[u]) >= maxMeshPeers || len(adj[v]) >= maxMeshPeers {
+		return false
+	}
+	adj[u][v] = struct{}{}
+	adj[v][u] = struct{}{}
+	return true
 }

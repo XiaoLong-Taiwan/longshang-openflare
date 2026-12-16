@@ -216,6 +216,7 @@ type AssessmentBucket struct {
 	IPs  int64
 }
 
+// AssessmentBuckets loads assessment counts over the requested time buckets.
 func AssessmentBuckets(ctx context.Context, from, until, step int64) ([]AssessmentBucket, error) {
 	var buckets []AssessmentBucket
 	err := db.DB(ctx).Raw(`SELECT (assessed_us - CAST(? AS BIGINT)) / CAST(? AS BIGINT) AS slot,

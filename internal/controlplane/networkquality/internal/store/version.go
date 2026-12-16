@@ -110,9 +110,7 @@ func ensureVersionListener(ctx context.Context) {
 	if db.Redis == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = versionContext(ctx)
 	versionListener.Ensure(ctx)
 	versionShutdown.Do(func() {
 		lifecycle.OnShutdownPhase("netquality version subscriber", lifecycle.PhaseInfra, func(context.Context) error {
@@ -154,9 +152,7 @@ func bumpVersion(ctx context.Context, kind, redisKey string) {
 	if client == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = versionContext(ctx)
 	ensureVersionListener(ctx)
 
 	if err := client.Set(ctx, db.PrefixedKey(redisKey), token, versionRedisTTL).Err(); err != nil {
@@ -174,9 +170,7 @@ func SyncVersionTokens(ctx context.Context) VersionTokens {
 	if client == nil {
 		return CurrentVersionTokens()
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = versionContext(ctx)
 	ensureVersionListener(ctx)
 
 	matEpochBefore := matrixBumpEpoch.Load()
@@ -245,4 +239,11 @@ func ResetVersionStateForTest() {
 	versionMu.Lock()
 	versionState.Store(nil)
 	versionMu.Unlock()
+}
+
+func versionContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }

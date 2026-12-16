@@ -26,7 +26,9 @@ import (
 )
 
 const (
+	// AttackRuleBurst identifies repeated attack-rule matches.
 	AttackRuleBurst = "openflare/repeated-attack-rule"
+	// RateLimitBurst identifies repeated rate-limit responses.
 	RateLimitBurst  = "openflare/repeated-429"
 	scenarioVersion = "2.0"
 )

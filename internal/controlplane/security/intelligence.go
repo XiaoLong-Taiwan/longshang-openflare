@@ -221,24 +221,22 @@ func reviewAt(r store.AssessmentRow, asOfUs int64) Review {
 		ModelVersion:    r.ModelVersion,
 		AssessedAt:      time.UnixMicro(r.AssessedUs).UTC(),
 	}
-	if r.SignalsJSON != "" && r.SignalsJSON != "[]" {
-		var sigs []storedSignal
-		if err := json.Unmarshal([]byte(r.SignalsJSON), &sigs); err == nil && len(sigs) > 0 {
-			// Earlier models only saved rounded points. Preserve those snapshots.
-			project := r.ModelVersion == ThreatModelVersion && asOfUs > 0 && len(sigs) <= len(categories)
-			for _, s := range sigs {
-				if s.LastSeen == nil || s.Strength <= 0 || categories[s.Category].halfLifeHours == 0 {
-					project = false
-				}
+	var sigs []storedSignal
+	if err := json.Unmarshal([]byte(r.SignalsJSON), &sigs); err == nil && len(sigs) > 0 {
+		// Earlier models only saved rounded points. Preserve those snapshots.
+		project := r.ModelVersion == ThreatModelVersion && asOfUs > 0 && len(sigs) <= len(categories)
+		for _, s := range sigs {
+			if s.LastSeen == nil || s.Strength <= 0 || categories[s.Category].halfLifeHours == 0 {
+				project = false
 			}
-			if project {
-				v.Score = scoreAt(sigs, asOfUs)
-				v.MixedTraffic = v.MixedTraffic && v.Score > 0
-			}
-			v.Signals = make([]RiskSignal, len(sigs))
-			for i, s := range sigs {
-				v.Signals[i] = s.RiskSignal
-			}
+		}
+		if project {
+			v.Score = scoreAt(sigs, asOfUs)
+			v.MixedTraffic = v.MixedTraffic && v.Score > 0
+		}
+		v.Signals = make([]RiskSignal, len(sigs))
+		for i, s := range sigs {
+			v.Signals[i] = s.RiskSignal
 		}
 	}
 	if r.LastHitUs > 0 {
@@ -341,6 +339,7 @@ type AssessmentPoint struct {
 	IPs *int64    `json:"ips"`
 }
 
+// AssessmentTrend reads time-bucketed IP threat assessments.
 func AssessmentTrend(ctx context.Context, hours int, now time.Time) ([]AssessmentPoint, error) {
 	var step time.Duration
 	switch hours {

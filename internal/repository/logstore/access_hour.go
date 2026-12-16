@@ -116,7 +116,7 @@ func hourTotals(ctx context.Context, b hourBackend, node string, since time.Time
 	group := "hour_sec,node_id"
 	order := group
 	if perHost {
-		h = "host"
+		h = nodeAccessLogColumnHost
 		group += ",host"
 		order = group
 	}

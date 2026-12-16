@@ -5,6 +5,7 @@ package observability
 
 import (
 	"context"
+	"iter"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 )
 
 const observabilityTrendBuckets = 24
+const maxObservabilityTrendBuckets = 7 * observabilityTrendBuckets
 const (
 	healthEventStatusActive   = "active"
 	healthEventStatusResolved = "resolved"
@@ -435,14 +437,7 @@ func buildCapacityTrendPointsFromHourlyForHours(now time.Time, hourly []*model.O
 	for index := range points {
 		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
 	}
-	for _, row := range hourly {
-		if row == nil {
-			continue
-		}
-		index, ok := trendBucketIndexForHours(row.Hour, start, bucketCount)
-		if !ok {
-			continue
-		}
+	for index, row := range metricHourlyBuckets(hourly, start, bucketCount) {
 		points[index].AverageCPUUsagePercent = row.AverageCPUUsagePercent
 		points[index].AverageMemoryUsagePercent = row.AverageMemoryUsagePercent
 		points[index].ReportedNodes = row.ReportedNodes
@@ -462,14 +457,7 @@ func buildDiskIOTrendPointsFromHourlyForHours(now time.Time, hourly []*model.Ope
 	for index := range points {
 		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
 	}
-	for _, row := range hourly {
-		if row == nil {
-			continue
-		}
-		index, ok := trendBucketIndexForHours(row.Hour, start, bucketCount)
-		if !ok {
-			continue
-		}
+	for index, row := range metricHourlyBuckets(hourly, start, bucketCount) {
 		points[index].DiskReadBytes += row.DiskReadBytes
 		points[index].DiskWriteBytes += row.DiskWriteBytes
 		points[index].ReportedNodes = row.ReportedNodes
@@ -558,7 +546,7 @@ func normalizeTrendBuckets(hours int) int {
 	if hours <= 0 {
 		return observabilityTrendBuckets
 	}
-	return hours
+	return min(hours, maxObservabilityTrendBuckets)
 }
 
 func trendWindowStart(now time.Time) time.Time {
@@ -584,4 +572,18 @@ func trendBucketIndexForHours(timestamp time.Time, start time.Time, hours int) (
 		return 0, false
 	}
 	return index, true
+}
+
+func metricHourlyBuckets(hourly []*model.OpenFlareMetricHourly, start time.Time, bucketCount int) iter.Seq2[int, *model.OpenFlareMetricHourly] {
+	return func(yield func(int, *model.OpenFlareMetricHourly) bool) {
+		for _, row := range hourly {
+			if row == nil {
+				continue
+			}
+			index, ok := trendBucketIndexForHours(row.Hour, start, bucketCount)
+			if ok && !yield(index, row) {
+				return
+			}
+		}
+	}
 }

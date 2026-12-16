@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/oschwald/maxminddb-golang"
 )
 
@@ -26,7 +27,12 @@ func MemberCountries(ctx context.Context, members []string) (map[string]string, 
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() {
+		if err := reader.Close(); err != nil {
+			logger.WarnF(ctx, "[GeoIP] close member country database: %v", err)
+		}
+	}()
+	const mappedIPv4PrefixBits = 96
 	for _, member := range members {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -41,10 +47,10 @@ func MemberCountries(ctx context.Context, members []string) (map[string]string, 
 			pref = netip.PrefixFrom(addr, addr.BitLen())
 		}
 		if pref.Addr().Is4In6() {
-			if pref.Bits() < 96 {
+			if pref.Bits() < mappedIPv4PrefixBits {
 				continue
 			}
-			pref = netip.PrefixFrom(pref.Addr().Unmap(), pref.Bits()-96)
+			pref = netip.PrefixFrom(pref.Addr().Unmap(), pref.Bits()-mappedIPv4PrefixBits)
 		}
 		pref = pref.Masked()
 		var record struct {

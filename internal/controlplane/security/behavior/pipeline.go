@@ -131,16 +131,14 @@ func (d crowdSec) Run(ctx context.Context, in <-chan logstore.RequestSignal, emi
 	replay := d.ready == nil && d.evicted == nil
 	var first logstore.RequestSignal
 	if replay {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case s, open := <-in:
-			if !open {
-				return nil
-			}
-			first = s
+		var open bool
+		var err error
+		first, open, err = firstReplaySignal(ctx, in)
+		if err != nil || !open {
+			return err
 		}
 	}
+
 	var e *engine
 	var err error
 	if d.probing {
@@ -201,4 +199,13 @@ func Replay(ctx context.Context, rows []logstore.RequestSignal, emit func(Eviden
 		}
 		return nil
 	}, emit, strategies(nil, nil)...)
+}
+
+func firstReplaySignal(ctx context.Context, in <-chan logstore.RequestSignal) (logstore.RequestSignal, bool, error) {
+	select {
+	case <-ctx.Done():
+		return logstore.RequestSignal{}, false, ctx.Err()
+	case s, open := <-in:
+		return s, open, nil
+	}
 }

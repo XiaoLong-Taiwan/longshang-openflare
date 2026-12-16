@@ -218,3 +218,11 @@ func TestBuildDiskIOTrendPointsFromHourlyFillsBuckets(t *testing.T) {
 		t.Fatalf("previous hour disk io = %#v, want read=1024 write=2048", prev)
 	}
 }
+
+func TestTrendBucketsBoundUntrustedHours(t *testing.T) {
+	for _, tc := range []struct{ hours, want int }{
+		{-1, 24}, {0, 24}, {24, 24}, {72, 72}, {168, 168}, {169, 168}, {int(^uint(0) >> 1), 168},
+	} {
+		require.Equal(t, tc.want, normalizeTrendBuckets(tc.hours))
+	}
+}

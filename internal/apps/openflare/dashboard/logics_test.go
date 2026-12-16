@@ -519,3 +519,9 @@ func TestDashboardWindowRangesAndAdaptiveBuckets(t *testing.T) {
 	assert.Len(t, stream168Pressure.Buckets, 168*60/15)
 	assert.Equal(t, [][]any{{"app.example", float64(2)}}, stream168Pressure.TopHosts)
 }
+
+func clearOverviewCache() {
+	overviewCache.mu.Lock()
+	defer overviewCache.mu.Unlock()
+	overviewCache.entries = nil
+}
