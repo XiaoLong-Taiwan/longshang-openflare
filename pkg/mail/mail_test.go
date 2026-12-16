@@ -156,6 +156,10 @@ func TestParseMailbox(t *testing.T) {
 		{"recipient@ example.com", false},
 		{"Recipient <recipient@example.com>", false},
 		{"first@example.com, second@example.com", false},
+		{"recipient@example.com\r\nBcc: injected@example.com", false},
+		{"recipient@example.com\nBcc: injected@example.com", false},
+		{"recipient@example.com\rBcc: injected@example.com", false},
+		{"recipient@example.com\x00", false},
 	}
 	for _, tt := range tests {
 		if _, err := ParseMailbox(tt.address); (err == nil) != tt.valid {
@@ -211,12 +215,12 @@ func TestSanitizeHeaderValue(t *testing.T) {
 
 func TestHTMLMessagePreservesContentAndEncodesHeaders(t *testing.T) {
 	const body = "<h1>通知</h1>\r\n.\r\nBcc: injected@example.com\r\n" + "<p>content</p>"
-	message := buildHTMLMessage("sender@example.com", "recipient@example.com", "通知\r\nBcc: injected@example.com", strings.Repeat(body, 10))
+	message := buildHTMLMessage("sender@example.com\r\nBcc: injected@example.com", "recipient@example.com\r\nCc: injected@example.com", "通知\r\nBcc: injected@example.com", strings.Repeat(body, 10))
 	parsed, err := netmail.ReadMessage(strings.NewReader(message))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Header.Get("Bcc") != "" {
+	if parsed.Header.Get("Bcc") != "" || parsed.Header.Get("Cc") != "" {
 		t.Fatal("injected header")
 	}
 	subject, err := new(mime.WordDecoder).DecodeHeader(parsed.Header.Get("Subject"))
