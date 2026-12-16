@@ -546,7 +546,10 @@ func normalizeTrendBuckets(hours int) int {
 	if hours <= 0 {
 		return observabilityTrendBuckets
 	}
-	return min(hours, maxObservabilityTrendBuckets)
+	if hours > maxObservabilityTrendBuckets {
+		return maxObservabilityTrendBuckets
+	}
+	return hours
 }
 
 func trendWindowStart(now time.Time) time.Time {

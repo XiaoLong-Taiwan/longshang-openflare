@@ -421,7 +421,7 @@ func (m *Manager) ListASNPrefixes(asn uint32, family string, page, pageSize int)
 		return []PrefixRecord{}, total
 	}
 	limit := min(pageSize, total-start)
-	out := make([]PrefixRecord, 0, limit)
+	out := make([]PrefixRecord, 0, maxASNPrefixPageSize)
 	if fam == "" || fam == "all" {
 		for i := prefixes.start + start; i < prefixes.start+start+limit; i++ {
 			out = append(out, s.bgp.prefixRecord(s.bgp.asnPrefixID(i)))

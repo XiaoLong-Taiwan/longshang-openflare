@@ -1335,3 +1335,34 @@ func TestGormDNSMetricSnapshots(t *testing.T) {
 		t.Fatalf("delete all dns metrics failed: %v", err)
 	}
 }
+
+func TestAccessLogStructuredSortOrder(t *testing.T) {
+	store := newTestGormStore(t)
+	ctx := t.Context()
+	at := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	rows := []analyticsmodel.NodeAccessLog{
+		{ID: 1, LoggedAt: at, StatusCode: 200},
+		{ID: 2, LoggedAt: at, StatusCode: 500},
+		{ID: 3, LoggedAt: at.Add(time.Second), StatusCode: 200},
+	}
+	require.NoError(t, store.db.Create(&rows).Error)
+	for _, tc := range []struct {
+		column, direction string
+		want              []uint64
+	}{
+		{"", "", []uint64{3, 2, 1}},
+		{"logged_at", "asc", []uint64{1, 2, 3}},
+		{"status_code", "asc", []uint64{1, 3, 2}},
+		{"status_code", "desc", []uint64{2, 3, 1}},
+	} {
+		got, err := store.List(ctx, model.OpenFlareAccessLogQuery{SortBy: tc.column, SortOrder: tc.direction})
+		require.NoError(t, err)
+		var ids []uint64
+		for _, row := range got {
+			ids = append(ids, row.ID)
+		}
+		require.Equal(t, tc.want, ids)
+	}
+	_, err := store.List(ctx, model.OpenFlareAccessLogQuery{SortBy: "id; DROP TABLE of_node_access_logs"})
+	require.Error(t, err)
+}

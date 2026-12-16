@@ -10,6 +10,7 @@ import (
 
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var gormNodeAccessLogFilterDialect = nodeAccessLogFilterDialect{
@@ -23,17 +24,26 @@ var gormNodeAccessLogFilterDialect = nodeAccessLogFilterDialect{
 
 // nodeAccessLogOrderClauseGORM 对齐 CH nodeAccessLogOrderClause：默认按 logged_at 排序；
 // 仅支持 status_code/remote_addr/host/path 作为次排序列；其它 SortBy 直接报错（不静默忽略）。
-func nodeAccessLogOrderClauseGORM(sortBy, sortOrder string) (string, error) {
-	direction := normalizeSortDirection(sortOrder)
+func nodeAccessLogOrderClauseGORM(sortBy, sortOrder string) (clause.OrderBy, error) {
+	desc := normalizeSortDirection(sortOrder) == sortOrderDesc
+	columns := []clause.OrderByColumn{}
 	switch strings.TrimSpace(sortBy) {
 	case "", "logged_at":
-		return "logged_at " + direction + ", id " + direction, nil
-	case sortColumnStatusCode, sortColumnRemoteAddr, sortColumnHost, sortColumnPath:
-		column := strings.TrimSpace(sortBy)
-		return column + " " + direction + ", logged_at " + direction + ", id " + direction, nil
+	case sortColumnStatusCode:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnStatusCode}, Desc: desc})
+	case sortColumnRemoteAddr:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnRemoteAddr}, Desc: desc})
+	case sortColumnHost:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnHost}, Desc: desc})
+	case sortColumnPath:
+		columns = append(columns, clause.OrderByColumn{Column: clause.Column{Name: sortColumnPath}, Desc: desc})
 	default:
-		return "", fmt.Errorf("unsupported sort_by: %s", sortBy)
+		return clause.OrderBy{}, fmt.Errorf("unsupported sort_by: %s", sortBy)
 	}
+	columns = append(columns,
+		clause.OrderByColumn{Column: clause.Column{Name: "logged_at"}, Desc: desc},
+		clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: desc})
+	return clause.OrderBy{Columns: columns}, nil
 }
 
 // applyNodeAccessLogPagination 镜像 CH ListNodeAccessLogs/IPSummariesNodeAccessLogs 的 0-based 分页：

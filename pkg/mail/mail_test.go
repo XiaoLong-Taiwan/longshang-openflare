@@ -8,7 +8,11 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
+	"io"
+	"mime"
 	"net"
+	netmail "net/mail"
 	"net/textproto"
 	"strings"
 	"testing"
@@ -202,5 +206,25 @@ func TestSanitizeHeaderValue(t *testing.T) {
 				t.Errorf("SanitizeHeaderValue(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHTMLMessagePreservesContentAndEncodesHeaders(t *testing.T) {
+	const body = "<h1>通知</h1>\r\n.\r\nBcc: injected@example.com\r\n" + "<p>content</p>"
+	message := buildHTMLMessage("sender@example.com", "recipient@example.com", "通知\r\nBcc: injected@example.com", strings.Repeat(body, 10))
+	parsed, err := netmail.ReadMessage(strings.NewReader(message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Header.Get("Bcc") != "" {
+		t.Fatal("injected header")
+	}
+	subject, err := new(mime.WordDecoder).DecodeHeader(parsed.Header.Get("Subject"))
+	if err != nil || subject != "通知Bcc: injected@example.com" {
+		t.Fatalf("subject = %q, err = %v", subject, err)
+	}
+	decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, parsed.Body))
+	if err != nil || string(decoded) != strings.Repeat(body, 10) {
+		t.Fatalf("body changed, err = %v", err)
 	}
 }
