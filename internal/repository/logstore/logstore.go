@@ -17,21 +17,58 @@ import (
 // ErrMigrating 表示日志数据库正在迁移，当前禁止写入。
 var ErrMigrating = errors.New("log database is migrating, writes are disabled")
 
+// ErrRequestCommitUnknown means that some evidence or request rows may already
+// have committed. Reconcile identities before replaying, never retry blindly.
+var ErrRequestCommitUnknown = errors.New("request commit requires reconciliation")
+
+// logRows is the cursor shared by database/sql and the native ClickHouse driver.
+type logRows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+	Close() error
+}
+
 // AccessLogStore 节点访问日志（of_node_access_logs）。
 type AccessLogStore interface {
-	// InsertBatch 为写入入口：冻结检查 + 经 hook 入队（异步），不直接落库。
-	InsertBatch(ctx context.Context, records []*model.OpenFlareAccessLog) error
+	AssessmentWindow(context.Context, uint64, time.Time) (uint64, int64, error)
+	AssessmentSources(context.Context, uint64, uint64, string, time.Time) ([]string, error)
+	AssessmentRequestCounts(context.Context, []string, uint64, time.Time) (map[string]uint64, error)
+	// AssessmentRequests reports truncation only if the extra lookahead row exists.
+	AssessmentRequests(context.Context, []string, uint64, time.Time, bool) ([]analyticsmodel.NodeAccessLog, bool, error)
+	IntelligenceTables(context.Context) ([]string, error)
+	// Temporal evidence has its own identity and cannot change request totals or dispositions.
+	BatchInsertTemporal(context.Context, []analyticsmodel.TemporalEvidence) error
+	TemporalEvidence(context.Context, analyticsmodel.TemporalQuery) ([]analyticsmodel.TemporalEvidence, error)
+	TemporalRange(context.Context) (time.Time, time.Time, error)
+
+	// The caller must authorize a unique request before opening its attachment.
+	OpenRequestDetail(ctx context.Context, parent *model.OpenFlareAccessLog) (*analyticsmodel.RequestProjection, error)
+	BatchInsertRequestDetails(ctx context.Context, rows []analyticsmodel.RequestDetail) error
+	DeleteExpiredRequestDetails(ctx context.Context, now time.Time) (int64, error)
+	CheckRequestDetailsEmpty(ctx context.Context) error
+
+	// RequestIDByEvent returns a lookup key only. Callers must reapply all
+	// request filters and permissions; an event ID never confers access.
+	RequestIDByEvent(ctx context.Context, eventID string) (string, error)
+	// CheckAccessLogExport verifies raw paging keys before the separate hourly transfer.
+	CheckAccessLogExport(ctx context.Context, now time.Time) error
 	// BatchInsertNodeAccessLogs 为 batchwriter flush 目标：直接批量写入当前存储。
 	BatchInsertNodeAccessLogs(ctx context.Context, rows []analyticsmodel.NodeAccessLog) error
+	// ImportNodeAccessLogs copies existing raw details while frozen. It never feeds the hourly counter.
+	ImportNodeAccessLogs(ctx context.Context, rows []analyticsmodel.NodeAccessLog) error
 
 	List(ctx context.Context, query model.OpenFlareAccessLogQuery) ([]*model.OpenFlareAccessLog, error)
 	Count(ctx context.Context, query model.OpenFlareAccessLogQuery) (int64, int64, int64, error)
+	SiteObservations(ctx context.Context, until time.Time, limit int) ([]model.SiteObservations, error)
+	SecurityIncidents(ctx context.Context, query model.IncidentQuery) ([]model.SecurityIncident, error)
 	AttackEvents(ctx context.Context, query model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]model.OpenFlareAttackEvent, int64, error)
 	RegionCounts(ctx context.Context, nodeID string, since time.Time, limit int) ([]*model.OpenFlareAccessLogRegionCount, error)
 	BucketAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogBucketAggregate, error)
 	CountBuckets(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) (int64, error)
 	BucketDimensions(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogBucketDimension, error)
 	IPAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery, exactRemoteAddr bool) ([]analyticsmodel.NodeAccessLogIPAggregate, error)
+	ProfileRanks(ctx context.Context, filter model.OpenFlareAccessLogQuery, dimension string) ([]analyticsmodel.ProfileRank, error)
 	IPSummaries(ctx context.Context, filter model.OpenFlareAccessLogQuery, recentSince time.Time) ([]analyticsmodel.NodeAccessLogIPSummary, error)
 	CountIPSummaries(ctx context.Context, filter model.OpenFlareAccessLogQuery) (int64, error)
 	WAFIPAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogWAFIPAggregate, error)
@@ -65,6 +102,18 @@ type AccessLogStore interface {
 
 // ObservabilityStore 可观测表（metric snapshots / ping records / network quality samples）。
 type ObservabilityStore interface {
+	CheckObservabilityExport(context.Context) error
+	// Frozen migration reads absolute facts by stable (node_id,UTC hour).
+	// The legacy page is empty on engines which never had the old CH table.
+	ListCapacityFacts(ctx context.Context, sinceHour int64, after *analyticsmodel.CapacityHourKey, limit int) ([]analyticsmodel.CapacityHour, error)
+	ListLegacyCapacityFacts(ctx context.Context, sinceHour int64, after *analyticsmodel.CapacityHourKey, limit int) ([]analyticsmodel.CapacityHour, error)
+	ReadCapacityHourInputs(ctx context.Context, nodeID string, hour time.Time) (*analyticsmodel.CapacityHour, error)
+	BackfillCapacityHourInputs(ctx context.Context, nodeID string, hour time.Time) error
+	PublishFrozenCapacityHours(ctx context.Context, touched []analyticsmodel.CapacityHourKey, revision int64) error
+	ListPendingCapacityHours(ctx context.Context, sinceHour int64, after *analyticsmodel.CapacityHourKey, limit int) ([]analyticsmodel.CapacityHourKey, error)
+	DrainFrozenCapacityPage(ctx context.Context, key analyticsmodel.CapacityHourKey, revision int64) (int, error)
+	PruneFrozenCapacityAt(ctx context.Context, now time.Time) error
+	PutCapacityFacts(ctx context.Context, facts []analyticsmodel.CapacityHour) error
 	InsertComputeMetricSnapshot(ctx context.Context, row analyticsmodel.ComputeMetricSnapshot) error
 	BatchInsertComputeMetricSnapshots(ctx context.Context, rows []analyticsmodel.ComputeMetricSnapshot) error
 	ComputeMetricBuckets(ctx context.Context, filter analyticsmodel.ComputeMetricQuery) ([]analyticsmodel.ComputeMetricBucket, error)
@@ -81,7 +130,7 @@ type ObservabilityStore interface {
 	BatchInsertNodeMetricSnapshots(ctx context.Context, rows []analyticsmodel.NodeMetricSnapshot) error
 
 	// ListTrafficHourly 返回小时级流量汇总（按 node/hour 聚合，unique_visitor_count 恒 0）。
-	// CH 后端读 of_access_log_hourly rollup；PG/SQLite 从 of_node_access_logs 实时聚合。
+	// 三库均读取已持久化小时统计，与原始日志保留期无关。
 	ListTrafficHourly(ctx context.Context, nodeID string, since time.Time) ([]analyticsmodel.NodeTrafficHourly, error)
 	// ListAccessLogHourly 返回按 node/hour/host 的小时级访问日志汇总。
 	ListAccessLogHourly(ctx context.Context, nodeID string, since time.Time) ([]analyticsmodel.AccessLogHourly, error)
@@ -118,13 +167,15 @@ type ObservabilityStore interface {
 
 // UserAccessLogStore 用户访问日志（w_user_access_logs）。
 type UserAccessLogStore interface {
+	ValidateForExport(ctx context.Context) error
 	BatchInsert(ctx context.Context, logs []analyticsmodel.UserAccessLog) error
 	// DeleteAll 清空全部用户访问日志（迁移「覆盖目标库已有日志」幂等前提用）。
 	DeleteAll(ctx context.Context) (int64, error)
 	DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	Count(ctx context.Context, filter analyticsmodel.AccessLogFilter) (uint64, error)
 	List(ctx context.Context, filter analyticsmodel.AccessLogFilter, page, pageSize int) ([]analyticsmodel.UserAccessLog, uint64, error)
-	GetDailyTrend(ctx context.Context, days int) ([]analyticsmodel.DailyTrend, error)
+	// GetDailyTrend returns consecutive UTC calendar days starting at a UTC midnight.
+	GetDailyTrend(ctx context.Context, start time.Time, days int) ([]analyticsmodel.DailyTrend, error)
 	GetBrowserDistribution(ctx context.Context, startTime time.Time) ([]analyticsmodel.BrowserShare, error)
 	GetTopActiveUsers(ctx context.Context, startTime time.Time, limit int) ([]analyticsmodel.TopUser, error)
 	// ListForMigration 按 id 升序分页读取（迁移复制用）。

@@ -769,7 +769,8 @@ def release(
 ):
     routes = [
         route(origin, 1, "edge.test", origin_host="origin.test"),
-        route(origin, 2, "h1.edge.test", enable_http2=False),
+        route(origin, 2, "h1.edge.test", enable_http2=False,
+                  origin_timeouts={"read_seconds": 10}),
         route(
             origin,
             3,

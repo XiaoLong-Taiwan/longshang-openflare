@@ -50,12 +50,12 @@ docker compose up -d && docker compose logs -f openflare
 打开 `http://localhost:3000`，使用默认账号 `admin` 与密码 `12345678` 登录。
 
 > [!WARNING]
-> 登录后立即修改默认密码，并在公网环境前替换 `APP_SESSION_SECRET`。
+> 登录后立即修改默认密码。
 
 ## 2. 获取节点令牌
 
 - **发现令牌（自动注册新节点）**：在 **系统设置** > **OpenFlare** > **Discovery Token 与部署** 复制。
-- **专属令牌（接入预建节点）**：在 **节点管理** > **节点列表** 新建节点后从详情页复制。
+- **专属令牌（接入预建节点）**：在 **边缘节点** > **节点列表** 新建节点后从详情页复制。
 
 ## 3. 安装首个 Edge 节点
 
@@ -72,7 +72,7 @@ sudo bash install-openflare-edge.sh \
 
 ## 4. 确认节点上线
 
-在 **节点管理** > **节点列表** 确认节点状态为在线后，即可前往 [配置反向代理](./proxy-config.md) 发布首个站点。
+在 **边缘节点** > **节点列表** 确认节点状态为在线后，即可前往 [配置反向代理](./proxy-config.md) 发布首个站点。
 
 ![节点列表中的在线 Edge 节点](../assets/images/node-list.png)
 

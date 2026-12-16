@@ -16,7 +16,6 @@ import (
 	cpsecurity "github.com/Rain-kl/OpenFlare/internal/controlplane/security"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/protocol"
-	"gorm.io/gorm"
 )
 
 const wafIPGroupChecksumHexLength = 64
@@ -56,7 +55,10 @@ func CompileSiteSnapshot(ctx context.Context, routes []edgeconfig.WAFBinding) (C
 		if err = json.Unmarshal([]byte(group.Graph), &editorGraph); err != nil {
 			return CompiledSiteSnapshot{}, fmt.Errorf("invalid graph data for WAF rule %s: %w", group.Name, err)
 		}
-		if err = ValidateRuleGraph(ctx, editorGraph, snapshotWAFIPGroupExists); err != nil {
+		if err = validateRuleGraph(editorGraph, func(_ string, id uint) error {
+			referencedIPGroupIDs[id] = struct{}{}
+			return nil
+		}); err != nil {
 			return CompiledSiteSnapshot{}, fmt.Errorf("invalid graph for WAF rule %s: %w", group.Name, err)
 		}
 		runtimeGraph, compileErr := CompileRuleGraph(editorGraph)
@@ -68,9 +70,6 @@ func CompileSiteSnapshot(ctx context.Context, routes []edgeconfig.WAFBinding) (C
 			ID: group.ID, Name: group.Name, Enabled: group.Enabled, IsGlobal: group.IsGlobal, Graph: runtimeGraph,
 		})
 		enabledRuleIDs[group.ID] = struct{}{}
-		for _, id := range ReferencedIPGroupIDs(editorGraph) {
-			referencedIPGroupIDs[id] = struct{}{}
-		}
 	}
 	if err = ResolveAttackGroups(ctx, graphs...); err != nil {
 		return CompiledSiteSnapshot{}, err
@@ -152,23 +151,19 @@ func buildSnapshotWAFIPGroups(ctx context.Context, idSet map[uint]struct{}) ([]e
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	groups, err := cpsecurity.ListWAFIPGroupsByIDs(ctx, ids)
+	groups, err := cpsecurity.ListRuntimeIPGroups(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	groupByID := make(map[uint]*cpsecurity.WAFIPGroup, len(groups))
-	for _, group := range groups {
-		groupByID[group.ID] = group
-	}
 	snapshots := make([]edgeconfig.WAFIPGroup, 0, len(ids))
-	for _, id := range ids {
-		group := groupByID[id]
-		if group == nil {
+	for i, id := range ids {
+		if i >= len(groups) || groups[i].ID != id {
 			return nil, fmt.Errorf("IP group %d was not found", id)
 		}
-		ipList, decodeErr := decodeIPList(group.IPList)
+		group := groups[i]
+		ipList, decodeErr := cpsecurity.DecodeWAFIPList(group.IPList)
 		if decodeErr != nil {
-			return nil, decodeErr
+			return nil, errors.New("ip_list payload is invalid")
 		}
 		snapshots = append(snapshots, edgeconfig.WAFIPGroup{
 			ID:      group.ID,
@@ -182,24 +177,4 @@ func buildSnapshotWAFIPGroups(ctx context.Context, idSet map[uint]struct{}) ([]e
 		return nil, err
 	}
 	return snapshots, nil
-}
-
-func snapshotWAFIPGroupExists(ctx context.Context, id uint) (bool, error) {
-	group, err := cpsecurity.GetWAFIPGroupByID(ctx, id)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	return group != nil, err
-}
-
-func decodeIPList(raw string) ([]string, error) {
-	text := strings.TrimSpace(raw)
-	if text == "" {
-		return []string{}, nil
-	}
-	var items []string
-	if err := json.Unmarshal([]byte(text), &items); err != nil {
-		return nil, errors.New("ip_list payload is invalid")
-	}
-	return items, nil
 }

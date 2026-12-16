@@ -5,6 +5,8 @@
 package cli
 
 import (
+	"log"
+
 	"github.com/Rain-kl/OpenFlare/internal/platform/bootstrap"
 	"github.com/Rain-kl/OpenFlare/internal/router"
 	"github.com/spf13/cobra"
@@ -15,14 +17,20 @@ var apiCmd = &cobra.Command{
 	Short: "wavelet API",
 	Run: func(_ *cobra.Command, _ []string) {
 		migrations := prepareServiceRuntime(bootstrap.RegisterAPI, bootstrap.Options{API: true})
-		router.Serve(func() {
+		ctx, stop := serviceContext()
+		defer stop()
+		err := router.Serve(ctx, func() {
 			printStartupBanner(startupState{
 				mode:           "API",
 				relationalDB:   migrations.relationalDB,
 				clickHouseDB:   migrations.clickHouseDB,
+				appUpgrade:     migrations.appUpgrade,
 				listensForHTTP: true,
 			})
 		})
 		shutdownBootstrap()
+		if err != nil {
+			log.Fatalf("[API] %v", err)
+		}
 	},
 }

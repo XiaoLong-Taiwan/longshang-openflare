@@ -10,8 +10,8 @@ const docTemplate = `{
         "description": "{{escape .Description}}",
         "title": "{{.Title}}",
         "contact": {
-            "name": "OpenFlare",
-            "url": "https://github.com/Rain-kl/OpenFlare"
+            "name": "XiaoLong-Taiwan",
+            "url": "https://github.com/XiaoLong-Taiwan/longshang-openflare"
         },
         "license": {
             "name": "AGPL-3.0-only",
@@ -3877,7 +3877,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "下载当前平台对应的 GitHub Actions Release 资产，替换当前二进制并重启进程",
+                "description": "确认有兼容版本后受理升级，后台下载、替换并重启；通过更新状态查询进度与错误",
                 "produces": [
                     "application/json"
                 ],
@@ -3887,7 +3887,7 @@ const docTemplate = `{
                 "summary": "下载并应用应用更新",
                 "responses": {
                     "200": {
-                        "description": "升级已准备并即将重启",
+                        "description": "升级已受理",
                         "schema": {
                             "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any"
                         }
@@ -17158,7 +17158,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "返回访问日志汇总指标、趋势与 Top 排行，需要管理员权限",
+                "description": "返回访问日志明细的汇总指标、趋势和排行。PostgreSQL / SQLite 另返回窗口内完整 UTC 日期的归档请求统计。需要管理员权限。",
                 "produces": [
                     "application/json"
                 ],
@@ -25480,7 +25480,7 @@ const docTemplate = `{
                         "SessionCookie": []
                     }
                 ],
-                "description": "已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源",
+                "description": "已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure 分别控制内网访问和证书验证。不创建持久部署源。",
                 "consumes": [
                     "application/json"
                 ],
@@ -37156,6 +37156,12 @@ const docTemplate = `{
                 "update_available": {
                     "type": "boolean"
                 },
+                "upgrade_error": {
+                    "type": "string"
+                },
+                "upgrade_in_progress": {
+                    "type": "boolean"
+                },
                 "upstream_repository": {
                     "type": "string"
                 }
@@ -40074,6 +40080,13 @@ const docTemplate = `{
                 },
                 "release_tag": {
                     "type": "string"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
                 },
                 "remote_url": {
                     "type": "string"
@@ -44968,6 +44981,13 @@ const docTemplate = `{
         "apps_openflare_observability.AccessLogOverview": {
             "type": "object",
             "properties": {
+                "archived_days": {
+                    "description": "ArchivedDays counts only compacted requests. The other fields use event rows.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay"
+                    }
+                },
                 "bucket_minutes": {
                     "type": "integer"
                 },
@@ -46241,6 +46261,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "allow_insecure": {
+                    "description": "Skip TLS certificate verification.",
                     "type": "boolean"
                 },
                 "asset_name": {
@@ -46257,6 +46278,14 @@ const docTemplate = `{
                 },
                 "release_tag": {
                     "type": "string"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "default": "public",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
                 },
                 "remote_url": {
                     "type": "string"
@@ -46325,6 +46354,13 @@ const docTemplate = `{
                 "release_tag": {
                     "type": "string"
                 },
+                "remote_network_policy": {
+                    "type": "string",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
+                },
                 "remote_url": {
                     "type": "string"
                 },
@@ -46342,6 +46378,18 @@ const docTemplate = `{
         "apps_openflare_pages.UploadFromURLInput": {
             "type": "object",
             "properties": {
+                "allow_insecure": {
+                    "description": "Skip TLS certificate verification.",
+                    "type": "boolean"
+                },
+                "remote_network_policy": {
+                    "type": "string",
+                    "default": "public",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
+                },
                 "url": {
                     "type": "string"
                 }
@@ -46744,6 +46792,14 @@ const docTemplate = `{
                 "origin_scheme": {
                     "type": "string"
                 },
+                "origin_timeouts": {
+                    "description": "Omit or send null to preserve timeouts on update. An empty object clears the overrides.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts"
+                        }
+                    ]
+                },
                 "origin_uri": {
                     "type": "string"
                 },
@@ -46865,6 +46921,9 @@ const docTemplate = `{
                 },
                 "origin_id": {
                     "type": "integer"
+                },
+                "origin_timeouts": {
+                    "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts"
                 },
                 "origin_url": {
                     "type": "string"
@@ -51182,6 +51241,13 @@ const docTemplate = `{
         "github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverview": {
             "type": "object",
             "properties": {
+                "archived_days": {
+                    "description": "ArchivedDays counts only compacted requests. The other fields use event rows.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay"
+                    }
+                },
                 "bucket_minutes": {
                     "type": "integer"
                 },
@@ -52789,6 +52855,13 @@ const docTemplate = `{
                 "release_tag": {
                     "type": "string"
                 },
+                "remote_network_policy": {
+                    "type": "string",
+                    "enum": [
+                        "public",
+                        "trusted_internal"
+                    ]
+                },
                 "remote_url": {
                     "type": "string"
                 },
@@ -53100,6 +53173,26 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay": {
+            "type": "object",
+            "properties": {
+                "bytes_sent": {
+                    "type": "integer"
+                },
+                "day_start": {
+                    "type": "string"
+                },
+                "request_count": {
+                    "type": "integer"
+                },
+                "request_length": {
+                    "type": "integer"
+                },
+                "unique_ip_count": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_Rain-kl_OpenFlare_internal_model_analytics.ProjectedHeader": {
             "type": "object",
             "properties": {
@@ -53120,6 +53213,36 @@ const docTemplate = `{
                 },
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts": {
+            "type": "object",
+            "properties": {
+                "connect_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "idle_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "read_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "total_connect_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
+                },
+                "write_seconds": {
+                    "type": "integer",
+                    "maximum": 86400,
+                    "minimum": 1
                 }
             }
         },

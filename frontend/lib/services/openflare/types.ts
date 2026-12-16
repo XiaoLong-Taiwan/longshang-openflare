@@ -389,6 +389,7 @@ export type ProxyRouteConfigSection =
   | 'domains'
   | 'limits'
   | 'proxy'
+  | 'timeouts'
   | 'cache'
   | 'waf'
   | 'pow'
@@ -424,6 +425,14 @@ export interface ProxyRouteZoneDomain {
   cert_id: number | null;
 }
 
+export interface ProxyRouteOriginTimeouts {
+  connect_seconds?: number;
+  total_connect_seconds?: number;
+  read_seconds?: number;
+  write_seconds?: number;
+  idle_seconds?: number;
+}
+
 export interface ProxyRouteItem {
   id: number;
   site_name: string;
@@ -434,6 +443,7 @@ export interface ProxyRouteItem {
   origin_host: string;
   upstreams: string;
   upstream_list: string[];
+  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2: boolean;
@@ -475,6 +485,7 @@ export interface ProxyRouteMutationPayload {
   origin_uri: string;
   origin_host: string;
   upstreams: string[];
+  origin_timeouts?: ProxyRouteOriginTimeouts;
   enabled: boolean;
   enable_https: boolean;
   enable_http2?: boolean;
@@ -614,7 +625,11 @@ export interface PagesDeploymentUploadPayload {
 
 export interface PagesDeploymentUploadFromURLPayload {
   url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
+  allow_insecure?: boolean;
 }
+
+export type PagesRemoteNetworkPolicy = 'public' | 'trusted_internal';
 
 export type PagesSourceStatus =
   | 'idle'
@@ -650,6 +665,7 @@ export interface PagesManualSource {
 export interface PagesRemoteURLSource extends PagesSourceRuntimeView {
   source_type: 'remote_url';
   remote_url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 
@@ -689,6 +705,7 @@ export type PagesSource =
 export interface PagesRemoteSourceUpdatePayload {
   source_type: 'remote_url';
   remote_url: string;
+  remote_network_policy?: PagesRemoteNetworkPolicy;
   allow_insecure?: boolean;
 }
 
@@ -823,6 +840,13 @@ export interface AccessLogOverview {
   top_operating_systems: DistributionItem[];
   top_user_agents: DistributionItem[];
   status_codes: DistributionItem[];
+  archived_days?: {
+    day_start: string;
+    request_count: number;
+    unique_ip_count: number;
+    bytes_sent: number;
+    request_length: number;
+  }[];
 }
 
 export interface AccessLogItem {

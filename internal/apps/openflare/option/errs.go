@@ -15,7 +15,7 @@ import (
 
 const (
 	errInvalidParams       = "invalid parameters"
-	errGeoIPProvider       = "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata"
+	errGeoIPProvider       = "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo, internetdata or ip2location"
 	errGeoIPIPEmpty        = "IP address must not be empty"
 	errGeoIPIPInvalid      = "invalid IP address format"
 	errOptionOperationFail = "Failed to process option request"
@@ -46,6 +46,9 @@ func (e *apiError) Unwrap() error {
 	}
 	return e.err
 }
+
+// StatusCode returns the HTTP status code associated with this error.
+func (e *apiError) StatusCode() int { return e.status }
 
 func badRequestError(msg string) error {
 	return &apiError{status: http.StatusBadRequest, msg: msg}

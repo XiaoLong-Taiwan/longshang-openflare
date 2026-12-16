@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	dayDuration                   = 24 * time.Hour
 	nodeAccessDetailRetention     = 7 * dayDuration
 	nodeAccessCompactionBatchSize = 1000
 	compactionProjection          = "logged_at, node_id, remote_addr, host, status_code, region, cache_status, bytes_sent, request_length"
@@ -76,7 +77,7 @@ func nodeAccessCompactionDelete(tx *gorm.DB, since, before time.Time, limit int)
 	table := analyticsmodel.NodeAccessLog{}.TableName()
 	lower, args := rawAccessLogTimeBound(tx, ">=", since)
 	upper, upperArgs := rawAccessLogTimeBound(tx, "<", before)
-	filter := lower + " AND " + upper + " AND waf_action = '' AND waf_audit = ''"
+	filter := lower + " AND " + upper + " AND waf_action = '' AND waf_audit = '' AND detection_count = 0 AND NOT EXISTS (SELECT 1 FROM of_request_details AS detail WHERE detail.access_log_id = of_node_access_logs.id AND detail.logged_at = of_node_access_logs.logged_at)"
 	args = append(append(args, upperArgs...), limit)
 	order := " ORDER BY logged_at, id LIMIT ?"
 	if isPostgresDialect(tx) {

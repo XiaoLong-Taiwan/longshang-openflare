@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use url::{ParseError, Url};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PoWPageConfig {
@@ -49,6 +51,12 @@ pub struct WafDocument {
     pub bindings: Vec<WafBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub request_whitelist: Vec<WafWhitelistEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_snapshot: Option<openflare_security::SignedPolicySnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_snapshot: Option<openflare_security::SignedPolicySnapshot>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub snapshot_verify_keys: HashMap<String, openflare_security::SnapshotVerifyKey>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -118,6 +126,29 @@ pub struct WafBinding {
     pub rule_group_ids: Vec<u64>,
 }
 
+// Cache keys depend on the original spelling, not the normalized URL.
+// Keep both in the same immutable snapshot entry, including deferred parse errors.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct UpstreamUrl {
+    raw: String,
+    #[serde(skip)]
+    parsed: OnceLock<Result<Url, ParseError>>,
+}
+
+impl UpstreamUrl {
+    pub fn parsed(&self) -> Result<&Url, ParseError> {
+        self.parsed
+            .get_or_init(|| Url::parse(&self.raw))
+            .as_ref()
+            .map_err(|&error| error)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Route {
     pub id: u64,
@@ -125,7 +156,7 @@ pub struct Route {
     pub domains: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_null_default_vec")]
     pub domain_cert_ids: Vec<u64>,
-    pub origin_url: String,
+    pub origin_url: UpstreamUrl,
     #[serde(default)]
     pub origin_host: String,
     #[serde(
@@ -139,7 +170,7 @@ pub struct Route {
     #[serde(skip)]
     pub cache: Option<RouteCache>,
     #[serde(default, deserialize_with = "deserialize_null_default_vec")]
-    pub upstreams: Vec<String>,
+    pub upstreams: Vec<UpstreamUrl>,
     pub enabled: bool,
     pub enable_https: bool,
     pub enable_http2: bool,

@@ -38,10 +38,34 @@ import {
 } from '@/lib/services/openflare/attack-types';
 
 type Rule = (typeof catalog.rules)[number];
-type Preferences = Pick<AttackGroupInput, 'levels' | 'rule_overrides'>;
+type Preferences = Pick<AttackGroupInput, 'levels' | 'rule_overrides'> & {
+  block_threshold?: number;
+};
 type CatalogEditor = Preferences & {
   onRuleChange: (id: number, action: AttackRuleAction | undefined) => void;
 };
+
+const activeCategorySet = new Set<string>(attackCategories);
+const activeRuleIdSet = new Set<number>(catalog.rules.map((rule) => rule.id));
+
+export function sanitizeAttackGroupPreferences(
+  group?: Partial<Preferences>,
+): Preferences {
+  const levels: AttackGroupInput['levels'] = {};
+  for (const [category, level] of Object.entries(group?.levels ?? {})) {
+    if (activeCategorySet.has(category) && level) {
+      levels[category as AttackCategory] = level;
+    }
+  }
+  const rule_overrides: Partial<Record<number, AttackRuleAction>> = {};
+  for (const [id, action] of Object.entries(group?.rule_overrides ?? {})) {
+    const numeric = Number(id);
+    if (activeRuleIdSet.has(numeric) && action) {
+      rule_overrides[numeric] = action;
+    }
+  }
+  return { levels, rule_overrides };
+}
 
 function defaultAction(rule: Rule, level: AttackLevel): AttackRuleAction {
   if (
@@ -81,7 +105,10 @@ export function AttackRuleCatalog({
   return (
     <Dialog>
       <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent className='grid max-h-[min(46rem,calc(100dvh-1.5rem))] min-w-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden p-4 sm:max-w-4xl sm:p-6 md:max-w-4xl'>
+      <DialogContent
+        data-testid='attack-catalog-dialog'
+        className='grid max-h-[min(46rem,calc(100dvh-1.5rem))] min-w-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden p-4 sm:max-w-4xl sm:p-6 md:max-w-4xl'
+      >
         <AttackRuleCatalogContent category={category} editor={editor} />
       </DialogContent>
     </Dialog>
@@ -102,10 +129,9 @@ function AttackRuleCatalogContent({
   const keyword = query.trim().toLowerCase();
   const rules = catalog.rules.flatMap((rule) => {
     if (selected !== 'all' && rule.category !== selected) return [];
-    const message =
-      !rule.paranoia && logs.has(`rules.${rule.id}`)
-        ? logs(`rules.${rule.id}`)
-        : rule.message;
+    const message = logs.has(`rules.${rule.id}`)
+      ? logs(`rules.${rule.id}`)
+      : rule.message;
     if (
       !String(rule.id).includes(keyword) &&
       !rule.message.toLowerCase().includes(keyword) &&
@@ -119,8 +145,11 @@ function AttackRuleCatalogContent({
     <>
       <DialogHeader className='pr-6'>
         <DialogTitle>{t('catalog.title')}</DialogTitle>
-        <DialogDescription>
-          {t('catalog.version', { version: catalog.crs_version })}
+        <DialogDescription data-testid='attack-catalog-description'>
+          {t('catalog.version', {
+            version: catalog.crs_version,
+            boundary: editor?.block_threshold ?? catalog.default_block_boundary,
+          })}
           {category && ` · ${t(`categories.${category}`)}`}
         </DialogDescription>
         {editor && (
@@ -132,6 +161,7 @@ function AttackRuleCatalogContent({
       <div className='flex flex-wrap items-center gap-2'>
         <Input
           className='min-w-40 flex-1'
+          data-testid='attack-catalog-search'
           aria-label={t('catalog.search')}
           placeholder={t('catalog.search')}
           value={query}
@@ -181,19 +211,27 @@ function AttackRuleCatalogContent({
           </TableHeader>
           <TableBody>
             {rules.map((rule) => (
-              <TableRow key={rule.id}>
+              <TableRow
+                key={rule.id}
+                data-testid={`attack-catalog-rule-${rule.id}`}
+              >
                 <TableCell className='align-top pl-3'>
                   <div className='flex flex-col items-start gap-1'>
                     <code className='tabular-nums'>{rule.id}</code>
-                    <Badge variant='outline'>
-                      {rule.paranoia
-                        ? `PL${rule.paranoia}`
-                        : t('catalog.supplemental')}
-                    </Badge>
-                    <Badge variant='secondary'>
-                      {t(
-                        `levels.${rule.essential ? 'essential' : rule.balanced ? 'balanced' : 'strict'}`,
-                      )}
+                    <div className='flex flex-wrap items-center gap-1'>
+                      <Badge variant='outline'>
+                        {rule.paranoia === null
+                          ? t('catalog.supplemental')
+                          : `PL${rule.paranoia}`}
+                      </Badge>
+                      <Badge variant='secondary'>
+                        {t(
+                          `levels.${rule.essential ? 'essential' : rule.balanced ? 'balanced' : 'strict'}`,
+                        )}
+                      </Badge>
+                    </div>
+                    <Badge variant='outline' className='tabular-nums'>
+                      {t(`severities.${rule.severity}`)} · +{rule.score}
                     </Badge>
                   </div>
                 </TableCell>
@@ -251,6 +289,7 @@ function RuleActionSelect({
       >
         <SelectTrigger
           size='sm'
+          data-testid={`attack-rule-action-${rule.id}`}
           aria-label={t('catalog.ruleAction', { id: String(rule.id) })}
           className='w-full'
         >
@@ -258,11 +297,18 @@ function RuleActionSelect({
         </SelectTrigger>
         <SelectContent align='end'>
           <SelectGroup>
-            <SelectItem value='inherit'>
+            <SelectItem
+              value='inherit'
+              data-testid='attack-rule-action-inherit'
+            >
               {t('catalog.inherit', { action: t(`ruleActions.${inherited}`) })}
             </SelectItem>
             {attackRuleActions.map((action) => (
-              <SelectItem key={action} value={action}>
+              <SelectItem
+                key={action}
+                value={action}
+                data-testid={`attack-rule-action-option-${action}`}
+              >
                 {t(`ruleActions.${action}`)}
               </SelectItem>
             ))}

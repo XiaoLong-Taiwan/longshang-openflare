@@ -169,49 +169,30 @@ func TestPrivateComputeAgentReceivesOnlyAssignedDeployments(t *testing.T) {
 	}
 }
 
-func TestRegisterWithAccessTokenMigratesAnExistingEdge(t *testing.T) {
+func TestRegisterWithAccessTokenRejectsEngineMismatch(t *testing.T) {
 	t.Cleanup(setupAgentAuthTestDB(t))
 	ctx := context.Background()
-	if err := db.DB(ctx).AutoMigrate(&fixtures.ConfigVersion{}); err != nil {
-		t.Fatal(err)
-	}
 	seen := time.Now()
 	node := cpnode.OpenFlareNode{
 		NodeID: "existing-edge", NodeType: "edge_node", Name: "managed edge", IP: "192.0.2.2",
-		IPManualOverride: true, AccessToken: "fixture-credential", Engine: engineOpenResty, LastSeenAt: &seen,
+		IPManualOverride: true, AccessToken: "fixture-credential", Engine: "legacy", LastSeenAt: &seen,
 	}
 	if err := cpnode.CreateNode(ctx, &node); err != nil {
 		t.Fatal(err)
 	}
-	pingora := protocol.NodePayload{Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "192.0.2.3", Version: "test"}
-	if _, err := RegisterWithAccessToken(ctx, &node, pingora); err == nil || err.Error() != errPingoraReleaseRequired {
-		t.Fatalf("migration without a release: %v", err)
+	pingora := protocol.NodePayload{
+		SchemaVersion: protocol.EdgeSchemaVersion, AccessLogBatches: []protocol.AccessLogBatch{},
+		Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "192.0.2.3", Version: "test",
 	}
-	release := fixtures.ConfigVersion{
-		Version: "pingora-test", Engine: enginePingora, IsActive: true,
-		SourceVersion: "shared-test", PayloadChecksum: "fixture-digest",
-	}
-	if err := db.DB(ctx).Create(&release).Error; err != nil {
-		t.Fatal(err)
-	}
-	result, err := RegisterWithAccessToken(ctx, &node, pingora)
-	if err != nil || result.NodeID != node.NodeID || result.AccessToken != node.AccessToken {
-		t.Fatalf("migration changed identity or failed: %v", err)
-	}
-	oldAgent := protocol.NodePayload{IP: "192.0.2.2", Version: "legacy"}
-	if _, err := HeartbeatNode(ctx, &node, oldAgent); err == nil || err.Error() != errPingoraNodeRequired {
-		t.Fatalf("stale OpenResty heartbeat: %v", err)
-	}
-	if _, err := RegisterWithAccessToken(ctx, &node, oldAgent); err == nil || err.Error() != errPingoraNodeRequired {
-		t.Fatalf("OpenResty registration after migration: %v", err)
+	if _, err := RegisterWithAccessToken(ctx, &node, pingora); err == nil || err.Error() != errNodeEngineChanged {
+		t.Fatalf("mismatched engine registration: %v", err)
 	}
 	stored, err := cpnode.GetNodeByNodeID(ctx, node.NodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Engine != enginePingora || stored.ContractVersion != pingora.ContractVersion ||
-		stored.Name != node.Name || stored.IP != node.IP || !stored.IPManualOverride || stored.Version != pingora.Version {
-		t.Fatal("migration did not preserve node metadata or rejected reports changed the node")
+	if stored.Engine != "legacy" || stored.IP != node.IP || !stored.IPManualOverride {
+		t.Fatal("rejected registration altered existing node metadata")
 	}
 }
 
@@ -219,7 +200,10 @@ func TestDiscoveryRetriesKeepOneIdentityAndPreserveChanges(t *testing.T) {
 	t.Cleanup(setupAgentAuthTestDB(t))
 	ctx := context.Background()
 	key := strings.Repeat("a1", 32)
-	payload := protocol.NodePayload{Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "10.0.0.8", Version: "test", Name: "edge"}
+	payload := protocol.NodePayload{
+		SchemaVersion: protocol.EdgeSchemaVersion, AccessLogBatches: []protocol.AccessLogBatch{},
+		Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "10.0.0.8", Version: "test", Name: "edge",
+	}
 	first, err := RegisterWithDiscovery(ctx, payload, key)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +259,10 @@ func TestDiscoveryConcurrentRetriesAndRevokedCredential(t *testing.T) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	key := strings.Repeat("c3", 32)
-	payload := protocol.NodePayload{Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "10.0.0.8", Version: "test"}
+	payload := protocol.NodePayload{
+		SchemaVersion: protocol.EdgeSchemaVersion, AccessLogBatches: []protocol.AccessLogBatch{},
+		Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion, IP: "10.0.0.8", Version: "test",
+	}
 	const attempts = 12
 	results := make(chan *protocol.RegisterNodeResponse, attempts)
 	errors := make(chan error, attempts)
@@ -342,6 +329,7 @@ func TestEdgeHeartbeatDeliversAndAcknowledgesUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := protocol.NodePayload{
+		SchemaVersion: protocol.EdgeSchemaVersion, AccessLogBatches: []protocol.AccessLogBatch{},
 		Engine: enginePingora, ContractVersion: edgeconfig.ContractVersion, ConfigSyncVersion: protocol.EdgeConfigSyncVersion,
 		IP: "192.0.2.100", Version: "0.1.0", EdgeUpdateSupported: true,
 	}
@@ -372,7 +360,9 @@ func TestEdgeHeartbeatDeliversAndAcknowledgesUpdates(t *testing.T) {
 			t.Fatalf("version %s, ready %t: unexpected settings %+v", step.version, step.ready, settings)
 		}
 		_, described := result.Config.Resources[computeKey]
-		if result.Node.HasCapability(protocol.ComputeExecutorCapability) != payload.ComputeExecutorSupported || described != payload.ComputeExecutorSupported {
+		stored, err := cpnode.GetNodeByID(ctx, record.ID)
+		require.NoError(t, err)
+		if stored.HasCapability(protocol.ComputeExecutorCapability) != payload.ComputeExecutorSupported || described != payload.ComputeExecutorSupported {
 			t.Fatalf("unexpected compute capability or manifest resource for version %s", step.version)
 		}
 	}

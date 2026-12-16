@@ -352,7 +352,7 @@
   "for_example_100123456789_or_channel_name_8e18bf43": "For example -100123456789 or @channel_name",
   "found_d_uploads_to_clean_up_in_this_a86fa63c": "Found %d uploads to clean up in this batch",
   "geoip_lookup_is_disabled_ed78d892": "GeoIP lookup is disabled",
-  "geolocation_provider_must_be_disabled_mmdb_ip_api_08bc0f62": "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata",
+  "geolocation_provider_must_be_disabled_mmdb_ip_api_08bc0f62": "geolocation provider must be disabled, mmdb, ip-api, geojs, ipinfo, internetdata or ip2location",
   "github_latest_check_interval_must_be_between_5_2470787a": "GitHub latest check interval must be between 5 and 1440 minutes",
   "github_release_asset_digest_is_invalid_or_verification_7baba33c": "GitHub Release asset digest is invalid or verification failed",
   "github_release_asset_digest_verification_failed_98f540bd": "GitHub Release asset digest verification failed",
@@ -602,9 +602,6 @@
   "openflare_single_certificate_ssl_renewal_a531316e": "OpenFlare single-certificate SSL renewal",
   "openflare_uptime_kuma_synchronization_b2168d61": "OpenFlare Uptime Kuma synchronization",
   "openflare_waf_ip_group_synchronization_f7213a53": "OpenFlare WAF IP group synchronization",
-  "openresty_observability_port_must_be_between_1_and_69074f9c": "openresty_observability_port must be between 1 and 65535",
-  "openrestymainconfigtemplate_must_not_be_empty_3ac2d43c": "OpenRestyMainConfigTemplate must not be empty",
-  "openrestymainconfigtemplate_must_retain_placeholder_s_cfc00d9c": "OpenRestyMainConfigTemplate must retain placeholder %s",
   "operation_not_authorized_invalid_agent_token_307a5b9a": "Operation not authorized: invalid agent token",
   "operation_not_authorized_invalid_registration_token_a1264630": "Operation not authorized: invalid registration token",
   "operation_not_authorized_invalid_tunnel_token_641a1499": "Operation not authorized: invalid tunnel token",
@@ -746,7 +743,7 @@
   "s_must_be_an_integer_greater_than_0_9553dcdf": "%s must be an integer greater than 0",
   "s_must_be_an_integer_or_a_size_2e9fba45": "%s must be an integer or a size with a k/m/g suffix",
   "s_must_be_between_100_and_999_6b9e594f": "%s must be between 100 and 999",
-  "s_must_be_disabled_mmdb_ip_api_geojs_deba53da": "%s must be disabled, mmdb, ip-api, geojs, ipinfo or internetdata",
+  "s_must_be_disabled_mmdb_ip_api_geojs_deba53da": "%s must be disabled, mmdb, ip-api, geojs, ipinfo, internetdata or ip2location",
   "s_must_be_epoll_kqueue_poll_select_rtsig_3177cbf8": "%s must be epoll, kqueue, poll, select, rtsig, /dev/poll, eventport or empty",
   "s_must_be_true_or_false_3a8153ff": "%s must be true or false",
   "s_must_contain_at_least_one_status_code_15395d65": "%s must contain at least one status code tag",
@@ -997,5 +994,6 @@
   "public_error_a37526e5d726": "invalid discovery registration key",
   "public_error_452209a49676": "discovery enrollment credential has changed; use the assigned agent token",
   "public_error_da739b170c48": "invalid node list parameters",
-  "public_error_79e7e0ad56c0": "Failed to load nodes"
+  "public_error_79e7e0ad56c0": "Failed to load nodes",
+  "public_error_demo_mode_readonly": "demo mode is read-only; this action is disabled"
 }

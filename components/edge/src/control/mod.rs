@@ -1,7 +1,12 @@
-use crate::{config::SnapshotStore, mesh::Mesh, ofc::peer::CachePeers};
+use crate::config::SnapshotStore;
+use openflare_ofc::peer::CachePeers;
 pub(crate) use compute::read_control_body;
 use compute::{decode_bounded_response, ApiResponse, RetryDelay};
 pub(crate) use openflare_compute_call::control as compute;
+use openflare_mesh::{
+    Advertisement, ChannelKind, IncomingRelay, LsdbSnapshot, Mesh, MeshConfig, PeerEntry,
+    RelayHandler, RpcHandler, RpcRouter, MAX_LSDB_BYTES,
+};
 pub(crate) mod compute_probe;
 pub(crate) mod compute_routing;
 pub(crate) mod config_sync;
@@ -39,7 +44,7 @@ use std::sync::{
     Arc, OnceLock,
 };
 use std::time::Duration;
-use tokio::sync::{watch, Notify, Semaphore};
+use tokio::sync::{watch, Notify};
 
 #[derive(Clone)]
 pub struct Runtime {
@@ -51,9 +56,11 @@ pub struct Runtime {
     pages_releases: PagesReleases,
     pages_ofpd: crate::pages::ofpd::Reader,
     mesh: Arc<OnceLock<Arc<Mesh>>>,
+    http_cache_rpc: Option<Arc<dyn RpcHandler>>,
     cache_peers: CachePeers,
-    block_cache: Arc<crate::ofc::Cache>,
+    block_cache: Arc<openflare_ofc::Cache>,
     keys: CertificateKeyRing,
+    offline_tls: Option<crate::offline_tls::OfflineTls>,
     client: Client,
     access_logs: AccessLogSpool,
     listeners: Listeners,
@@ -75,26 +82,39 @@ pub struct Runtime {
 }
 
 struct PeerStreams {
-    cache: Arc<crate::ofc::peer::RegionalCache>,
-    cache_streams: Semaphore,
-    pages: Arc<crate::pages::ofpd::Reader>,
+    mesh: Arc<Mesh>,
     compute: crate::compute::Ingress,
     tunnel: crate::tunnel::Ingress,
 }
 
 #[async_trait]
-impl crate::mesh::Handler for PeerStreams {
-    async fn handle(&self, mesh: &Mesh, stream: crate::mesh::Incoming) -> Result<()> {
-        if stream.prefix == crate::compute::STREAM_PREFIX {
-            self.compute.serve(mesh, stream).await
-        } else if stream.prefix == crate::tunnel::STREAM_PREFIX {
-            self.tunnel.serve(mesh, stream).await
-        } else {
-            let _permit = self
-                .cache_streams
-                .try_acquire()
-                .context("OFC cache capacity exhausted")?;
-            self.cache.serve(self.pages.clone(), stream).await
+impl RelayHandler for PeerStreams {
+    async fn handle_relay(&self, relay: IncomingRelay) -> Result<()> {
+        match relay.channel {
+            ChannelKind::ComputeRelay if relay.prefix == crate::compute::STREAM_PREFIX => {
+                self.compute.serve(&self.mesh, relay).await
+            }
+            ChannelKind::TunnelRelay if relay.prefix == crate::tunnel::STREAM_PREFIX => {
+                self.tunnel.serve(&self.mesh, relay).await
+            }
+            _ => anyhow::bail!("unexpected mesh relay stream prefix {}", relay.prefix),
+        }
+    }
+}
+
+async fn bind_mesh_with_retry(node_id: &str, peer_port: u16) -> Result<Arc<Mesh>> {
+    const MAX_ATTEMPTS: usize = 16;
+    const RETRY_DELAY: Duration = Duration::from_millis(250);
+    let mut attempt = 1usize;
+    loop {
+        match Mesh::bind(node_id, peer_port, MeshConfig::default()) {
+            Ok(mesh) => return Ok(mesh),
+            Err(error) if attempt < MAX_ATTEMPTS => {
+                tracing::debug!(attempt, port = peer_port, %error, "mesh port busy on startup; retrying");
+                attempt += 1;
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+            Err(error) => return Err(error),
         }
     }
 }
@@ -105,18 +125,37 @@ enum TokenType {
     Node,
 }
 
+// The u128 spool keys are private to this node. The controller sees only
+// immutable batch membership and the per-request identity in each log.
+#[derive(Serialize)]
+struct ReportedBatch {
+    batch_id: String,
+    issued_at: u64,
+    logs: Vec<NodeAccessLog>,
+}
+
+// The controller and Edge ship as a coordinated upgrade. A response from
+// another schema cannot authorize spool deletion or detail capture.
+const EDGE_SCHEMA_VERSION: u8 = 3;
+
+fn require_edge_schema(version: u8) -> Result<()> {
+    anyhow::ensure!(
+        version == EDGE_SCHEMA_VERSION,
+        "unsupported Edge report schema; upgrade controller and Edge together"
+    );
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct NodePayload<'a> {
     schema_version: u8,
-    node_id: &'a str,
     name: &'a str,
     ip: &'a str,
     version: &'a str,
-    ext_version: &'a str,
     current_version: &'a str,
     latest_config_version: &'a str,
-    openresty_status: &'a str,
-    openresty_message: &'a str,
+    edge_status: &'a str,
+    edge_message: &'a str,
     engine: &'a str,
     contract_version: u8,
     config_sync_version: u8,
@@ -129,7 +168,6 @@ struct NodePayload<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     compute_executor_supported: bool,
     compute_routing_supported: bool,
-    compute_rolling_supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     compute_capacity: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,20 +175,23 @@ struct NodePayload<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     compute_path_observations: Vec<compute_probe::PathObservationReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ofc_peer: Option<crate::mesh::Advertisement>,
+    ofc_peer: Option<Advertisement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tunnel_ingress: Option<tunnel_ingress::Report>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    access_logs: Vec<NodeAccessLog>,
+    // Always send an array, even when there are no pending batches.
+    access_log_batches: Vec<ReportedBatch>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    access_log_details: Vec<crate::telemetry::detail::Attachment>,
     #[serde(skip_serializing_if = "str::is_empty")]
     last_error: &'a str,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     telemetry: Option<HostTelemetry>,
 }
 
-
 #[derive(Debug, Deserialize)]
 struct Registration {
+    #[serde(default)]
+    schema_version: u8,
     node_id: String,
     agent_token: String,
 }
@@ -164,12 +205,28 @@ struct PersistedIdentity {
 
 #[derive(Deserialize)]
 struct Heartbeat {
+    #[serde(default)]
+    schema_version: u8,
     config: Manifest,
+    access_log_receipts: Option<Vec<String>>,
+    access_detail_scope: Option<serde_json::Value>,
     #[serde(default)]
     agent_settings: Option<AgentSettings>,
     compute_routes: Option<Vec<compute_routing::RemoteRoute>>,
     compute_releases: Option<Vec<compute_routing::ActiveRelease>>,
     compute_probes: Option<Vec<compute_probe::ConnectivityTarget>>,
+}
+
+impl Heartbeat {
+    fn acknowledged(&self, sent: &[ReportedBatch]) -> Vec<String> {
+        let Some(receipts) = &self.access_log_receipts else {
+            return Vec::new();
+        };
+        sent.iter()
+            .filter(|batch| receipts.contains(&batch.batch_id))
+            .map(|batch| batch.batch_id.clone())
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,11 +284,11 @@ impl Runtime {
             .policy
             .settings
             .as_ref()
-            .map_or_else(crate::ofc::Settings::default, |settings| {
+            .map_or_else(openflare_ofc::Settings::default, |settings| {
                 settings.startup.ofc
             });
         let cache_peers = CachePeers::default();
-        let block_cache = Arc::new(crate::ofc::Cache::new(ofc, Default::default()));
+        let block_cache = Arc::new(openflare_ofc::Cache::new(ofc, Default::default()));
         let pages_ofpd = crate::pages::ofpd::Reader::open(
             &state_dir,
             base_url.clone(),
@@ -250,9 +307,11 @@ impl Runtime {
             pages_releases,
             pages_ofpd,
             mesh: Arc::default(),
+            http_cache_rpc: None,
             cache_peers,
             block_cache,
             keys: CertificateKeyRing::new(),
+            offline_tls: None,
             client,
             access_logs,
             listeners,
@@ -275,6 +334,18 @@ impl Runtime {
     pub fn with_key_ring(mut self, keys: CertificateKeyRing) -> Self {
         self.keys = keys;
         self
+    }
+
+    pub(crate) fn with_offline_tls(
+        mut self,
+        offline_tls: Option<crate::offline_tls::OfflineTls>,
+    ) -> Self {
+        self.offline_tls = offline_tls;
+        self
+    }
+
+    pub(crate) fn offline_tls(&self) -> Option<crate::offline_tls::OfflineTls> {
+        self.offline_tls.clone()
     }
 
     pub(crate) fn with_initial_ofc_port(mut self, port: u16) -> Self {
@@ -339,7 +410,11 @@ impl Runtime {
         self.mesh.clone()
     }
 
-    pub(crate) fn block_cache(&self) -> Arc<crate::ofc::Cache> {
+    pub(crate) fn set_http_cache_rpc(&mut self, handler: Arc<dyn RpcHandler>) {
+        self.http_cache_rpc = Some(handler);
+    }
+
+    pub(crate) fn block_cache(&self) -> Arc<openflare_ofc::Cache> {
         self.block_cache.clone()
     }
 
@@ -364,6 +439,16 @@ impl Runtime {
             }
         };
         self.state.recover_latest(&self.state_dir);
+        if let (Some(offline), Some(active), Ok(Some(identity))) = (
+            &self.offline_tls,
+            self.state.current(),
+            load_identity(&self.state_dir),
+        ) {
+            if let Err(error) = offline.restore(&active, &identity.node_id, &self.keys) {
+                tracing::warn!(%error, "offline TLS state unavailable; controller hydration required");
+                self.keys.clear();
+            }
+        }
         tokio::join!(
             self.node_ip.initialize(),
             self.hydrate_persisted_keys(),
@@ -399,9 +484,23 @@ impl Runtime {
             let mesh = if peer_port == 0 {
                 None
             } else {
-                match Mesh::bind(&identity.node_id, peer_port) {
+                match bind_mesh_with_retry(&identity.node_id, peer_port).await {
                     Ok(mesh) => {
-                        let peers = Arc::new(crate::ofc::peer::RegionalCache::new(mesh.clone()));
+                        let distributed_perf = self.performance.clone();
+                        let peers = Arc::new(
+                            openflare_ofc::peer::RegionalCache::new(
+                                mesh.clone(),
+                                Arc::new(authenticated.pages_ofpd.clone()),
+                            )
+                            .with_enabled_check(Arc::new(move || {
+                                distributed_perf
+                                    .current()
+                                    .policy
+                                    .settings
+                                    .as_ref()
+                                    .is_none_or(|s| s.cache.cache_distributed_enabled)
+                            })),
+                        );
                         assert!(
                             self.cache_peers.set(peers.clone()).is_ok(),
                             "OFC peers already initialized"
@@ -410,13 +509,24 @@ impl Runtime {
                             self.mesh.set(mesh.clone()).is_ok(),
                             "Edge mesh already initialized"
                         );
+                        let mut router = RpcRouter::new()
+                            .register(openflare_ofc::peer::OFC_SERVICE, peers);
+                        if let Some(http_rpc) = self.http_cache_rpc.clone() {
+                            router = router.register(
+                                crate::proxy::cache::HTTP_CACHE_SERVICE,
+                                http_rpc,
+                            );
+                        }
+                        let rpc_handler: Arc<dyn RpcHandler> = Arc::new(router);
                         Some((
-                            mesh,
+                            mesh.clone(),
+                            rpc_handler,
                             Arc::new(PeerStreams {
-                                cache: peers,
-                                cache_streams: Semaphore::new(16),
-                                pages: Arc::new(self.pages_ofpd.clone()),
-                                compute: crate::compute::Ingress::new(self.compute_routes.clone(), Some(self.tunnel_ingress.clone())),
+                                mesh,
+                                compute: crate::compute::Ingress::new(
+                                    self.compute_routes.clone(),
+                                    Some(self.tunnel_ingress.clone()),
+                                ),
                                 tunnel: crate::tunnel::Ingress::new(self.tunnel_ingress.clone()),
                             }),
                         ))
@@ -446,11 +556,12 @@ impl Runtime {
                     &authenticated.client,
                     &wake,
                     &authenticated.keys,
+                    authenticated.offline_tls.as_ref(),
                     authenticated.mesh.get().map(Arc::as_ref),
                 ),
                 async {
-                    if let Some((mesh, streams)) = mesh {
-                        mesh.run(streams).await;
+                    if let Some((mesh, rpc_handler, relay_handler)) = mesh {
+                        mesh.run(rpc_handler, relay_handler).await;
                     }
                 },
                 compute_probe::run(
@@ -497,14 +608,14 @@ impl Runtime {
                 ("", Some(update_error)) => update_error,
                 (config_error, _) => config_error.to_owned(),
             };
-            let mesh_epoch = self.mesh.get().map(|mesh| mesh.directory_epoch());
+            let mesh_active = self.mesh.get().is_some();
             let response = self
                 .heartbeat(
-                    node_id,
                     current.as_deref(),
                     site.latest_version(),
                     &last_error,
                     &mut collector,
+                    interval,
                 )
                 .await;
             let response = match response {
@@ -554,7 +665,7 @@ impl Runtime {
                 self.compute_probes.replace(probes);
             }
             let performance_policy = match manifest.resources.get(PERFORMANCE_KEY) {
-                Some(resource) => match resource.read(self, PERFORMANCE_KEY).await {
+                Some(resource) => match resource.read_bounded(self, PERFORMANCE_KEY, 1 << 20).await {
                     Ok(policy) => Some(policy),
                     Err(error) => {
                         tracing::error!(%error, "could not load Pingora performance policy");
@@ -570,8 +681,8 @@ impl Runtime {
                 self.reconcile_tunnel_routing(resource).await;
             }
             self.reconcile_tunnel_ingress(manifest.resources.get(tunnel_ingress::KEY)).await;
-            if let Some(epoch) = mesh_epoch {
-                self.reconcile_mesh(epoch, &manifest).await;
+            if mesh_active {
+                self.reconcile_mesh(&manifest).await;
             }
             if let (Some(executor), Some(resource)) = (
                 &self.compute_executor,
@@ -580,6 +691,39 @@ impl Runtime {
                 executor.offer(&resource.sha256, &resource.inline_json);
             }
             site.reconcile(self, node_id, &manifest, wake).await;
+            if let (Some(offline), Some(active), Some(resource)) = (
+                &self.offline_tls,
+                self.state.current(),
+                manifest.resources.get(config_sync::SITE_KEY),
+            ) {
+                if active.version == resource.revision
+                    && active.payload_checksum == resource.sha256
+                    && offline.due(&active)
+                {
+                    match offline.stage(&active, node_id, &self.keys) {
+                        Ok(grant) => {
+                            if let Err(error) = offline.activate(grant) {
+                                tracing::warn!(%error, "offline TLS authorization not activated");
+                            }
+                        }
+                        Err(error) if config::is_disk_pressure(&error) => {
+                            tracing::warn!(%error, "TLS offline seal failed; renewing authenticated online keys");
+                            match offline
+                                .authorize_online(&active, &self.keys)
+                                .and_then(|grant| offline.activate(grant))
+                            {
+                                Ok(()) => (),
+                                Err(error) => {
+                                    tracing::warn!(%error, "online TLS authorization not refreshed")
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "offline TLS authorization not refreshed");
+                        }
+                    }
+                }
+            }
             let pages_update = match manifest.resources.get(pages_sync::KEY) {
                 Some(resource) => pages_sync::Update::Catalog(resource.clone()),
                 None if manifest.pages_delivery_supported => pages_sync::Update::Unavailable,
@@ -589,11 +733,10 @@ impl Runtime {
             if current.is_none() && self.reconcile_performance(performance_policy) {
                 return;
             }
-            let sleep = if mesh_epoch.is_some() {
-                interval.min(Duration::from_secs(10))
-            } else {
-                interval
-            };
+            let mut sleep = collector.next_report_in(interval);
+            if mesh_active {
+                sleep = sleep.min(Duration::from_secs(10));
+            }
             tokio::select! {
                 _ = tokio::time::sleep(sleep) => {}
                 _ = wake.changed() => {}
@@ -601,88 +744,67 @@ impl Runtime {
         }
     }
 
-    async fn reconcile_mesh(&self, epoch: u64, manifest: &Manifest) {
+    async fn reconcile_mesh(&self, manifest: &Manifest) {
         const KEY: &str = "ofc-neighbors.v1";
-        const BACKBONE_KEY: &str = "ofc-backbone.v1";
-        const TOPOLOGY_KEY: &str = "ofc-topology.v1";
-        const PROBE_KEY: &str = "ofc-probe.v1";
         const GRAPH_KEY: &str = "ofc-graph.v1";
-        const OWNERS_KEY: &str = "ofc-fill-owners.v1";
+        const MAX_PEERS_BYTES: usize = 256 << 10;
         let Some(mesh) = self.mesh.get() else {
             return;
         };
-        let probe = match manifest.resources.get(PROBE_KEY) {
-            Some(resource) => match resource.read(self, PROBE_KEY).await {
-                Ok(probe) => Some(probe),
+
+        let peers_ok = match manifest.resources.get(KEY) {
+            Some(resource) => match resource.read_bounded::<Vec<PeerEntry>>(self, KEY, MAX_PEERS_BYTES).await {
+                Ok(entries) => match mesh.reconcile_peers(entries).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not apply mesh neighbor directory; keeping existing lease");
+                        false
+                    }
+                },
                 Err(error) => {
-                    tracing::warn!(%error, "could not apply OFC probe assignment");
-                    None
+                    tracing::warn!(%error, "could not fetch mesh neighbor directory; keeping existing lease");
+                    false
                 }
             },
-            None => None,
-        };
-        let backbone = match manifest.resources.get(BACKBONE_KEY) {
-            Some(resource) => match resource.read_bounded(self, BACKBONE_KEY, 4096).await {
-                Ok(peer) => Some(peer),
+            None => match mesh.reconcile_peers(Vec::new()).await {
+                Ok(()) => true,
                 Err(error) => {
-                    tracing::warn!(%error, "could not apply OFC backbone authorization");
-                    None
+                    tracing::warn!(%error, "could not clear empty mesh peer directory");
+                    false
                 }
             },
-            None => None,
         };
-        let result = match (
-            manifest.resources.get(TOPOLOGY_KEY),
-            manifest.resources.get(KEY),
-        ) {
-            (Some(resource), _) => resource.read(self, TOPOLOGY_KEY).await,
-            (None, Some(resource)) => resource.read::<Vec<_>>(self, KEY).await.map(Into::into),
-            (None, None) => Ok(crate::mesh::TopologyDirectory::default()),
-        }
-        .and_then(|directory| mesh.reconcile(epoch, directory, probe, backbone));
-        if let Err(error) = result {
-            tracing::warn!(%error, "could not apply OFC neighbor directory");
+        if !peers_ok {
+            mesh.renew_lease();
             return;
         }
-        use crate::mesh::graph::{BackboneGraph, Graph, MAX_GRAPH_BYTES};
-        let result = match manifest.resources.get(GRAPH_KEY) {
-            Some(resource) if resource.revision == "backbone.v1" => resource
-                .read_bounded::<BackboneGraph>(self, GRAPH_KEY, MAX_GRAPH_BYTES)
-                .await
-                .and_then(|resource| {
-                    resource.validate_sources()?;
-                    Graph::new(resource.edges, "backbone.v1", mesh.node_id())
-                        .map(|graph| (graph, resource.sources))
-                }),
-            Some(resource) => resource
-                .read_bounded(self, GRAPH_KEY, MAX_GRAPH_BYTES)
-                .await
-                .and_then(|edges| Graph::new(edges, &resource.revision, mesh.node_id()))
-                .map(|graph| (graph, Vec::new())),
-            None => Ok((Graph::default(), Vec::new())),
-        };
-        let (graph, backbone_sources) = result.unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not apply OFC graph");
-            (Graph::default(), Vec::new())
-        });
-        mesh.reconcile_graph(epoch, graph);
-        let owners = match manifest.resources.get(OWNERS_KEY) {
-            Some(resource) => resource.read(self, OWNERS_KEY).await.and_then(|members| {
-                crate::ofc::peer::fill::Owners::new(members, resource.sha256.clone()).map(Some)
-            }),
-            None => Ok(None),
-        };
-        let Some(cache) = self.cache_peers.get() else {
-            return;
-        };
-        cache.reconcile_directory(
-            epoch,
-            owners.unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not apply OFC fill owner directory");
-                None
-            }),
-            backbone_sources,
-        );
+
+        match manifest.resources.get(GRAPH_KEY) {
+            Some(resource) if resource.revision == "spf.v1" => {
+                match resource
+                    .read_bounded::<LsdbSnapshot>(self, GRAPH_KEY, MAX_LSDB_BYTES)
+                    .await
+                {
+                    Ok(snapshot) => {
+                        if let Err(error) = mesh.reconcile_lsdb(snapshot) {
+                            tracing::warn!(%error, "could not apply mesh LSDB snapshot; keeping prior routes");
+                            mesh.renew_lease();
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not fetch mesh LSDB snapshot; keeping prior routes");
+                        mesh.renew_lease();
+                    }
+                }
+            }
+            Some(resource) => {
+                tracing::debug!(revision = %resource.revision, "ignoring non-SPF mesh graph revision");
+                mesh.renew_lease();
+            }
+            None => {
+                mesh.renew_lease();
+            }
+        }
     }
 
     async fn reconcile_tunnel_routing(&self, resource: &config_sync::Resource) {
@@ -716,7 +838,9 @@ impl Runtime {
             return;
         }
         let configured = async {
-            let config = resource.read(self, tunnel_ingress::KEY).await?;
+            let config = resource
+                .read_bounded(self, tunnel_ingress::KEY, 4 << 20)
+                .await?;
             self.tunnel_ingress.apply(&resource.sha256, config).await
         };
         if let Err(error) = configured.await {
@@ -787,10 +911,7 @@ impl Runtime {
             registration_key,
         };
         save_identity(&self.state_dir, &identity)?;
-        Ok(Registration {
-            node_id: identity.node_id,
-            agent_token: identity.agent_token,
-        })
+        Ok(registration)
     }
 
     async fn register(
@@ -800,20 +921,18 @@ impl Runtime {
     ) -> Result<Registration> {
         let node_ip = self.node_ip.current();
         let mut payload = json!(NodePayload {
-            schema_version: 2,
-            node_id: "",
+            schema_version: EDGE_SCHEMA_VERSION,
             name: "openflare-edge",
             ip: &node_ip,
             version: EDGE_VERSION,
-            ext_version: "pingora",
             current_version: self
                 .state
                 .current()
                 .as_ref()
                 .map_or("", |config| config.version.as_str()),
             latest_config_version: "",
-            openresty_status: "unknown",
-            openresty_message: "Pingora enrollment",
+            edge_status: "unknown",
+            edge_message: "Pingora enrollment",
             engine: "pingora",
             contract_version: config::CONTRACT_VERSION as u8,
             config_sync_version: config_sync::VERSION,
@@ -823,13 +942,13 @@ impl Runtime {
             compute_invoke_socket: self.compute_invoke_socket.as_deref().unwrap_or(""),
             compute_executor_supported: self.compute_executor.is_some(),
             compute_routing_supported: false,
-            compute_rolling_supported: true,
             compute_capacity: None,
             compute_metrics: Vec::new(),
             compute_path_observations: Vec::new(),
             ofc_peer: None,
             tunnel_ingress: None,
-            access_logs: Vec::new(),
+            access_log_batches: Vec::new(),
+            access_log_details: Vec::new(),
             last_error: "",
             telemetry: None,
         });
@@ -843,7 +962,9 @@ impl Runtime {
             .json(&payload)
             .send()
             .await?;
+        self.clear_keys_if_revoked(&response);
         let registration: Registration = decode_response(response).await?;
+        require_edge_schema(registration.schema_version)?;
         if registration.node_id.trim().is_empty() || registration.agent_token.trim().is_empty() {
             anyhow::bail!("registration response is missing node identity");
         }
@@ -852,27 +973,35 @@ impl Runtime {
 
     async fn heartbeat(
         &self,
-        node_id: &str,
         current: Option<&AppliedConfig>,
         latest_version: &str,
         last_error: &str,
         collector: &mut HostCollector,
+        interval: Duration,
     ) -> Result<Heartbeat> {
         const MAX_HEARTBEAT_ACCESS_LOGS: usize = 1024;
         let spool = self.access_logs.clone();
-        let logs = match tokio::task::spawn_blocking(move || spool.peek(MAX_HEARTBEAT_ACCESS_LOGS))
-            .await
-            .context("access log reader stopped")
-            .and_then(|result| result)
-        {
-            Ok(logs) => logs,
-            Err(error) => {
-                tracing::warn!(%error, "access log spool unavailable");
-                vec![]
-            }
-        };
-        let (acknowledged, access_logs): (Vec<_>, Vec<_>) =
-            logs.into_iter().map(|entry| (entry.id, entry.log)).unzip();
+        let logs =
+            match tokio::task::spawn_blocking(move || spool.deliveries(MAX_HEARTBEAT_ACCESS_LOGS))
+                .await
+                .context("access log reader stopped")
+                .and_then(|result| result)
+            {
+                Ok(logs) => logs,
+                Err(error) => {
+                    tracing::warn!(%error, "access log spool unavailable");
+                    vec![]
+                }
+            };
+        let access_log_details = self.access_logs.details.take(&logs);
+        let access_log_batches = logs
+            .into_iter()
+            .map(|batch| ReportedBatch {
+                batch_id: batch.batch_id,
+                issued_at: batch.issued_at,
+                logs: batch.entries.into_iter().map(|entry| entry.log).collect(),
+            })
+            .collect();
         let (status, message) = if !self.listeners.ready().await {
             ("unhealthy", "Pingora listener unavailable")
         } else if current.is_some() {
@@ -885,40 +1014,40 @@ impl Runtime {
             Some(executor) => tokio::join!(executor.capacity(), executor.take_metrics()),
             None => (None, Vec::new()),
         };
-        let pending_observations = self.compute_observations.take_batch();
-        let payload = NodePayload {
-            schema_version: 2,
-            node_id,
-            name: "openflare-edge",
-            ip: &node_ip,
-            version: EDGE_VERSION,
-            ext_version: "pingora",
-            current_version: current.map_or("", |config| config.version.as_str()),
-            latest_config_version: latest_version,
-            openresty_status: status,
-            openresty_message: message,
-            engine: "pingora",
-            contract_version: config::CONTRACT_VERSION as u8,
-            config_sync_version: config_sync::VERSION,
-            edge_update_supported: update::supported(),
-            edge_update_ready: self.ready.load(Ordering::Acquire),
-            host_fingerprint: &self.host_fingerprint,
-            compute_invoke_socket: self.compute_invoke_socket.as_deref().unwrap_or(""),
-            compute_executor_supported: self.compute_executor.is_some(),
-            compute_routing_supported: true,
-            compute_rolling_supported: true,
-            compute_capacity,
-            compute_metrics,
-            compute_path_observations: pending_observations.clone(),
-            ofc_peer: self.mesh.get().and_then(|mesh| mesh.advertisement()).map(|mut report| {
-                report.compute_supported = true;
-                report
-            }),
-            tunnel_ingress: Some(self.tunnel_ingress.report().await),
-            access_logs,
-            last_error,
-            telemetry: Some(collector.sample(status, message, last_error, &node_ip)),
-        };
+        let payload =
+            NodePayload {
+                schema_version: EDGE_SCHEMA_VERSION,
+                name: "openflare-edge",
+                ip: &node_ip,
+                version: EDGE_VERSION,
+                current_version: current.map_or("", |config| config.version.as_str()),
+                latest_config_version: latest_version,
+                edge_status: status,
+                edge_message: message,
+                engine: "pingora",
+                contract_version: config::CONTRACT_VERSION as u8,
+                config_sync_version: config_sync::VERSION,
+                edge_update_supported: update::supported(),
+                edge_update_ready: self.ready.load(Ordering::Acquire),
+                host_fingerprint: &self.host_fingerprint,
+                compute_invoke_socket: self.compute_invoke_socket.as_deref().unwrap_or(""),
+                compute_executor_supported: self.compute_executor.is_some(),
+                compute_routing_supported: true,
+                compute_capacity,
+                compute_metrics,
+                compute_path_observations: self.compute_observations.take_batch(),
+                ofc_peer: self.mesh.get().and_then(|mesh| mesh.advertisement()).map(
+                    |mut report| {
+                        report.compute_supported = true;
+                        report
+                    },
+                ),
+                tunnel_ingress: Some(self.tunnel_ingress.report().await),
+                access_log_batches,
+                access_log_details,
+                last_error,
+                telemetry: Some(collector.sample(last_error, &node_ip, interval)),
+            };
         let response = match self
             .client
             .post(format!("{}/api/v1/agent/nodes/heartbeat", self.base_url))
@@ -930,19 +1059,33 @@ impl Runtime {
             Ok(response) => response,
             Err(error) => {
                 self.compute_observations
-                    .restore_batch(pending_observations);
+                    .restore_batch(payload.compute_path_observations);
                 return Err(error.into());
             }
         };
-        self.clear_keys_if_revoked(&response);
-        let decoded = match decode_response(response).await {
+        let revoked = self.clear_keys_if_revoked(&response);
+        let decoded = match decode_response::<Heartbeat>(response)
+            .await
+            .and_then(|reply| {
+                require_edge_schema(reply.schema_version)?;
+                Ok(reply)
+            }) {
             Ok(decoded) => decoded,
             Err(error) => {
                 self.compute_observations
-                    .restore_batch(pending_observations);
+                    .restore_batch(payload.compute_path_observations);
                 return Err(error);
             }
         };
+        if !revoked {
+            self.access_logs.details.refresh(
+                decoded
+                    .access_detail_scope
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str),
+            );
+        }
+        let acknowledged = decoded.acknowledged(&payload.access_log_batches);
         if !acknowledged.is_empty() {
             let spool = self.access_logs.clone();
             if let Err(error) = tokio::task::spawn_blocking(move || spool.commit(acknowledged))
@@ -996,6 +1139,7 @@ impl Runtime {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("invalid_token"));
         if quarantined || invalid_token {
+            self.access_logs.details.refresh(None);
             tracing::warn!(
                 status = %response.status(),
                 quarantined,
@@ -1003,6 +1147,9 @@ impl Runtime {
                 "control plane revoked node credentials; wiping in-memory TLS keys"
             );
             self.keys.clear();
+            if let Some(offline) = &self.offline_tls {
+                offline.revoke();
+            }
             self.compute_routes.replace(Vec::new(), None);
             if let Some(mesh) = self.mesh.get() {
                 mesh.revoke();
@@ -1069,6 +1216,7 @@ impl Runtime {
             keys: std::collections::HashMap<String, String>,
         }
 
+        let generation = self.keys.generation()?;
         let missing = self.keys.missing_for(config);
         if missing.is_empty() {
             return Ok(());
@@ -1129,12 +1277,16 @@ impl Runtime {
                 let loaded_cert = config.certificate_by_id(*cert_id).ok_or_else(|| {
                     anyhow::anyhow!("snapshot certificate {cert_id} disappeared during key install")
                 })?;
-                self.keys.install(*cert_id, loaded_cert, key_pem)?;
+                self.keys.install(generation, *cert_id, loaded_cert, key_pem)?;
             }
             for (_, mut leftover) in data.keys.drain() {
                 zeroize::Zeroize::zeroize(&mut leftover);
             }
         }
+        anyhow::ensure!(
+            self.keys.generation()? == generation,
+            "TLS key hydration invalidated by key ring clear"
+        );
         Ok(())
     }
 }
@@ -1169,7 +1321,6 @@ impl BackgroundService for Runtime {
     }
 }
 
-
 fn identity_path(state_dir: &Path) -> PathBuf {
     state_dir.join("identity.json")
 }
@@ -1195,10 +1346,53 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
+    fn only_explicit_receipts_for_sent_batches_release_logs() {
+        let batches = ["a", "b"].map(|id| ReportedBatch {
+            batch_id: id.repeat(32),
+            issued_at: 123,
+            logs: Vec::new(),
+        });
+        let mut reply = json!({"schema_version":3,"config":{"version":1,"resources":{}}});
+        let confirmed = |value: &serde_json::Value| {
+            serde_json::from_value::<Heartbeat>(value.clone())
+                .unwrap()
+                .acknowledged(&batches)
+        };
+        assert!(confirmed(&reply).is_empty());
+        for receipts in [json!(null), json!([]), json!(["unknown"])] {
+            reply["access_log_receipts"] = receipts;
+            assert!(confirmed(&reply).is_empty());
+        }
+        reply["access_log_receipts"] = json!(["b".repeat(32), "other", "b".repeat(32)]);
+        assert_eq!(confirmed(&reply), vec!["b".repeat(32)]);
+        reply["access_log_receipts"] = json!(["b".repeat(32), "a".repeat(32)]);
+        assert_eq!(confirmed(&reply), vec!["a".repeat(32), "b".repeat(32)]);
+    }
+
+    #[test]
+    fn a_receipt_cannot_upgrade_a_controller_response() {
+        let mut reply = json!({
+            "config": {"version": 1, "resources": {}},
+            "access_log_receipts": ["a".repeat(32)]
+        });
+        for version in [None, Some(2), Some(4)] {
+            if let Some(v) = version {
+                reply["schema_version"] = json!(v);
+            }
+            let old: Heartbeat = serde_json::from_value(reply.clone()).unwrap();
+            assert!(require_edge_schema(old.schema_version).is_err());
+        }
+    }
+
+    #[test]
     fn registration_decodes_the_controller_response() {
-        let payload = r#"{"node_id":"node-1","agent_token":"issued","access_token":"issued","name":"Fixture"}"#;
+        let payload =
+            r#"{"schema_version":3,"node_id":"node-1","agent_token":"issued","name":"Fixture"}"#;
         let registration: Registration = serde_json::from_str(payload).expect("registration");
+        require_edge_schema(registration.schema_version).unwrap();
         assert_eq!(registration.agent_token, "issued");
+        let expired = r#"{"schema_version":3,"node_id":"node-1","access_token":"issued"}"#;
+        assert!(serde_json::from_str::<Registration>(expired).is_err());
     }
 
     #[test]
@@ -1228,7 +1422,7 @@ mod tests {
               "blacklist":{"ips":null,"ip_cidrs":null,"paths":null,"path_regexes":null,"user_agents":null}
             }
           }],
-          "openresty_config":{}, "waf":{"rule_groups":[],"bindings":[]}},
+          "edge_config":{}, "waf":{"rule_groups":[],"bindings":[]}},
           "assets":{"certificates":{}}
         }"#;
         let digest = format!("{:x}", Sha256::digest(payload.as_bytes()));

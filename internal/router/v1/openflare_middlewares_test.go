@@ -16,13 +16,13 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/shared/response"
 	"github.com/Rain-kl/OpenFlare/internal/testhelper"
 	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -93,6 +93,30 @@ func decodeResponse(t *testing.T, rec *httptest.ResponseRecorder) response.Any {
 	var resp response.Any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	return resp
+}
+
+func TestRequestDetailRejectsAdminToken(t *testing.T) {
+	engine, conn, cleanup := setupAdminMiddlewareTest(t)
+	defer cleanup()
+	registerOpenFlareConsoleRoutes(engine.Group("/api/v1"))
+	account := seedUser(t, conn, "detail-admin", true)
+	token := seedAccessToken(t, conn, account, true)
+	for _, path := range []string{"/api/v1/d/access-logs/0123456789abcdef0123456789abcdef/detail", "/api/v1/d/access-logs/requests", "/api/v1/d/access-logs/ip-profiles", "/api/v1/d/access-logs/ip-profiles/stats", "/api/v1/d/access-logs/intelligence", "/api/v1/d/access-logs/intelligence/trend", "/api/v1/d/access-logs/intelligence/replay"} {
+		method := http.MethodGet
+		if path == "/api/v1/d/access-logs/intelligence/replay" {
+			method = http.MethodPost
+		}
+		for _, c := range []struct {
+			token  string
+			status int
+		}{{"", http.StatusUnauthorized}, {token, http.StatusForbidden}} {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("X-Access-Token", c.token)
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			require.Equal(t, c.status, rec.Code)
+		}
+	}
 }
 
 func TestAdminRequiredUnauthenticated(t *testing.T) {

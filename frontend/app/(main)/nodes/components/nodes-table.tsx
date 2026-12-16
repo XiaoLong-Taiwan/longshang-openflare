@@ -3,6 +3,7 @@
 import { Eye, Pencil, Trash2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
+import { Sensitive } from '@/components/common';
 import {
   ListActionButton,
   ListActions,
@@ -29,11 +30,11 @@ import {
 import { NodeStatusBadge } from './node-status-badge';
 import {
   formatUsageRatio,
+  getEdgeStatusLabel,
+  getEdgeStatusTone,
   getNodeDetailHref,
   getNodeStatusLabel,
   getNodeStatusTone,
-  getOpenrestyStatusLabel,
-  getOpenrestyStatusTone,
 } from './node-utils';
 
 export type NodeListView = 'list' | 'grid';
@@ -80,12 +81,6 @@ function NodeActions({
 
 function NodeIdentity({ node }: { node: NodeItem }) {
   const t = useTranslations('nodes');
-  const ip = node.ip
-    ? t('ipLine', { ip: node.ip }) +
-      (node.ip_manual_override ? t('lockedSuffix') : '')
-    : '';
-  const description = [node.geo_name, ip].filter(Boolean).join(' · ');
-  const system = node.monitoring?.system;
 
   return (
     <div className='flex min-w-0 flex-col gap-0.5'>
@@ -106,17 +101,25 @@ function NodeIdentity({ node }: { node: NodeItem }) {
           </Badge>
         )}
       </div>
-      {description && (
+      {node.geo_name && (
         <p
           className='truncate text-xs text-muted-foreground'
-          title={description}
+          title={node.geo_name}
         >
-          {description}
+          {node.geo_name}
         </p>
       )}
-      {system && (
-        <p className='truncate text-xs text-muted-foreground' title={system}>
-          {system}
+      {node.ip && (
+        <p className='truncate text-xs leading-relaxed text-muted-foreground'>
+          {t.rich('ipLine', {
+            ip: node.ip,
+            sensitive: (chunks) => (
+              <Sensitive className='font-mono tabular-nums' title={node.ip}>
+                {chunks}
+              </Sensitive>
+            ),
+          })}
+          {node.ip_manual_override ? t('lockedSuffix') : ''}
         </p>
       )}
       {node.tags && node.tags.length > 0 && (
@@ -153,12 +156,12 @@ function NodeHealth({ node }: { node: NodeItem }) {
       className='max-w-full justify-start border-0 bg-transparent p-0 text-xs whitespace-normal'
       label={
         showProxyHealth
-          ? getOpenrestyStatusLabel(node.openresty_status, t)
+          ? getEdgeStatusLabel(node.edge_status, t)
           : getNodeStatusLabel(node.status, t)
       }
       tone={
         showProxyHealth
-          ? getOpenrestyStatusTone(node.openresty_status)
+          ? getEdgeStatusTone(node.edge_status)
           : getNodeStatusTone(node.status)
       }
     />

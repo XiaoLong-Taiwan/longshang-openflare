@@ -666,6 +666,10 @@ definitions:
         type: string
       update_available:
         type: boolean
+      upgrade_error:
+        type: string
+      upgrade_in_progress:
+        type: boolean
       upstream_repository:
         type: string
     type: object
@@ -2705,6 +2709,11 @@ definitions:
       release_selector:
         type: string
       release_tag:
+        type: string
+      remote_network_policy:
+        enum:
+        - public
+        - trusted_internal
         type: string
       remote_url:
         type: string
@@ -5994,6 +6003,12 @@ definitions:
     type: object
   apps_openflare_observability.AccessLogOverview:
     properties:
+      archived_days:
+        description: ArchivedDays counts only compacted requests. The other fields
+          use event rows.
+        items:
+          $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay'
+        type: array
       bucket_minutes:
         type: integer
       device_types:
@@ -6834,6 +6849,7 @@ definitions:
   apps_openflare_pages.SourceUpdateInput:
     properties:
       allow_insecure:
+        description: Skip TLS certificate verification.
         type: boolean
       asset_name:
         type: string
@@ -6844,6 +6860,12 @@ definitions:
       release_selector:
         type: string
       release_tag:
+        type: string
+      remote_network_policy:
+        default: public
+        enum:
+        - public
+        - trusted_internal
         type: string
       remote_url:
         type: string
@@ -6889,6 +6911,11 @@ definitions:
         type: string
       release_tag:
         type: string
+      remote_network_policy:
+        enum:
+        - public
+        - trusted_internal
+        type: string
       remote_url:
         type: string
       source_type:
@@ -6900,6 +6927,15 @@ definitions:
     type: object
   apps_openflare_pages.UploadFromURLInput:
     properties:
+      allow_insecure:
+        description: Skip TLS certificate verification.
+        type: boolean
+      remote_network_policy:
+        default: public
+        enum:
+        - public
+        - trusted_internal
+        type: string
       url:
         type: string
     type: object
@@ -7163,6 +7199,11 @@ definitions:
         type: string
       origin_scheme:
         type: string
+      origin_timeouts:
+        allOf:
+        - $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts'
+        description: Omit or send null to preserve timeouts on update. An empty object
+          clears the overrides.
       origin_uri:
         type: string
       origin_url:
@@ -7244,6 +7285,8 @@ definitions:
         type: string
       origin_id:
         type: integer
+      origin_timeouts:
+        $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts'
       origin_url:
         type: string
       pages_project_id:
@@ -10099,6 +10142,12 @@ definitions:
     type: object
   github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogOverview:
     properties:
+      archived_days:
+        description: ArchivedDays counts only compacted requests. The other fields
+          use event rows.
+        items:
+          $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay'
+        type: array
       bucket_minutes:
         type: integer
       device_types:
@@ -11164,6 +11213,11 @@ definitions:
         type: string
       release_tag:
         type: string
+      remote_network_policy:
+        enum:
+        - public
+        - trusted_internal
+        type: string
       remote_url:
         type: string
       source_type:
@@ -11371,6 +11425,19 @@ definitions:
       failures:
         type: integer
     type: object
+  github_com_Rain-kl_OpenFlare_internal_model_analytics.NodeAccessLogArchiveDay:
+    properties:
+      bytes_sent:
+        type: integer
+      day_start:
+        type: string
+      request_count:
+        type: integer
+      request_length:
+        type: integer
+      unique_ip_count:
+        type: integer
+    type: object
   github_com_Rain-kl_OpenFlare_internal_model_analytics.ProjectedHeader:
     properties:
       name:
@@ -11385,6 +11452,29 @@ definitions:
         type: string
       name:
         type: string
+    type: object
+  github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.OriginTimeouts:
+    properties:
+      connect_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      idle_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      read_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      total_connect_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
+      write_seconds:
+        maximum: 86400
+        minimum: 1
+        type: integer
     type: object
   github_com_Rain-kl_OpenFlare_internal_openflare_edgeconfig.PoWConfig:
     properties:
@@ -14023,8 +14113,8 @@ definitions:
     type: object
 info:
   contact:
-    name: OpenFlare
-    url: https://github.com/Rain-kl/OpenFlare
+    name: XiaoLong-Taiwan
+    url: https://github.com/XiaoLong-Taiwan/longshang-openflare
   description: OpenFlare 平台后端 API，提供用户认证、系统配置、任务调度与边缘节点管理能力。
   license:
     name: AGPL-3.0-only
@@ -16347,12 +16437,12 @@ paths:
       - admin
   /api/v1/admin/update/apply:
     post:
-      description: 下载当前平台对应的 GitHub Actions Release 资产，替换当前二进制并重启进程
+      description: 确认有兼容版本后受理升级，后台下载、替换并重启；通过更新状态查询进度与错误
       produces:
       - application/json
       responses:
         "200":
-          description: 升级已准备并即将重启
+          description: 升级已受理
           schema:
             $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_shared_response.Any'
         "400":
@@ -24914,7 +25004,7 @@ paths:
       - openflare-observability
   /api/v1/d/access-logs/overview:
     get:
-      description: 返回访问日志汇总指标、趋势与 Top 排行，需要管理员权限
+      description: 返回访问日志明细的汇总指标、趋势和排行。PostgreSQL / SQLite 另返回窗口内完整 UTC 日期的归档请求统计。需要管理员权限。
       parameters:
       - description: 节点 ID
         in: query
@@ -29970,7 +30060,8 @@ paths:
       consumes:
       - application/json
       deprecated: true
-      description: 已弃用的一次性 URL 导入；使用 trusted_internal 策略兼容内网与自签名证书，不创建持久部署源
+      description: 已弃用的一次性 URL 导入。默认仅访问公网地址并验证 HTTPS 证书。remote_network_policy 和 allow_insecure
+        分别控制内网访问和证书验证。不创建持久部署源。
       parameters:
       - description: 项目 ID
         in: path

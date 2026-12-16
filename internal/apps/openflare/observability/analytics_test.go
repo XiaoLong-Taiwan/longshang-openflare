@@ -12,7 +12,8 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
-	"github.com/glebarez/sqlite"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb"
+	"github.com/libtnb/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -113,18 +114,18 @@ func TestBuildMetricSnapshotViewsAttachesLatestConnections(t *testing.T) {
 	if len(views) != 2 {
 		t.Fatalf("BuildMetricSnapshotViews() len = %d, want 2", len(views))
 	}
-	if views[0].OpenrestyConnections != 0 {
-		t.Fatalf("older snapshot OpenrestyConnections = %d, want 0", views[0].OpenrestyConnections)
+	if views[0].EdgeConnections != 0 {
+		t.Fatalf("older snapshot EdgeConnections = %d, want 0", views[0].EdgeConnections)
 	}
-	if views[1].OpenrestyConnections != 7 {
-		t.Fatalf("latest snapshot OpenrestyConnections = %d, want 7", views[1].OpenrestyConnections)
+	if views[1].EdgeConnections != 7 {
+		t.Fatalf("latest snapshot EdgeConnections = %d, want 7", views[1].EdgeConnections)
 	}
 }
 
 func TestBuildTrafficWindowSummaryFromAccessLogsNilWithoutData(t *testing.T) {
-	t.Parallel()
+	testdb.OpenMigratedSQLite(t)
 
-	// Without an access-log store / data, summary is nil.
+	// An empty access-log store has no traffic summary.
 	if summary := buildTrafficWindowSummaryFromAccessLogs(t.Context(), "missing", time.Now().Add(-time.Hour), time.Now()); summary != nil {
 		t.Fatalf("buildTrafficWindowSummaryFromAccessLogs() = %#v, want nil", summary)
 	}
@@ -162,7 +163,7 @@ func TestBuildCapacityTrendPointsFromHourlyFillsBuckets(t *testing.T) {
 }
 
 func TestAccessLogTrendsAlignEmptyBuckets(t *testing.T) {
-	t.Parallel()
+	testdb.OpenMigratedSQLite(t)
 
 	now := time.Date(2026, 7, 10, 9, 30, 0, 0, time.UTC)
 	traffic, network := buildAccessLogTrends(t.Context(), now, "missing", now.Add(-24*time.Hour))

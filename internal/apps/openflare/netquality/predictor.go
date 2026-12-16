@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/networkquality"
@@ -287,8 +288,9 @@ var (
 	predictionCache = ram.MustNew[predictionCacheKey, cachedPrediction](ram.Options{
 		MaximumSize: predictionCacheMaxSize,
 	})
-	calibrationMu     sync.RWMutex
-	activeCalibration *ErrorCalibration
+	calibrationMu            sync.RWMutex
+	activeCalibration        *ErrorCalibration
+	predictorCacheGeneration atomic.Uint64
 )
 
 // SetErrorCalibration installs an empirically calibrated error table (intended for evaluation/startup calibration).
@@ -314,6 +316,7 @@ func ResetPredictorCacheForTest() {
 // Predictor evaluates node-to-network latency using the 5-level measured + residual similarity pipeline.
 type Predictor struct {
 	now          time.Time
+	liveClock    bool
 	nodes        map[string]cpnode.OpenFlareNode
 	nodeProfiles map[string]NodeNetworkProfile
 	rowsByNode   map[string][]*networkquality.OpenFlareNetworkQualityMatrix
@@ -324,6 +327,14 @@ type Predictor struct {
 	calibration  *ErrorCalibration
 	useCache     bool
 	generation   uint64
+	cacheGen     uint64
+}
+
+func (p *Predictor) currentTime() time.Time {
+	if p != nil && p.liveClock {
+		return time.Now().UTC()
+	}
+	return p.now
 }
 
 // NewPredictor constructs a Predictor over an in-memory snapshot of measured matrix rows, nodes, and topology edges.
@@ -366,6 +377,7 @@ func NewPredictor(
 		exactIndex[key] = r
 	}
 
+	gen := CurrentRollupGeneration()
 	return &Predictor{
 		now:          now.UTC(),
 		nodes:        nodeMap,
@@ -375,28 +387,44 @@ func NewPredictor(
 		observedAdj:  observedAdj,
 		asProfiles:   make(map[uint32]pkgnetintel.ASUpstreamProfile),
 		calibration:  calibration,
-		generation:   CurrentRollupGeneration(),
+		generation:   gen,
+		cacheGen:     gen,
 	}
 }
 
 // LoadLivePredictor builds a Predictor backed by current DB state and enables prediction_cache.
 func LoadLivePredictor(ctx context.Context) (*Predictor, error) {
+	nodes, measured, err := loadQualityInputs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return newLivePredictor(ctx, nodes, measured), nil
+}
+
+func loadQualityInputs(ctx context.Context) ([]cpnode.OpenFlareNode, []*networkquality.OpenFlareNetworkQualityMatrix, error) {
 	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	measured, err := networkquality.ListOpenFlareNetworkQualityMatrixMeasured(ctx)
-	if err != nil {
-		return nil, err
-	}
+	return nodes, measured, err
+}
+
+func newLivePredictor(ctx context.Context, nodes []cpnode.OpenFlareNode, measured []*networkquality.OpenFlareNetworkQualityMatrix) *Predictor {
 	edges, err := networkquality.ListOpenFlareASTopologyEdges(ctx, topologyEdgeQueryLimit)
 	if err != nil {
 		logger.WarnF(ctx, "[NetQuality] list AS topology edges warning: %v", err)
 	}
 	adj := buildObservedAdjacency(edges)
+	return newLivePredictorWithAdj(nodes, measured, adj)
+}
+
+func newLivePredictorWithAdj(nodes []cpnode.OpenFlareNode, measured []*networkquality.OpenFlareNetworkQualityMatrix, adj map[uint32][]uint32) *Predictor {
 	p := NewPredictor(time.Now().UTC(), nodes, measured, adj, currentErrorCalibration())
+	p.liveClock = true
 	p.useCache = true
-	return p, nil
+	p.cacheGen = predictorCacheGeneration.Add(1)
+	return p
 }
 
 func buildObservedAdjacency(edges []*networkquality.OpenFlareASTopologyEdge) map[uint32][]uint32 {
@@ -424,7 +452,7 @@ func (p *Predictor) Predict(query PredictQuery) PredictionResult {
 	}
 
 	if p.useCache && norm.AnycastStatus != pkgnetintel.AnycastStatusConfirmed {
-		ck := buildPredictionCacheKey(p.generation, norm)
+		ck := buildPredictionCacheKey(p.cacheGen, norm)
 		nowClock := time.Now().UTC()
 		if cached, ok := predictionCache.GetIfPresent(ck); ok && nowClock.Before(cached.expiresAt) {
 			return cached.result
@@ -516,7 +544,7 @@ func (p *Predictor) buildDirectPrediction(
 	if rttMs <= 0 || obsAt == nil {
 		return PredictionResult{}, false
 	}
-	age := max(time.Duration(0), p.now.Sub(*obsAt))
+	age := max(time.Duration(0), p.currentTime().Sub(*obsAt))
 	if age > directMatchMaxAge {
 		return PredictionResult{}, false
 	}
@@ -611,8 +639,9 @@ func (p *Predictor) selectDirectSource(row *networkquality.OpenFlareNetworkQuali
 	probeFreshOK := row.ProbeRTTP50Ms > 0 && row.ProbeLastSeenAt != nil
 
 	if tcpFreshOK && probeFreshOK {
-		tcpAge := p.now.Sub(*row.TCPLastSeenAt)
-		probeAge := p.now.Sub(*row.ProbeLastSeenAt)
+		now := p.currentTime()
+		tcpAge := now.Sub(*row.TCPLastSeenAt)
+		probeAge := now.Sub(*row.ProbeLastSeenAt)
 		if tcpAge > stalePassiveAge && row.TCPSampleCount < stalePassiveMinSamples &&
 			probeAge <= freshProbeMaxAge && row.ProbeSampleCount >= freshProbeMinSamples {
 			return row.ProbeRTTP50Ms, row.ProbeRTTP50Ms, activeSourceName(row.ProbeProto), uint64(row.ProbeSampleCount), row.ProbeLastSeenAt //nolint:gosec // > 0
@@ -677,5 +706,4 @@ func activeSourceName(proto string) string {
 type weightedCandidate struct {
 	extra  float64
 	weight float64
-	row    *networkquality.OpenFlareNetworkQualityMatrix
 }

@@ -10,6 +10,18 @@ import type {
   AccessLogIPTrend,
   AccessLogIPTrendFilters,
   AccessLogList,
+  IntelligenceStatus,
+  IPProfileFilters,
+  TemporalFilters,
+  TemporalPage,
+  IPProfilePage,
+  IPProfileStats,
+  IncidentFilters,
+  IncidentPage,
+  SitePosturePage,
+  RequestDetail,
+  RequestFilters,
+  RequestPage,
   AccessLogOverview,
   AccessLogOverviewFilters,
   FoldedAccessLogFilters,
@@ -37,6 +49,72 @@ function buildSearchParams(filters: object): Record<string, unknown> {
 
 export class AccessLogService extends OpenFlareBaseService {
   protected static override readonly basePath: string = '/api/v1/d/access-logs';
+
+  static assessmentTrend(
+    hours: 1 | 6 | 24,
+  ): Promise<{ at: string; ips: number | null }[]> {
+    return this.get('/intelligence/trend', { hours });
+  }
+
+  static replayIntelligence(): Promise<void> {
+    return this.post<void>('/intelligence/replay', {});
+  }
+
+  static pauseIntelligence(): Promise<void> {
+    return this.post<void>('/intelligence/pause', {});
+  }
+
+  static startIntelligence(): Promise<void> {
+    return this.post<void>('/intelligence/start', {});
+  }
+
+  static intelligence(): Promise<IntelligenceStatus> {
+    return this.get<IntelligenceStatus>('/intelligence');
+  }
+
+  static temporal(filters: TemporalFilters): Promise<TemporalPage> {
+    return this.get<TemporalPage>(
+      '/temporal-evidence',
+      buildSearchParams(filters),
+    );
+  }
+  static ipProfiles(filters: IPProfileFilters): Promise<IPProfilePage> {
+    return this.get<IPProfilePage>('/ip-profiles', buildSearchParams(filters));
+  }
+  static ipStats(
+    filters: Pick<IPProfileFilters, 'waf_action'> & {
+      remote_addr: string;
+      hours: number;
+      until: string;
+    },
+  ): Promise<IPProfileStats> {
+    return this.get<IPProfileStats>(
+      '/ip-profiles/stats',
+      buildSearchParams(filters),
+    );
+  }
+
+  static incidents(filters: IncidentFilters = {}): Promise<IncidentPage> {
+    return this.get<IncidentPage>('/incidents', buildSearchParams(filters));
+  }
+  static sitePosture(
+    filters: Pick<IncidentFilters, 'p' | 'page_size'> = {},
+  ): Promise<SitePosturePage> {
+    return this.get<SitePosturePage>(
+      '/site-posture',
+      buildSearchParams(filters),
+    );
+  }
+
+  static searchRequests(filters: RequestFilters = {}): Promise<RequestPage> {
+    return this.get<RequestPage>('/requests', buildSearchParams(filters));
+  }
+
+  static inspectDetail(requestId: string): Promise<RequestDetail> {
+    return this.get<RequestDetail>(
+      '/' + encodeURIComponent(requestId) + '/detail',
+    );
+  }
 
   static list(filters: AccessLogFilters = {}): Promise<AccessLogList> {
     return this.get<AccessLogList>('/', buildSearchParams(filters));

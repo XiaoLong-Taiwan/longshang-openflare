@@ -18,9 +18,9 @@ import (
 	cptunnel "github.com/Rain-kl/OpenFlare/internal/controlplane/tunnel"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	infrasettings "github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	"github.com/Rain-kl/OpenFlare/internal/testhelper"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -75,20 +75,6 @@ func TestCreateEdgeNode(t *testing.T) {
 	assert.Equal(t, nodeStatusPending, view.Status)
 	assert.True(t, view.AutoUpdateEnabled)
 	assert.Equal(t, cpnode.DefaultTunnelIngressPort, view.TunnelIngressPort)
-}
-
-func TestCreateNodeDefaultsToEdgeNode(t *testing.T) {
-	cleanup := setupNodeTestDB(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	view, err := CreateNode(ctx, Input{
-		Name:     "edge-default-1",
-		NodeType: "edge_node",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "edge_node", view.NodeType)
-	assert.NotEmpty(t, view.AccessToken)
 }
 
 func TestCreateNodeRequiresName(t *testing.T) {
@@ -269,7 +255,7 @@ func TestRequestEdgeRestart(t *testing.T) {
 
 	updated, err := RequestEdgeRestart(ctx, created.ID)
 	require.NoError(t, err)
-	assert.True(t, updated.RestartOpenrestyRequested)
+	assert.True(t, updated.RestartEdgeRequested)
 }
 
 func seedActiveConfigVersion(t *testing.T, ctx context.Context) {
@@ -278,12 +264,10 @@ func seedActiveConfigVersion(t *testing.T, ctx context.Context) {
 	require.NotNil(t, conn)
 	require.NoError(t, conn.AutoMigrate(&fixtures.ConfigVersion{}))
 	require.NoError(t, conn.Create(&fixtures.ConfigVersion{
-		Version:        "20260618-001",
-		SnapshotJSON:   `{}`,
-		RenderedConfig: `server {}`,
-		Checksum:       "abc123",
-		IsActive:       true,
-		CreatedBy:      "test",
+		Version:   "20260618-001",
+		Checksum:  "abc123",
+		IsActive:  true,
+		CreatedBy: "test",
 	}).Error)
 }
 
@@ -349,31 +333,6 @@ type roundTripFunc func(req *http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
-}
-
-func TestCompareVersions(t *testing.T) {
-	tests := []struct {
-		local    string
-		remote   string
-		expected int
-	}{
-		{"v3.0.0-beta", "v3.0.0-beta.1", -1},
-		{"v3.0.0-beta", "v3.0.0", -1},
-		{"v3.0.0-beta.1", "v3.0.0", -1},
-		{"dev", "v3.0.0", -1},
-		{"v3.0.0", "v3.0.0", 0},
-		{"v3.0.0", "v2.9.9", 1},
-		{"v3.0.0", "v3.0.1", -1},
-		{"v3.0.0-beta.1", "v3.0.0-beta.2", -1},
-		{"v3.0.0-beta.11", "v3.0.0-beta.2", 1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.local+"_vs_"+tt.remote, func(t *testing.T) {
-			res := compareVersions(tt.local, tt.remote)
-			assert.Equal(t, tt.expected, res)
-		})
-	}
 }
 
 func TestRequestPingoraUpdatePinsLatestEdgeRelease(t *testing.T) {

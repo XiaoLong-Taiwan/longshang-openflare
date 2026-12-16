@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/logschema"
+
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -24,6 +27,68 @@ import (
 func newTestGormStore(t *testing.T) *gormLogStore {
 	t.Helper()
 	return newTestGormStoreWithModels(t, &analyticsmodel.NodeAccessLog{})
+}
+
+func TestSQLiteAccessLogTimeWindows(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	SetConfigReader(func(context.Context, string) (string, error) { return "", nil })
+	store := newTestGormStoreWithModels(t, &analyticsmodel.NodeAccessLog{}, &analyticsmodel.UserAccessLog{}, &analyticsmodel.NodeAccessLogDailySummary{})
+	audit := newUserAccessLogGormStore(store.db)
+	ctx := context.Background()
+	utc := time.Date(2026, 12, 11, 0, 0, 0, 123456000, time.UTC)
+	shanghai := time.FixedZone("UTC+8", 8*60*60)
+	previous := utc.Add(-time.Nanosecond)
+
+	// The existing UTC rows bypass the new writer to exercise old SQLite data.
+	require.NoError(t, store.db.Create(&analyticsmodel.NodeAccessLog{
+		ID: 1, NodeID: "edge-a", LoggedAt: previous, Region: "old", RemoteAddr: "192.0.2.1",
+	}).Error)
+	require.NoError(t, store.db.Create(&analyticsmodel.UserAccessLog{ID: 1, UserID: 10, CreatedAt: previous}).Error)
+	require.NoError(t, store.BatchInsertNodeAccessLogs(ctx, []analyticsmodel.NodeAccessLog{{
+		ID: 2, NodeID: "edge-a", LoggedAt: utc.In(shanghai), Region: "new", RemoteAddr: "192.0.2.1", WAFAction: "blocked",
+	}}))
+	require.NoError(t, audit.BatchInsert(ctx, []analyticsmodel.UserAccessLog{{ID: 2, UserID: 20, CreatedAt: utc.In(shanghai)}}))
+
+	require.ErrorContains(t, store.CheckAccessLogExport(ctx, utc), "access time for id 1 cannot be copied")
+	require.ErrorContains(t, audit.ValidateForExport(ctx), "audit time for id 1 cannot be copied")
+	for _, zone := range []*time.Location{time.UTC, shanghai} {
+		t.Run(zone.String(), func(t *testing.T) {
+			start, end := utc.In(zone), utc.Add(time.Nanosecond).In(zone)
+			query := model.OpenFlareAccessLogQuery{Since: start, Until: end, PageSize: 10}
+			rows, err := store.List(ctx, query)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.EqualValues(t, 2, rows[0].ID)
+			require.Equal(t, utc, rows[0].LoggedAt.UTC())
+			summaries, err := store.IPSummaries(ctx, query, time.Time{})
+			require.NoError(t, err)
+			require.Len(t, summaries, 1)
+			require.Equal(t, "new", summaries[0].Region)
+			query.WAFAction = "blocked"
+			_, total, err := store.AttackEvents(ctx, query, 60)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+
+			filter := analyticsmodel.AccessLogFilter{StartTime: &start, EndTime: &start}
+			audits, auditTotal, err := audit.List(ctx, filter, 1, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, auditTotal)
+			require.Len(t, audits, 1)
+			require.EqualValues(t, 2, audits[0].ID)
+			require.Equal(t, utc, audits[0].CreatedAt.UTC())
+		})
+	}
+
+	removed, err := store.DeleteByNodeBefore(ctx, "edge-a", utc.In(shanghai))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, removed)
+	removed, err = store.DeleteBefore(ctx, utc.In(shanghai))
+	require.NoError(t, err)
+	require.Zero(t, removed)
+	removed, err = audit.DeleteBefore(ctx, utc.In(shanghai))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, removed)
 }
 
 func TestGormBatchInsertAndCount(t *testing.T) {
@@ -76,6 +141,8 @@ func TestGormBatchInsertFillsZeroIDs(t *testing.T) {
 	if err := db.AutoMigrate(&analyticsmodel.NodeAccessLog{}); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
+	logschema.InstallHourSchema(t, db)
+	buf.Reset()
 	s := newGormStore(db)
 
 	now := time.Now()
@@ -195,6 +262,16 @@ func TestGormNodeAccessLogDistinctIPExcludesEmpty(t *testing.T) {
 	if len(agg) != 1 || agg[0].NodeID != "n1" || agg[0].RequestCount != 3 || agg[0].UniqueIPCount != 1 {
 		t.Fatalf("node aggregates got %+v", agg)
 	}
+
+	// A page outside the result set still needs the full count, not one row per IP.
+	var resultRows int64
+	require.NoError(t, s.db.Callback().Query().After("gorm:query").Register("test:count-profile-ips", func(tx *gorm.DB) {
+		resultRows = tx.RowsAffected
+	}))
+	profiles, err := s.CountIPSummaries(ctx, model.OpenFlareAccessLogQuery{Page: 3, PageSize: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, profiles)
+	require.EqualValues(t, 1, resultRows)
 }
 
 // TestGormNodeAggregatesExcludeEmptyNodeID 验证空 node_id 行不参与 NodeAggregates 分组、
@@ -318,9 +395,16 @@ func newTestGormStoreWithModels(t *testing.T, models ...any) *gormLogStore {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	for _, table := range models {
+		if _, ok := table.(*analyticsmodel.NodeAccessLog); ok {
+			models = append(models, &analyticsmodel.RequestSecurityEvent{}, &analyticsmodel.RequestDetail{})
+			break
+		}
+	}
 	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatalf("automigrate: %v", err)
 	}
+	logschema.InstallHourSchema(t, db)
 	return newGormStore(db)
 }
 
@@ -525,7 +609,7 @@ func TestGormUserAccessLogCountList(t *testing.T) {
 	}
 
 	// 每日趋势：镜像 CH——恰好 days 个连续日历日、零日补零；今日 4 条全部落入网格。
-	trend, err := ua.GetDailyTrend(ctx, 7)
+	trend, err := ua.GetDailyTrend(ctx, now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -6), 7)
 	if err != nil {
 		t.Fatalf("daily trend: %v", err)
 	}
@@ -699,7 +783,7 @@ func TestGormListFilterSemantics(t *testing.T) {
 	SetConfigReader(func(_ context.Context, _ string) (string, error) { return "", nil })
 	s := newTestGormStore(t)
 	ctx := context.Background()
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond)
 	rows := []analyticsmodel.NodeAccessLog{
 		{ID: 1, NodeID: "n1", LoggedAt: now.Add(-2 * time.Hour), RemoteAddr: "1.2.3.4", Host: "Example.COM", Path: "/api/v1/users", StatusCode: 200},
 		{ID: 2, NodeID: "n2", LoggedAt: now.Add(-time.Hour), RemoteAddr: "5.6.7.8", Host: "other.com", Path: "/static/x.js", StatusCode: 200},
@@ -962,7 +1046,7 @@ func TestGormMigrationRange(t *testing.T) {
 		t.Fatalf("empty user MigrationRange = %s ~ %s, want zero", uaFrom, uaTo)
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	if err := s.BatchInsertNodeAccessLogs(ctx, []analyticsmodel.NodeAccessLog{
 		{ID: 1, NodeID: "n1", LoggedAt: now.Add(-time.Hour)},
 		{ID: 2, NodeID: "n1", LoggedAt: now},
@@ -1017,9 +1101,6 @@ func TestGormWriteMethodsFreezeDuringMigration(t *testing.T) {
 		name string
 		fn   func() error
 	}{
-		{"InsertBatch", func() error {
-			return s.InsertBatch(ctx, []*model.OpenFlareAccessLog{{NodeID: "n1", LoggedAt: now}})
-		}},
 		{"BatchInsertNodeAccessLogs", func() error {
 			return s.BatchInsertNodeAccessLogs(ctx, []analyticsmodel.NodeAccessLog{{NodeID: "n1", LoggedAt: now}})
 		}},
@@ -1043,7 +1124,7 @@ func TestGormWriteMethodsFreezeDuringMigration(t *testing.T) {
 	}
 }
 
-// TestGormListTrafficHourly 验证 ListTrafficHourly 从原始访问日志按小时实时聚合：
+// TestGormListTrafficHourly 验证 ListTrafficHourly 按小时读取持久化汇总：
 // request_count=COUNT(*)、error_count=5xx、unique_visitor_count 恒 0，按 hour/node 升序。
 func TestGormListTrafficHourly(t *testing.T) {
 	ResetForTest()
@@ -1094,7 +1175,7 @@ func TestGormListTrafficHourly(t *testing.T) {
 	}
 }
 
-// TestGormListAccessLogHourly 验证 ListAccessLogHourly 按 node/hour/host 实时聚合：
+// TestGormListAccessLogHourly 验证 ListAccessLogHourly 按 node/hour/host 聚合：
 // request_count、error_count(5xx)、bytes_sent/request_length 求和，与 CH of_access_log_hourly 字段对齐。
 func TestGormListAccessLogHourly(t *testing.T) {
 	ResetForTest()
@@ -1108,9 +1189,22 @@ func TestGormListAccessLogHourly(t *testing.T) {
 		{ID: 3, NodeID: "n1", LoggedAt: base.Add(20 * time.Minute), Host: "b.example.com", StatusCode: 404, BytesSent: 300, RequestLength: 30},
 		{ID: 4, NodeID: "n1", LoggedAt: base.Add(time.Hour), Host: "a.example.com", StatusCode: 200, BytesSent: 400, RequestLength: 40},
 		{ID: 5, NodeID: "n2", LoggedAt: base, Host: "c.example.com", StatusCode: 200, BytesSent: 999, RequestLength: 99},
+		{ID: 6, NodeID: "n1", LoggedAt: base.Add(45 * time.Minute), Host: "a.example.com", StatusCode: 502, BytesSent: 50, RequestLength: 5},
 	}
-	if err := s.BatchInsertNodeAccessLogs(ctx, rows); err != nil {
-		t.Fatalf("insert: %v", err)
+	// Aggregate the first host within one batch, then increment it in another.
+	for _, batch := range [][]analyticsmodel.NodeAccessLog{rows[:5], rows[5:]} {
+		if err := s.BatchInsertNodeAccessLogs(ctx, batch); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+
+	// With no imported history, local ownership must match the totals.
+	var mismatches int64
+	err := s.db.Table("of_access_log_hourly").Where(
+		"request_count <> owned_request_count OR error_count <> owned_error_count OR bytes_sent <> owned_bytes_sent OR request_length <> owned_request_length",
+	).Count(&mismatches).Error
+	if err != nil || mismatches != 0 {
+		t.Fatalf("local counters: %d mismatches, err=%v", mismatches, err)
 	}
 
 	got, err := s.ListAccessLogHourly(ctx, "n1", base)
@@ -1121,7 +1215,7 @@ func TestGormListAccessLogHourly(t *testing.T) {
 		t.Fatalf("got %d rows, want 3: %+v", len(got), got)
 	}
 	want := []analyticsmodel.AccessLogHourly{
-		{NodeID: "n1", Hour: base, Host: "a.example.com", RequestCount: 2, ErrorCount: 1, BytesSent: 300, RequestLength: 30},
+		{NodeID: "n1", Hour: base, Host: "a.example.com", RequestCount: 3, ErrorCount: 2, BytesSent: 350, RequestLength: 35},
 		{NodeID: "n1", Hour: base, Host: "b.example.com", RequestCount: 1, ErrorCount: 0, BytesSent: 300, RequestLength: 30},
 		{NodeID: "n1", Hour: base.Add(time.Hour), Host: "a.example.com", RequestCount: 1, ErrorCount: 0, BytesSent: 400, RequestLength: 40},
 	}
@@ -1147,73 +1241,6 @@ func TestGormListAccessLogHourly(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Fatalf("none = %d rows, want 0", len(none))
-	}
-}
-
-// TestGormListMetricHourly 验证 ListMetricHourly 从 of_node_metric_snapshots 实时聚合，
-// 对齐 CH raw 兜底口径：avg cpu/memory、每节点相邻采样计数器增量（负增量按 0）、reported_nodes。
-func TestGormListMetricHourly(t *testing.T) {
-	ResetForTest()
-	SetConfigReader(func(_ context.Context, _ string) (string, error) { return "", nil })
-	s := newTestGormStoreWithModels(t, &analyticsmodel.NodeMetricSnapshot{})
-	ctx := context.Background()
-	base := time.Now().UTC().Truncate(time.Hour)
-	snapshots := []analyticsmodel.NodeMetricSnapshot{
-		{ID: 1, NodeID: "n1", CapturedAt: base, CPUUsagePercent: 10, MemoryUsedBytes: 100, MemoryTotalBytes: 200, NetworkRxBytes: 1000},
-		{ID: 2, NodeID: "n1", CapturedAt: base.Add(30 * time.Minute), CPUUsagePercent: 20, MemoryUsedBytes: 100, MemoryTotalBytes: 200, NetworkRxBytes: 1050},
-		{ID: 3, NodeID: "n1", CapturedAt: base.Add(90 * time.Minute), CPUUsagePercent: 30, MemoryUsedBytes: 50, MemoryTotalBytes: 100, NetworkRxBytes: 1100},
-		{ID: 4, NodeID: "n2", CapturedAt: base, CPUUsagePercent: 40, MemoryUsedBytes: 0, MemoryTotalBytes: 0, NetworkRxBytes: 2000},
-		{ID: 5, NodeID: "n2", CapturedAt: base.Add(30 * time.Minute), CPUUsagePercent: 60, MemoryUsedBytes: 80, MemoryTotalBytes: 100, NetworkRxBytes: 1900},
-	}
-	if err := s.BatchInsertNodeMetricSnapshots(ctx, snapshots); err != nil {
-		t.Fatalf("insert snapshots: %v", err)
-	}
-
-	got, err := s.ListMetricHourly(ctx, "", base)
-	if err != nil {
-		t.Fatalf("list metric hourly: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("got %d hours, want 2: %+v", len(got), got)
-	}
-	h0, h1 := got[0], got[1]
-	if !h0.Hour.Equal(base) || !h1.Hour.Equal(base.Add(time.Hour)) {
-		t.Fatalf("hours = %v / %v, want base / base+1h", h0.Hour, h1.Hour)
-	}
-	// h0: cpu avg=(10+20+40+60)/4=32.5；mem avg=(50+50+0+80)/4=45；
-	// rx 增量：n1 首条 0 + 50；n2 首条 0 + 负增量 0 → 50；reported_nodes=2。
-	assertFloat(t, "h0 cpu", h0.AverageCPUUsagePercent, 32.5)
-	assertFloat(t, "h0 mem", h0.AverageMemoryUsagePercent, 45)
-	if h0.NetworkRxBytes != 50 || h0.ReportedNodes != 2 {
-		t.Errorf("h0 = rx %d nodes %d, want 50/2", h0.NetworkRxBytes, h0.ReportedNodes)
-	}
-	// h1: n1 单节点 cpu=30 mem=50，rx 增量 1100-1050=50。
-	assertFloat(t, "h1 cpu", h1.AverageCPUUsagePercent, 30)
-	assertFloat(t, "h1 mem", h1.AverageMemoryUsagePercent, 50)
-	if h1.NetworkRxBytes != 50 || h1.ReportedNodes != 1 {
-		t.Errorf("h1 = rx %d nodes %d, want 50/1", h1.NetworkRxBytes, h1.ReportedNodes)
-	}
-
-	// nodeID 过滤：仅 n1 → h0 avg cpu=15、mem=50、rx=50、nodes=1。
-	n1, err := s.ListMetricHourly(ctx, "n1", base)
-	if err != nil {
-		t.Fatalf("list metric hourly n1: %v", err)
-	}
-	if len(n1) != 2 {
-		t.Fatalf("n1 got %d hours, want 2", len(n1))
-	}
-	assertFloat(t, "n1 h0 cpu", n1[0].AverageCPUUsagePercent, 15)
-	assertFloat(t, "n1 h0 mem", n1[0].AverageMemoryUsagePercent, 50)
-	if n1[0].NetworkRxBytes != 50 || n1[0].ReportedNodes != 1 {
-		t.Errorf("n1 h0 = rx %d nodes %d, want 50/1", n1[0].NetworkRxBytes, n1[0].ReportedNodes)
-	}
-}
-
-func assertFloat(t *testing.T, name string, got, want float64) {
-	t.Helper()
-	eps := 1e-6
-	if got < want-eps || got > want+eps {
-		t.Errorf("%s = %v, want %v", name, got, want)
 	}
 }
 

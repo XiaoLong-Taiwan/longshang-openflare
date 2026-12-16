@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,7 +113,7 @@ func TestCHUserAccessLogBatchInsert_UsesModelBatchSQL(t *testing.T) {
 	t.Cleanup(func() { db.SetChConnForTest(nil) })
 
 	s := newClickHouseUserAccessLogStore()
-	createdAt := time.Now().UTC()
+	createdAt := time.Date(2026, time.December, 11, 8, 0, 0, 123456000, time.FixedZone("UTC+8", 8*3600))
 	err := s.BatchInsert(ctx, []analyticsmodel.UserAccessLog{
 		{
 			ID:        1,
@@ -133,6 +134,7 @@ func TestCHUserAccessLogBatchInsert_UsesModelBatchSQL(t *testing.T) {
 	assert.True(t, mockBatch.sendCalled)
 	require.Len(t, mockBatch.rows, 1)
 	assert.Equal(t, uint64(42), mockBatch.rows[0][1])
+	assert.Equal(t, createdAt.UTC(), mockBatch.rows[0][9])
 }
 
 type chMockConn struct {
@@ -194,7 +196,7 @@ type chMockBatch struct {
 func (m *chMockBatch) Abort() error { return nil }
 
 func (m *chMockBatch) Append(v ...any) error {
-	m.rows = append(m.rows, v)
+	m.rows = append(m.rows, slices.Clone(v))
 	return nil
 }
 

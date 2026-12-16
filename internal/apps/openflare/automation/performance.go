@@ -5,10 +5,47 @@ package automation
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/performance"
 )
+
+// PerformanceUpdateBody defines partial or full updates for an Edge performance policy.
+type PerformanceUpdateBody struct {
+	// Updated display name (1 to 100 characters); omit to keep existing name.
+	Name *string `json:"name,omitempty" minLength:"1" maxLength:"100"`
+	// Partial or complete parameter map keyed by keys from openflare_performance_list; omitted keys retain current values.
+	Settings map[string]any `json:"settings,omitempty" swaggertype:"object"`
+}
+
+// PerformanceAssignBody replaces the edge nodes assigned to a performance policy.
+type PerformanceAssignBody struct {
+	// Edge node registration identifiers (node_id values from openflare_node_list).
+	NodeIDs []string `json:"node_ids" binding:"required"`
+}
+
+// PerformancePolicySaved confirms an updated performance policy.
+type PerformancePolicySaved struct {
+	Policy PerformancePolicy `json:"policy"`
+	State  string            `json:"state"`
+}
+
+// PerformancePolicyAssigned confirms node assignment updates for a performance policy.
+type PerformancePolicyAssigned struct {
+	PolicyID string   `json:"policy_id"`
+	NodeIDs  []string `json:"node_ids"`
+	State    string   `json:"state"`
+}
+
+func registerPerformanceBindings(handlers map[string]operationFunc) {
+	handlers["openflare_performance_list"] = listPerformance
+	handlers["openflare_performance_update"] = updatePerformance
+	handlers["openflare_performance_assign"] = assignPerformance
+}
 
 // PerformancePolicy identifies a saved policy and its effective values.
 type PerformancePolicy struct {
@@ -44,25 +81,9 @@ type PerformanceList struct {
 	Parameters []PerformanceParameter `json:"parameters"`
 }
 
-// PerformanceWriteResult identifies the tuning value saved on the controller.
-type PerformanceWriteResult struct {
-	PolicyID string `json:"policy_id"`
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	State    string `json:"state"`
-}
-
-// SetPerformanceBody updates one parameter.
-type SetPerformanceBody struct {
-	// Exact parameter key from openflare_performance_list, not a display label.
-	Key string `json:"key" binding:"required" maxLength:"128"`
-	// Text representation: a decimal integer within min/max, true/false for a boolean, or an exact choice. Follow the metadata returned by openflare_performance_list.
-	Value string `json:"value" binding:"required" maxLength:"128"`
-}
-
 // @ID openflare_performance_list
-// @Summary List OpenFlare Edge performance policies and parameter definitions
-// @Description Read policy IDs, effective values, affected nodes, and parameter types, defaults, ranges or choices. Nodes without an explicit policy inherit the policy marked is_default.
+// @Summary List OpenFlare Edge performance policies, nodes, and parameter constraints
+// @Description Return existing performance policies, node assignments, and allowed tuning parameters before updating a policy.
 // @Tags automation
 // @Produce json
 // @Security AutomationBearer
@@ -99,30 +120,109 @@ func listPerformance(ctx context.Context, _ identity, _ map[string]string) (any,
 	return result, nil
 }
 
-// @ID openflare_performance_set
-// @Summary Change one OpenFlare Edge performance policy parameter
-// @Description Update exactly one parameter of an existing policy and preserve all others. Use openflare_performance_list to identify the policy, affected nodes, and valid values. Editing the default policy affects every unassigned OpenFlare Edge node. The result confirms controller storage, not node application.
+func mapPerformanceSettings(settings map[string]any) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(settings))
+	for k, v := range settings {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = raw
+	}
+	return out, nil
+}
+
+// @ID openflare_performance_update
+// @Summary Partially update an OpenFlare Edge performance policy
+// @Description Rename or override any subset of performance parameters on an existing policy while preserving omitted parameters. Editing the default policy affects every unassigned OpenFlare Edge node.
 // @Tags automation
 // @Accept json
 // @Produce json
 // @Security AutomationBearer
 // @Param policy_id path string true "Performance policy record ID from openflare_performance_list"
-// @Param body body SetPerformanceBody true "One parameter key and value"
-// @Success 200 {object} OperationResponse{data=PerformanceWriteResult}
+// @Param body body PerformanceUpdateBody true "Partial performance policy update"
+// @Success 200 {object} OperationResponse{data=PerformancePolicySaved}
 // @Failure 400,401,403,404,409,500 {object} OperationResponse
-// @x-automation {"cli":"performance set","scope":"performance:write","effect":"write","parameters":{"policy_id":{"pattern":"^[1-9][0-9]{0,18}$"}}}
-// @Router /api/v1/automation/performance/{policy_id}/parameter [patch]
-func setPerformance(ctx context.Context, _ identity, input map[string]string) (any, *operationError) {
+// @x-automation {"cli":"performance update","scope":"performance:write","effect":"write","parameters":{"policy_id":{"pattern":"^[1-9][0-9]{0,18}$"}}}
+// @Router /api/v1/automation/performance/{policy_id} [patch]
+func updatePerformance(ctx context.Context, _ identity, input map[string]string) (any, *operationError) {
 	id, err := recordID(input, "policy_id")
 	if err != nil {
 		return nil, invalidArguments(err)
 	}
-	value, err := performance.SetParameter(ctx, id, input["key"], input["value"])
+	var body PerformanceUpdateBody
+	if err := decodeBodyFields("openflare_performance_update", input, &body); err != nil {
+		return nil, invalidArguments(err)
+	}
+	if body.Name == nil && len(body.Settings) == 0 {
+		return nil, invalidArguments(errors.New("name or settings must be provided"))
+	}
+	list, err := performance.ListPolicies(ctx)
+	if err != nil {
+		return nil, operationFailed(ctx, "load performance policy", err)
+	}
+	var target *performance.PolicyView
+	for i := range list.Policies {
+		if list.Policies[i].ID == id {
+			target = &list.Policies[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, &operationError{http.StatusNotFound, errCodeNotFound, "Performance policy not found."}
+	}
+	name := target.Name
+	if body.Name != nil {
+		name = *body.Name
+	}
+	merged := maps.Clone(target.Settings)
+	if merged == nil {
+		merged = make(map[string]any, len(body.Settings))
+	}
+	for k, v := range body.Settings {
+		merged[k] = v
+	}
+	settingsMap, err := mapPerformanceSettings(merged)
+	if err != nil {
+		return nil, invalidArguments(err)
+	}
+	updated, err := performance.SavePolicy(ctx, id, performance.PolicyRequest{Name: name, Settings: settingsMap})
 	if performance.IsInvalidPolicy(err) {
 		return nil, invalidArguments(err)
 	}
 	if err != nil {
-		return nil, resourceFailure(ctx, "set performance parameter", err)
+		return nil, resourceFailure(ctx, "update performance policy", err)
 	}
-	return PerformanceWriteResult{PolicyID: decimalID(id), Key: input["key"], Value: fmt.Sprint(value), State: savedState}, nil
+	return PerformancePolicySaved{
+		Policy: PerformancePolicy{PolicyID: decimalID(updated.ID), Name: updated.Name, Default: updated.IsDefault, Settings: updated.Settings},
+		State:  savedState,
+	}, nil
+}
+
+// @ID openflare_performance_assign
+// @Summary Assign an Edge performance policy to edge nodes
+// @Description Replace the set of edge nodes explicitly bound to a non-default performance policy.
+// @Tags automation
+// @Accept json
+// @Produce json
+// @Security AutomationBearer
+// @Param policy_id path string true "Performance policy record ID from openflare_performance_list"
+// @Param body body PerformanceAssignBody true "Selected edge node IDs"
+// @Success 200 {object} OperationResponse{data=PerformancePolicyAssigned}
+// @Failure 400,401,403,404,409,500 {object} OperationResponse
+// @x-automation {"cli":"performance assign","scope":"performance:write","effect":"write","parameters":{"policy_id":{"pattern":"^[1-9][0-9]{0,18}$"},"node_ids":{"minItems":0,"maxItems":1000}}}
+// @Router /api/v1/automation/performance/{policy_id}/assign [post]
+func assignPerformance(ctx context.Context, _ identity, input map[string]string) (any, *operationError) {
+	id, err := recordID(input, "policy_id")
+	if err != nil {
+		return nil, invalidArguments(err)
+	}
+	var body PerformanceAssignBody
+	if err := decodeBodyFields("openflare_performance_assign", input, &body); err != nil {
+		return nil, invalidArguments(err)
+	}
+	if err := performance.AssignPolicy(ctx, id, body.NodeIDs); err != nil {
+		return nil, resourceFailure(ctx, "assign performance policy", err)
+	}
+	return PerformancePolicyAssigned{PolicyID: decimalID(id), NodeIDs: body.NodeIDs, State: savedState}, nil
 }

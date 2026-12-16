@@ -13,8 +13,8 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/model"
 
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/glebarez/sqlite"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"github.com/stretchr/testify/assert"
@@ -491,11 +491,6 @@ func TestCleanupTaskExecutionLogs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), count, "CleanupTaskExecutionLogs(%s) should keep retained log", taskID)
 	}
-}
-
-func TestTaskExecutionTableName(t *testing.T) {
-	execution := model.TaskExecution{}
-	assert.Equal(t, "w_task_executions", execution.TableName())
 }
 
 func createTaskExecutionForCleanup(t *testing.T, ctx context.Context, taskID string, taskType string, status model.TaskExecutionStatus, createdAt time.Time) {

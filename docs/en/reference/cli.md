@@ -4,6 +4,8 @@ Command-line flags, subcommands, build targets, and quality gate commands for `o
 
 > All commands run at the **repository root** unless noted otherwise.
 
+To build the server and CLI, use the Go version specified in `go.mod` or a newer version. CI and Docker read that version automatically and may need to download the toolchain on the first build.
+
 ---
 
 ## Control Plane Service (`openflare-server`)
@@ -105,17 +107,7 @@ openflare-edge attack-rule-catalog
 openflare-edge probe-worker --idle-timeout-secs 300
 ```
 
-`openflare-edge run` flag details:
-
-| Flag | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--server-url` | `string` | yes | none | OpenFlare control-plane URL |
-| `--token-type` | `string` | no | `discovery` | Auth token type: `discovery` for initial enrollment; `node` for dedicated node credential |
-| `--token-file` | `path` | yes | none | Local path to auth token file |
-| `--state-dir` | `path` | yes | none | Persistent storage and snapshot state directory (e.g. `/var/lib/openflare-edge`) |
-| `--http-listen` | `string` | no | `127.0.0.1:8080` | HTTP listening socket (`0.0.0.0:80` in systemd services) |
-| `--tls-listen` | `string` | no | empty | HTTPS/TLS listening socket (`0.0.0.0:443` in systemd services) |
-| `--upgrade` | `bool` | no | `false` | Upgrade mode; requires restoring existing active snapshot |
+All `openflare-edge run` flags, defaults, and container environment variable mappings are listed in [Configuration Reference](./configuration.md#openflare-edge-flags--env-vars).
 
 ### 2. Build, Lint, and Test Targets
 
@@ -213,8 +205,8 @@ make code-check
 ```
 
 Executes verification steps in order:
-1. **Architectural Guard**: Validates that `internal/model` does not import `db.DB` or Redis;
-2. **Attack Rule IDs**: Checks WAF rule ID consistency;
+1. **Architectural Guard**: Validates that `internal/model` does not import `db.DB` or Redis, then runs the `internal/controlplane` dependency DAG test and the `logstore` backend import test;
+2. **Contract Consistency**: Checks WAF attack rule ID metadata and validates the automation operation catalog against the contract;
 3. **Go Linter**: Runs `golangci-lint run`;
 4. **Frontend Checks**: Verifies PoW asset consistency, validates i18n fragment completeness, runs TypeScript check (`tsc --noEmit`), and executes ESLint with zero-warning tolerance.
 
@@ -222,14 +214,7 @@ Executes verification steps in order:
 
 ## Swagger Specification Generation
 
-Whenever API annotations change, regenerate OpenAPI / Swagger specs:
-
-```bash
-make swagger
-# Output files: api/swagger/swagger.json, api/swagger/swagger.yaml
-```
-
-Interactive console in non-production environments: `http://localhost:3000/api/swagger/index.html`.
+The regeneration command and the conditions for enabling the online Swagger UI are documented in [API and Protocol Reference](./api.md#specification-files-and-interactive-console).
 
 ---
 

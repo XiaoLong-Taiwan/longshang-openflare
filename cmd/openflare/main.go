@@ -58,10 +58,12 @@ func rootCommand() *cobra.Command {
 	options.profile = defaultProfile
 	root.PersistentFlags().StringVar(&options.output, "output", jsonOutput, "Output format (json)")
 	operations := automationcontract.Operations()
-	for _, operation := range operations {
-		registerOperation(root, options, operation)
-	}
 	root.AddCommand(authCommand(options), catalogCommand(options, operations), computeCommand())
+	for _, operation := range operations {
+		if operation.SupportsCLI() {
+			registerOperation(root, options, operation)
+		}
+	}
 	return root
 }
 
@@ -208,7 +210,7 @@ func catalogCommand(options *cliOptions, operations []automationcontract.Operati
 		Use: "describe OPERATION_ID", Short: "Describe a local operation contract", Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			for _, operation := range operations {
-				if operation.ID == args[0] {
+				if operation.ID == args[0] && operation.SupportsCLI() {
 					return json.NewEncoder(command.OutOrStdout()).Encode(operation)
 				}
 			}

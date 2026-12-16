@@ -19,7 +19,7 @@ OpenFlare targets teams operating clusters of OpenFlare Edge proxy nodes and Ope
 | --- | --- | --- |
 | **Reverse proxy routing** | Proxy routes (`of_proxy_routes`) aggregate domains, upstreams, rate limits, and caching | [Configure a reverse proxy](../guide/proxy-config.md) |
 | **Origin error pages** | Serves built-in or custom HTML on configured error status codes while preserving the HTTP status | [Origin Error Page Design](./origin-error-page.md) |
-| **Edge cache** | Node-local TinyUFO memory/disk cache gated by static extensions and origin response headers | [Edge Cache Strategy Design](./edge-cache-design.md) |
+| **Edge cache** | Memory hot tier and disk segments share the OFC quota; Pages bodies and public HTTP responses can be shared among eligible public Edge nodes | [Edge Cache Strategy Design](./edge-cache-design.md) |
 | **Zones & domains** | Registrable root domains group explicit and wildcard hostnames with route and cert bindings | [Zone & Domain Resource Design](./zone-design.md) |
 | **Multi-provider DNS & SmartDNS** | Manages Cloudflare, Alibaba Cloud DNS, and Tencent Cloud DNSPod accounts, failover groups, and standalone `openflare-dns` servers | [Multi-Provider DNS Pointing & Failover Design](./cloudflare-pointing.md) / [SmartDNS System Architecture Design](./smartdns-design.md) |
 | **Network intelligence & quality** | Combines multi-source GeoIP/ASN/BGP intelligence, passive `TCP_INFO`, isolated probes, an adaptive matrix, and a five-tier predictor | [Network Intelligence and Link Quality Architecture](./network-quality-design.md) |
@@ -30,13 +30,21 @@ OpenFlare targets teams operating clusters of OpenFlare Edge proxy nodes and Ope
 | **Observability & log storage** | Treats access logs as the single traffic truth and routes telemetry through `logstore` (PostgreSQL / SQLite / ClickHouse) | [Edge Observability and Traffic Analytics Architecture](./observability-design.md) / [Log Store Decoupling](./logstore.md) |
 | **Runtime i18n** | Console supports `zh-CN` / `en` / `ru` (`NEXT_LOCALE` precedence); operational logs stay in English | [Runtime Language and Internationalization](./log-language.md) |
 
+## Other Design Documents
+
+Implementation-detail documents not covered by the table above:
+
+* **Core architecture**: [System Architecture](./architecture.md)
+* **Observability and integrations**: [Edge Reporting Protocol and Observability Data Model](./observability-data-model.md) · [Uptime Kuma Sync Design](./kuma-design.md)
+* **Login security**: [Login CAPTCHA Design](./login-captcha.md)
+
 ## Core Product Boundaries & Constraints
 
 Contributors must adhere to these architectural boundaries:
 
 ### 1. Site Routing & Upstream Constraints
 * **Single-site policy sharing**: One route binds multiple hostnames that share upstream, rate-limit, and cache policies; per-hostname overrides within one route are not supported.
-* **Mutually exclusive upstreams**: A route targets exactly one upstream mode: `direct`, `tunnel`, or `pages`.
+* **Mutually exclusive upstreams**: A route targets exactly one upstream mode: `direct`, `tunnel`, `pages`, or `compute`.
 * **Direct upstream restrictions**: Direct upstreams accept only `http://` or `https://` targets; multi-origin entries allow plain `scheme://host[:port]` values without paths.
 
 ### 2. WAF Security Boundaries

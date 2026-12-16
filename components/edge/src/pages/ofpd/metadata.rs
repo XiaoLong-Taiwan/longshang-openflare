@@ -1,10 +1,9 @@
 use super::{
     format::{Digest, Span},
     origin::Origin,
-    Release,
+    ReadSource, Release,
 };
-use crate::ofc;
-use crate::ofc::peer::{Kind, Part, RegionalCache};
+use openflare_ofc::peer::{Kind, Part, RegionalCache};
 use anyhow::Result;
 use bytes::Bytes;
 use lru::LruCache;
@@ -22,7 +21,14 @@ const MAX_PENDING: usize = 64;
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Key(u64, Digest, u64, u32);
 
-type Fetch = OnceCell<Result<Bytes, Arc<str>>>;
+#[derive(Clone, Copy)]
+enum FetchSource {
+    Local,
+    Peer,
+    Origin,
+}
+
+type Fetch = OnceCell<Result<(Bytes, FetchSource), Arc<str>>>;
 
 pub(super) struct Metadata {
     cache: Mutex<Cache>,
@@ -53,7 +59,7 @@ impl Metadata {
         release: &Release,
         span: Span,
         regional: Option<&RegionalCache>,
-        cache: &ofc::Cache,
+        source: Option<&ReadSource>,
     ) -> Result<Bytes> {
         let key = Key(release.project_id, span.digest, span.offset, span.size);
         if let Some(bytes) = self.get(&key) {
@@ -63,15 +69,11 @@ impl Metadata {
         let result = fetch
             .get_or_init(|| async {
                 if let Some(bytes) = self.get(&key) {
-                    return Ok(bytes);
+                    return Ok((bytes, FetchSource::Local));
                 }
                 let object = release.peer_object(Kind::Index).ok();
-                let mut cached = match object {
-                    Some(object) => read_archive(cache, object.artifact, span).await,
-                    None => None,
-                };
-                if let Some((regional, object)) = regional.zip(object).filter(|_| cached.is_none())
-                {
+                let mut cached = None;
+                if let Some((regional, object)) = regional.zip(object) {
                     let part = Part {
                         position: span.offset,
                         length: span.size,
@@ -81,19 +83,32 @@ impl Metadata {
                         .fetch(object, &[part], 1, |_, bytes| cached = Some(bytes))
                         .await;
                 }
-                let bytes = match cached {
-                    Some(bytes) => bytes,
-                    None => origin
-                        .metadata(release, span)
-                        .await
-                        .map_err(|error| Arc::<str>::from(error.to_string()))?,
+                let (bytes, fetched_from) = match cached {
+                    Some(bytes) => (bytes, FetchSource::Peer),
+                    None => (
+                        origin
+                            .metadata(release, span)
+                            .await
+                            .map_err(|error| Arc::<str>::from(error.to_string()))?,
+                        FetchSource::Origin,
+                    ),
                 };
                 self.insert(key, bytes.clone());
-                Ok(bytes)
+                Ok((bytes, fetched_from))
             })
             .await;
+        self.clear_pending(&key, &fetch);
         match result {
-            Ok(bytes) => Ok(bytes.clone()),
+            Ok((bytes, fetched_from)) => {
+                if let Some(tracker) = source {
+                    match fetched_from {
+                        FetchSource::Local => {}
+                        FetchSource::Peer => tracker.mark_peer(),
+                        FetchSource::Origin => tracker.mark_origin(),
+                    }
+                }
+                Ok(bytes.clone())
+            }
             Err(error) => Err(anyhow::anyhow!("{error}")),
         }
     }
@@ -120,6 +135,19 @@ impl Metadata {
         let fetch = Arc::new(OnceCell::new());
         pending.insert(key, Arc::downgrade(&fetch));
         Ok(fetch)
+    }
+
+    fn clear_pending(&self, key: &Key, fetch: &Arc<Fetch>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .expect("OFPD metadata pending lock poisoned");
+        if pending
+            .get(key)
+            .is_some_and(|weak| weak.as_ptr() == Arc::as_ptr(fetch))
+        {
+            pending.remove(key);
+        }
     }
 
     fn get(&self, key: &Key) -> Option<Bytes> {
@@ -154,11 +182,34 @@ impl Metadata {
     }
 }
 
-pub(super) async fn read_archive(cache: &ofc::Cache, digest: Digest, span: Span) -> Option<Bytes> {
-    let bytes = cache.read_archive(digest, span.offset, span.size).await?;
-    if let Err(error) = span.verify(&bytes) {
-        tracing::warn!(%error, "OFPD archive index verification failed");
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_metadata_fetch_is_removed_from_pending_so_retries_recover() {
+        let meta = Metadata::default();
+        let key = Key(7, [3u8; 32], 100, 64);
+
+        let first = meta.join_fetch(key).unwrap();
+        let first_res = first
+            .get_or_init(|| async { Err::<(Bytes, FetchSource), Arc<str>>(Arc::from("transient error")) })
+            .await;
+        assert!(first_res.is_err());
+
+        meta.clear_pending(&key, &first);
+        // Keep `first` alive intentionally to prove cleanup doesn't rely on Weak refcount dropping.
+        let second = meta.join_fetch(key).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let second_res = second
+            .get_or_init(|| async {
+                Ok::<(Bytes, FetchSource), Arc<str>>((
+                    Bytes::from_static(b"recovered"),
+                    FetchSource::Origin,
+                ))
+            })
+            .await;
+        assert_eq!(second_res.as_ref().unwrap().0.as_ref(), b"recovered");
+        drop(first);
     }
-    Some(bytes)
 }

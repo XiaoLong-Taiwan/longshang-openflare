@@ -2,6 +2,9 @@
   "builtinMetadata": {
     "configDescriptions": {
       "edge_trusted_proxy_cidrs": "CIDR доверенных прокси-серверов IPv4/IPv6 (массив JSON)",
+      "intelligence_engine_enabled": "Включить детектор угроз и оценку IP",
+      "request_detail_capture_enabled": "Шифровать и сохранять полные данные запросов при срабатывании защиты (по умолчанию отключено)",
+      "request_detail_retention_days": "Срок хранения новых данных запросов (1–30 дней)",
       "metric_retention_days": "Срок хранения для CPU, показателей памяти, диска и сети (дни, общие для всех баз данных журналов)",
       "log_retention_days_sqlite": "SQLite срок хранения журнала (дней)",
       "log_retention_days_clickhouse": "ClickHouse срок хранения журнала (дней)",
@@ -68,7 +71,6 @@
       "network_quality_enabled": "Включить матрицу качества сети, базы данных разведки и оценку задержек в SmartDNS (по умолчанию отключено)",
       "netintel_data_dir": "Локальный каталог баз данных сетевой разведки (GeoIP, ASN, bgp.tools)",
       "netintel_geoip_source": "Источник загрузки GeoIP/ASN (fyralabs или sapics)",
-      "netintel_bgptools_user_agent": "Заголовок User-Agent при загрузке наборов данных bgp.tools",
       "netintel_caida_enabled": "Включить загрузку графа отношений AS CAIDA в реальном времени (при соблюдении CAIDA AUA)",
       "netintel_auto_probe_enabled": "Включить фоновую автоматическую трассировку с пограничных узлов для матрицы качества"
     },

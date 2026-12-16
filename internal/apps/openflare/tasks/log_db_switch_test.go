@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -23,6 +23,7 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
+	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/logschema"
 )
 
 var logDBSwitchDBSeq int64
@@ -36,6 +37,8 @@ func newLogDBSwitchDB(t *testing.T) *gorm.DB {
 	require.NoError(t, gdb.AutoMigrate(
 		&model.SystemConfig{},
 		&analyticsmodel.NodeAccessLog{},
+		&analyticsmodel.RequestSecurityEvent{},
+		&analyticsmodel.RequestDetail{},
 		&analyticsmodel.NodeMetricSnapshot{},
 		&analyticsmodel.NodePingRecord{},
 		&analyticsmodel.NetworkQualitySample{},
@@ -43,6 +46,7 @@ func newLogDBSwitchDB(t *testing.T) *gorm.DB {
 		&analyticsmodel.ComputeMetricSnapshot{},
 		&analyticsmodel.UserAccessLog{},
 	))
+	logschema.InstallHourSchema(t, gdb)
 	return gdb
 }
 
@@ -75,7 +79,8 @@ func TestCopyAccessLogsPreservesIDs(t *testing.T) {
 		{ID: 202, NodeID: "n2", LoggedAt: now, RemoteAddr: "2.2.2.2", Host: "b.example.com", Path: "/x"},
 		{ID: 303, NodeID: "n1", LoggedAt: now, RemoteAddr: "3.3.3.3", Host: "c.example.com", Path: "/y"},
 	}
-	require.NoError(t, src.AccessLogs.BatchInsertNodeAccessLogs(ctx, rows))
+	require.NoError(t, srcDB.Create(&rows).Error)
+	require.NoError(t, logstore.BeginMigration(ctx))
 
 	require.NoError(t, copyAccessLogs(ctx, src, dst))
 
@@ -311,6 +316,57 @@ func TestExecuteFailureClearsMigrationFlag(t *testing.T) {
 	cfg, err := settings.GetAdminSystemConfigByKey(ctx, model.ConfigKeyLogDBMigration)
 	require.NoError(t, err)
 	assert.Empty(t, cfg.Value)
+}
+
+func TestLogDBSwitchPreservesPendingDetails(t *testing.T) {
+	logstore.ResetForTest()
+	t.Cleanup(logstore.ResetForTest)
+	gdb := newLogDBSwitchDB(t)
+	db.SetDB(gdb)
+	t.Cleanup(func() { db.SetDB(nil) })
+	ctx := t.Context()
+	item := analyticsmodel.RequestDetail{AccessLogID: 51, LoggedAt: time.Now().UTC(), ExpiresAtUnixUs: time.Now().Add(time.Hour).UnixMicro()}
+	require.NoError(t, gdb.Create(&item).Error)
+	err := copyFrozenLogs(ctx, targetSQLite, targetClickHouse)
+	require.ErrorIs(t, err, logstore.ErrRequestDetailsPending)
+	require.ErrorContains(t, err, "source")
+	require.ErrorContains(t, err, "live=true, expired=false")
+	target, err := logstore.BuildForMigration(ctx, targetSQLite)
+	require.NoError(t, err)
+	err = checkSwitchDetails(ctx, target.AccessLogs, true)
+	require.ErrorContains(t, err, "select a clean migrated target")
+	require.NotContains(t, err.Error(), "wait")
+	require.NoError(t, gdb.Model(&item).UpdateColumn("expires_at_unix_us", time.Now().Add(-time.Minute).UnixMicro()).Error)
+	err = checkSwitchDetails(ctx, target.AccessLogs, true)
+	require.ErrorContains(t, err, "live=false, expired=true")
+	require.ErrorContains(t, err, "select a clean migrated target")
+	var count int64
+	require.NoError(t, gdb.Model(&analyticsmodel.RequestDetail{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}
+
+func TestLogDBSwitchStopsBeforeCopyingSubMicrosecondAudit(t *testing.T) {
+	oldDB, oldCH := config.Config.Database.Enabled, config.Config.ClickHouse.Enabled
+	config.Config.Database.Enabled, config.Config.ClickHouse.Enabled = false, true
+	t.Cleanup(func() { config.Config.Database.Enabled, config.Config.ClickHouse.Enabled = oldDB, oldCH })
+	logstore.ResetForTest()
+	t.Cleanup(logstore.ResetForTest)
+	gdb := newLogDBSwitchDB(t)
+	db.SetDB(gdb)
+	t.Cleanup(func() { db.SetDB(nil) })
+	ctx := t.Context()
+	require.NoError(t, settings.SaveOrUpdateSystemConfig(ctx, model.ConfigKeyLogDatabase, targetSQLite))
+	old := analyticsmodel.UserAccessLog{ID: 101, CreatedAt: time.Date(2026, 12, 11, 1, 2, 3, 123456789, time.UTC)}
+	require.NoError(t, gdb.Create(&old).Error)
+
+	_, err := (&LogDBSwitchHandler{}).Execute(ctx, []byte(`{"target":"clickhouse"}`))
+	require.ErrorContains(t, err, "audit time for id 101 cannot be copied to ClickHouse without loss")
+	source, err := currentLogDatabase(ctx)
+	require.NoError(t, err)
+	require.Equal(t, targetSQLite, source)
+	flag, err := settings.GetAdminSystemConfigByKey(ctx, model.ConfigKeyLogDBMigration)
+	require.NoError(t, err)
+	require.Empty(t, flag.Value)
 }
 
 func TestMigrationMarkerObservableThroughCache(t *testing.T) {

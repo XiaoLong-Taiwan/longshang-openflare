@@ -56,7 +56,7 @@ jobs:
           sparse-checkout: |
             LICENSE
             NOTICE
-            components/edge/vendor/owasp-crs/LICENSE
+            components/shared/security/vendor/owasp-crs/LICENSE
             scripts/install-openflare-edge.sh
             scripts/update-openflare-edge.sh
             scripts/uninstall-openflare-edge.sh
@@ -85,8 +85,8 @@ jobs:
             staging="dist/$name"
             mkdir -p "$staging/scripts"
             install -m 0755 "artifacts/edge-binary-${arch}/openflare-edge" "$staging/openflare-edge"
-            cp edge-source/{LICENSE,NOTICE} "$staging/"
-            cp edge-source/components/edge/vendor/owasp-crs/LICENSE "$staging/LICENSE-OWASP-CRS"
+            cp edge-source/LICENSE edge-source/NOTICE "$staging/"
+            cp edge-source/components/shared/security/vendor/owasp-crs/LICENSE "$staging/LICENSE-OWASP-CRS"
             cp edge-source/scripts/{install,update,uninstall}-openflare-edge.sh \
               edge-source/scripts/fetch-agent-geoip-mmdb.sh "$staging/scripts/"
             printf '%s\n' "$VERSION" > "$staging/VERSION"

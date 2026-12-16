@@ -8498,6 +8498,13 @@
             "release_tag": {
               "type": "string"
             },
+            "remote_network_policy": {
+              "enum": [
+                "public",
+                "trusted_internal"
+              ],
+              "type": "string"
+            },
             "remote_url": {
               "type": "string"
             },
@@ -9003,6 +9010,13 @@
               "type": "string"
             },
             "release_tag": {
+              "type": "string"
+            },
+            "remote_network_policy": {
+              "enum": [
+                "public",
+                "trusted_internal"
+              ],
               "type": "string"
             },
             "remote_url": {
@@ -12082,6 +12096,30 @@
         },
         "overview": {
           "properties": {
+            "archived_days": {
+              "description": "ArchivedDays counts only compacted requests. The other fields use event rows.",
+              "items": {
+                "properties": {
+                  "bytes_sent": {
+                    "type": "integer"
+                  },
+                  "day_start": {
+                    "type": "string"
+                  },
+                  "request_count": {
+                    "type": "integer"
+                  },
+                  "request_length": {
+                    "type": "integer"
+                  },
+                  "unique_ip_count": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
             "bucket_minutes": {
               "type": "integer"
             },

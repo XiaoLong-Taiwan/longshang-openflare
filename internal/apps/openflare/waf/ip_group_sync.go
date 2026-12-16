@@ -31,6 +31,7 @@ import (
 )
 
 const (
+	ipGroupSyncSuccess             = "success"
 	maxWAFIPGroupSubscriptionBytes = 2 * 1024 * 1024
 	ipGroupSubscriptionTimeout     = 15 * time.Second
 )
@@ -137,26 +138,126 @@ type ipGroupAutoAccumulator struct {
 	statusCounts     map[int]int
 }
 
-// SyncDueWAFIPGroups syncs all enabled automatic/subscription IP groups that are due.
+// SyncDueWAFIPGroups syncs all enabled automatic/subscription IP groups that are due,
+// and prunes expired members from other enabled custom automatic IP groups.
 func SyncDueWAFIPGroups(ctx context.Context) error {
 	now := time.Now().UTC()
 	groups, err := cpsecurity.ListDueWAFIPGroups(ctx, now)
 	if err != nil {
 		return err
 	}
+	syncedIDs := make(map[uint]struct{}, len(groups))
 	var syncErrs []error
 	for _, group := range groups {
-		if _, err := syncOpenFlareWAFIPGroup(ctx, group, now); err != nil {
+		if group != nil {
+			syncedIDs[group.ID] = struct{}{}
+		}
+		if _, err := syncOpenFlareWAFIPGroup(ctx, group, now); err != nil && !errors.Is(err, ErrIPGroupSyncConflict) {
 			logger.WarnF(ctx, "[OpenFlareWAF] sync due IP group %d (%s) failed: %v", group.ID, group.Name, err)
 			syncErrs = append(syncErrs, fmt.Errorf("sync IP group %d (%s): %w", group.ID, group.Name, err))
 		}
 	}
+	if pruneErr := pruneExpiredAutomaticWAFIPGroups(ctx, now, syncedIDs); pruneErr != nil {
+		syncErrs = append(syncErrs, pruneErr)
+	}
 	return errors.Join(syncErrs...)
+}
+
+func isExtIPExpired(capturedAt time.Time, ttlSeconds int, now time.Time) bool {
+	return ttlSeconds > 0 && !capturedAt.Add(time.Duration(ttlSeconds)*time.Second).After(now)
+}
+
+func pruneExpiredAutomaticWAFIPGroups(ctx context.Context, now time.Time, syncedIDs map[uint]struct{}) error {
+	groups, err := cpsecurity.ListEnabledCustomAutomaticWAFIPGroups(ctx)
+	if err != nil {
+		return err
+	}
+	var pruneErrs []error
+	for _, group := range groups {
+		if group == nil {
+			continue
+		}
+		if _, alreadySynced := syncedIDs[group.ID]; alreadySynced {
+			continue
+		}
+		config, err := parseIPGroupAutoConfig(json.RawMessage(group.AutoConfig))
+		if err != nil {
+			logger.WarnF(ctx, "[OpenFlareWAF] parse auto_config for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
+			continue
+		}
+		if config.TTL <= 0 {
+			continue
+		}
+		existingExtIPs, err := decodeIPGroupExtIPs(group.ExtIPs)
+		if err != nil {
+			logger.WarnF(ctx, "[OpenFlareWAF] decode ext_ips for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
+			continue
+		}
+		activeExtIPs := make([]ipGroupExtIP, 0, len(existingExtIPs))
+		activeSet := make(map[string]struct{}, len(existingExtIPs))
+		expiredSet := make(map[string]struct{})
+		for _, extIP := range existingExtIPs {
+			if !iputil.IsPublicString(extIP.IP) || isExtIPExpired(extIP.CapturedAt, config.TTL, now) {
+				expiredSet[extIP.IP] = struct{}{}
+				continue
+			}
+			activeExtIPs = append(activeExtIPs, extIP)
+			activeSet[extIP.IP] = struct{}{}
+		}
+		if len(activeExtIPs) == len(existingExtIPs) {
+			continue
+		}
+		currentIPs, err := cpsecurity.DecodeWAFIPList(group.IPList)
+		if err != nil {
+			logger.WarnF(ctx, "[OpenFlareWAF] decode ip_list for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
+			continue
+		}
+		remainingIPs := make([]string, 0, len(currentIPs))
+		for _, ip := range currentIPs {
+			if _, expired := expiredSet[ip]; expired {
+				if _, stillActive := activeSet[ip]; !stillActive {
+					continue
+				}
+			}
+			remainingIPs = append(remainingIPs, ip)
+		}
+		normalizedIPs, err := normalizeIPList(remainingIPs)
+		if err != nil {
+			logger.WarnF(ctx, "[OpenFlareWAF] normalize ip_list for IP group %d (%s) during TTL prune failed: %v", group.ID, group.Name, err)
+			continue
+		}
+		extIPsJSON, err := json.Marshal(activeExtIPs)
+		if err != nil {
+			pruneErrs = append(pruneErrs, fmt.Errorf("prune expired IP group %d (%s): %w", group.ID, group.Name, err))
+			continue
+		}
+		ipListJSON, err := json.Marshal(normalizedIPs)
+		if err != nil {
+			pruneErrs = append(pruneErrs, fmt.Errorf("prune expired IP group %d (%s): %w", group.ID, group.Name, err))
+			continue
+		}
+		previousMembers := group.IPList
+		group.IPList = string(ipListJSON)
+		group.ExtIPs = string(extIPsJSON)
+		applied, err := cpsecurity.UpdateWAFIPGroupMembers(ctx, group)
+		if err != nil {
+			logger.WarnF(ctx, "[OpenFlareWAF] persist TTL-pruned members for IP group %d (%s) failed: %v", group.ID, group.Name, err)
+			pruneErrs = append(pruneErrs, fmt.Errorf("prune expired IP group %d (%s): %w", group.ID, group.Name, err))
+			continue
+		}
+		if applied && previousMembers != group.IPList {
+			websocket.NotifyAgentConfigChanged(ctx)
+		}
+	}
+	return errors.Join(pruneErrs...)
 }
 
 func syncOpenFlareWAFIPGroup(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
 	if group == nil {
 		return nil, gorm.ErrRecordNotFound
+	}
+	if group.BuiltinKey == cpsecurity.RiskGroupKey {
+		return syncIPGroupRisk(ctx, group, now)
 	}
 	switch group.Type {
 	case wafIPGroupTypeSubscription:
@@ -169,12 +270,15 @@ func syncOpenFlareWAFIPGroup(ctx context.Context, group *cpsecurity.WAFIPGroup, 
 }
 
 func syncIPGroupSubscription(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
-	content, err := downloadIPGroupSubscription(ctx, group.SubscriptionURL)
+	if group.BuiltinKey != "" && !group.Enabled {
+		return nil, &RuleValidationError{Err: errors.New("enable the official subscription before synchronizing")}
+	}
+	content, err := downloadIPGroupSubscription(ctx, group)
 	if err != nil {
 		recordIPGroupSyncFailure(ctx, group, now, err)
 		return nil, err
 	}
-	ips, err := parseIPGroupSubscription(content, group.SubscriptionFormat, group.SubscriptionMappingRule)
+	ips, err := parseGroupFeed(group, content)
 	if err != nil {
 		recordIPGroupSyncFailure(ctx, group, now, err)
 		return nil, err
@@ -184,27 +288,13 @@ func syncIPGroupSubscription(ctx context.Context, group *cpsecurity.WAFIPGroup, 
 		return nil, err
 	}
 	nextSyncAt := now.Add(time.Duration(group.SyncIntervalMinutes) * time.Minute)
+	previousMembers := group.IPList
 	group.IPList = string(ipListJSON)
 	group.LastSyncedAt = &now
 	group.NextSyncAt = &nextSyncAt
-	group.LastSyncStatus = "success"
+	group.LastSyncStatus = ipGroupSyncSuccess
 	group.LastSyncMessage = fmt.Sprintf("Synchronization completed; %d IP addresses or ranges", len(ips))
-	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
-		return nil, err
-	}
-	websocket.NotifyAgentConfigChanged(ctx)
-	view, err := GetIPGroup(ctx, group.ID)
-	if err != nil {
-		return nil, err
-	}
-	return &IPGroupSyncResult{
-		Group:      *view,
-		IPCount:    len(ips),
-		SyncedAt:   now.Format(time.RFC3339),
-		NextSyncAt: nextSyncAt.Format(time.RFC3339),
-		Status:     group.LastSyncStatus,
-		Message:    group.LastSyncMessage,
-	}, nil
+	return commitIPGroupSync(ctx, group, len(ips), previousMembers != group.IPList)
 }
 
 func syncIPGroupAutomatic(ctx context.Context, group *cpsecurity.WAFIPGroup, now time.Time) (*IPGroupSyncResult, error) {
@@ -222,14 +312,8 @@ func syncIPGroupAutomatic(ctx context.Context, group *cpsecurity.WAFIPGroup, now
 
 	activeExtIPs := make([]ipGroupExtIP, 0, len(existingExtIPs))
 	for _, extIP := range existingExtIPs {
-		if !iputil.IsPublicString(extIP.IP) {
+		if !iputil.IsPublicString(extIP.IP) || isExtIPExpired(extIP.CapturedAt, config.TTL, now) {
 			continue
-		}
-		if config.TTL > 0 {
-			expirationTime := extIP.CapturedAt.Add(time.Duration(config.TTL) * time.Second)
-			if expirationTime.Before(now) {
-				continue
-			}
 		}
 		activeExtIPs = append(activeExtIPs, extIP)
 	}
@@ -275,26 +359,37 @@ func syncIPGroupAutomatic(ctx context.Context, group *cpsecurity.WAFIPGroup, now
 		return nil, err
 	}
 
+	previousMembers := group.IPList
 	nextSyncAt := now.Add(time.Duration(normalizeIPGroupSyncInterval(group.SyncIntervalMinutes)) * time.Minute)
 	group.IPList = string(ipListJSON)
 	group.ExtIPs = string(extIPsJSON)
 	group.LastSyncedAt = &now
 	group.NextSyncAt = &nextSyncAt
-	group.LastSyncStatus = "success"
+	group.LastSyncStatus = ipGroupSyncSuccess
 	group.LastSyncMessage = fmt.Sprintf("Automatic rules completed; matched %d IPs, currently active %d IPs", len(ips), len(finalIPs))
-	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
+	return commitIPGroupSync(ctx, group, len(finalIPs), previousMembers != group.IPList)
+}
+
+func commitIPGroupSync(ctx context.Context, group *cpsecurity.WAFIPGroup, count int, notify bool) (*IPGroupSyncResult, error) {
+	applied, err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group)
+	if err != nil {
 		return nil, err
 	}
-	websocket.NotifyAgentConfigChanged(ctx)
+	if !applied {
+		return nil, ErrIPGroupSyncConflict
+	}
+	if notify {
+		websocket.NotifyAgentConfigChanged(ctx)
+	}
 	view, err := GetIPGroup(ctx, group.ID)
 	if err != nil {
 		return nil, err
 	}
 	return &IPGroupSyncResult{
 		Group:      *view,
-		IPCount:    len(finalIPs),
-		SyncedAt:   now.Format(time.RFC3339),
-		NextSyncAt: nextSyncAt.Format(time.RFC3339),
+		IPCount:    count,
+		SyncedAt:   group.LastSyncedAt.Format(time.RFC3339),
+		NextSyncAt: group.NextSyncAt.Format(time.RFC3339),
 		Status:     group.LastSyncStatus,
 		Message:    group.LastSyncMessage,
 	}, nil
@@ -306,7 +401,7 @@ func recordIPGroupSyncFailure(ctx context.Context, group *cpsecurity.WAFIPGroup,
 	group.NextSyncAt = &nextSyncAt
 	group.LastSyncStatus = "failed"
 	group.LastSyncMessage = syncErr.Error()
-	if err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
+	if _, err := cpsecurity.UpdateWAFIPGroupSyncResult(ctx, group); err != nil {
 		logger.WarnF(ctx, "[OpenFlareWAF] persist sync failure status for IP group %d failed: %v", group.ID, err)
 	}
 }
@@ -422,7 +517,8 @@ func normalizeIPLiteral(value string) (string, bool) {
 
 var ipGroupSubscriptionClient = artifactfetch.NewPublicClient(ipGroupSubscriptionTimeout, true)
 
-func downloadIPGroupSubscription(ctx context.Context, rawURL string) ([]byte, error) {
+func downloadIPGroupSubscription(ctx context.Context, group *cpsecurity.WAFIPGroup) ([]byte, error) {
+	rawURL := group.SubscriptionURL
 	if err := validateSubscriptionURL(rawURL); err != nil {
 		return nil, err
 	}
@@ -433,12 +529,17 @@ func downloadIPGroupSubscription(ctx context.Context, rawURL string) ([]byte, er
 	if req.URL.User != nil || req.URL.Fragment != "" {
 		return nil, errors.New("invalid subscription URL")
 	}
-	resp, err := ipGroupSubscriptionClient.Do(req) //nolint:gosec // transport and redirects only allow public addresses
+	client := *ipGroupSubscriptionClient
+	if group.BuiltinKey != "" {
+		// Provider URLs are pinned by migration; a redirect is a source change.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	resp, err := client.Do(req) //nolint:gosec // transport and redirects only allow public addresses
 	if err != nil {
 		return nil, errors.New("failed to download subscription")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || (group.BuiltinKey != "" && resp.StatusCode != http.StatusOK) {
 		return nil, fmt.Errorf("subscription returned status code %d", resp.StatusCode)
 	}
 	var buffer bytes.Buffer

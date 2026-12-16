@@ -144,7 +144,7 @@ jobs:
           case "$COMPONENT" in
             edge)
               python3 "$component_dir/tests/runtime_smoke.py" "$staging/openflare-edge"
-              cp "$component_dir/vendor/owasp-crs/LICENSE" "$staging/LICENSE-OWASP-CRS"
+              cp "components/shared/security/vendor/owasp-crs/LICENSE" "$staging/LICENSE-OWASP-CRS"
               checksum_files+=(scripts/install-openflare-edge.sh)
               ;;
             dns)

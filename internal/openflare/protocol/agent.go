@@ -5,9 +5,10 @@
 package protocol
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"strings"
 
 	"github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
@@ -231,33 +232,33 @@ type WebSocketConnection interface {
 	Close() error
 }
 
-// OpenrestyStatus constants define OpenResty health status values.
+// EdgeStatus constants define Edge runtime health status values.
 const (
-	OpenrestyStatusHealthy   = "healthy"
-	OpenrestyStatusUnhealthy = "unhealthy"
-	OpenrestyStatusUnknown   = "unknown"
+	EdgeStatusHealthy   = "healthy"
+	EdgeStatusUnhealthy = "unhealthy"
+	EdgeStatusUnknown   = "unknown"
 )
 
-// NodePayload is the agent node registration / heartbeat payload.
-// schema_version 2: host_metrics + edge_health + access_logs facts only (no business pre-aggregation).
-// Agents are destroy/rebuild upgraded; no wire-level compatibility aliases.
+// EdgeSchemaVersion identifies the registration and heartbeat wire format.
+// It is independent of the configuration and on-disk spool formats.
+const EdgeSchemaVersion = 3
+
+// NodePayload is the shared Edge registration and heartbeat report.
 type NodePayload struct {
-	SchemaVersion            int                                `json:"schema_version,omitempty"`
-	NodeID                   string                             `json:"node_id"`
+	SchemaVersion            int                                `json:"schema_version"`
 	Name                     string                             `json:"name"`
 	IP                       string                             `json:"ip"`
 	Version                  string                             `json:"version"`
-	ExtVersion               string                             `json:"ext_version"`
 	CurrentVersion           string                             `json:"current_version"`
 	LatestConfigVersion      string                             `json:"latest_config_version,omitempty"`
 	LastError                string                             `json:"last_error"`
-	OpenrestyStatus          string                             `json:"openresty_status"`
-	OpenrestyMessage         string                             `json:"openresty_message"`
+	EdgeStatus               string                             `json:"edge_status"`
+	EdgeMessage              string                             `json:"edge_message"`
 	Profile                  *NodeSystemProfile                 `json:"profile,omitempty"`
 	HostMetrics              *NodeMetricSnapshot                `json:"host_metrics,omitempty"`
-	EdgeHealth               *NodeEdgeHealth                    `json:"edge_health,omitempty"`
-	AccessLogs               []NodeAccessLog                    `json:"access_logs,omitempty"`
-	Buffered                 []BufferedObservabilityRecord      `json:"buffered,omitempty"`
+	EdgeConnections          *int64                             `json:"edge_connections,omitempty"`
+	AccessLogBatches         []AccessLogBatch                   `json:"access_log_batches"`
+	AccessLogDetails         *AccessLogDetails                  `json:"access_log_details,omitempty" swaggertype:"array,object"` // Optional canonical projections keyed by batch_id and request_id; see the Edge detail contract.
 	HealthEvents             []NodeHealthEvent                  `json:"health_events"`
 	Engine                   string                             `json:"engine,omitempty"`
 	ContractVersion          int                                `json:"contract_version,omitempty"`
@@ -267,7 +268,6 @@ type NodePayload struct {
 	ComputeCapacity          *ComputeCapacity                   `json:"compute_capacity,omitempty"`
 	ComputeMetrics           []analytics.ComputeExecutionSample `json:"compute_metrics,omitempty"`
 	ComputeRoutingSupported  bool                               `json:"compute_routing_supported,omitempty"`
-	ComputeRollingSupported  bool                               `json:"compute_rolling_supported,omitempty"`
 	EdgeUpdateReady          bool                               `json:"edge_update_ready,omitempty"`
 	HostFingerprint          string                             `json:"host_fingerprint,omitempty"`
 	ComputeInvokeSocket      string                             `json:"compute_invoke_socket,omitempty"`
@@ -277,74 +277,55 @@ type NodePayload struct {
 }
 
 // OFCPeerAdvertisement describes the node's local QUIC endpoint and public identity.
+// OFCPeerAdvertisement describes the node's local dual-transport mesh endpoint and public identity.
 type OFCPeerAdvertisement struct {
-	Port                   uint16               `json:"port"`
-	Certificate            string               `json:"certificate"`
-	ProbeSupported         bool                 `json:"probe_supported,omitempty"`
-	TopologySupported      bool                 `json:"topology_supported,omitempty"`
-	TopologyGraphSupported bool                 `json:"topology_graph_supported,omitempty"`
-	ThreeHopSupported      bool                 `json:"three_hop_supported,omitempty"`
-	BackboneSupported      bool                 `json:"backbone_supported,omitempty"`
-	ComputeSupported       bool                 `json:"compute_supported,omitempty"`
-	Links                  []OFCLinkObservation `json:"links,omitempty"`
+	Port             uint16               `json:"port"`
+	GRPCPort         uint16               `json:"grpc_port,omitempty"`
+	Certificate      string               `json:"certificate"`
+	SPFSupported     bool                 `json:"spf_supported,omitempty"`
+	GRPCSupported    bool                 `json:"grpc_supported,omitempty"`
+	QuicV2Supported  bool                 `json:"quic_v2_supported,omitempty"`
+	ComputeSupported bool                 `json:"compute_supported,omitempty"`
+	TunnelSupported  bool                 `json:"tunnel_supported,omitempty"`
+	Links            []OFCLinkObservation `json:"links,omitempty"`
 }
 
-// OFCLinkObservation reports an established QUIC connection and its path counters.
+// OFCLinkObservation reports an observed mesh link RTT sample to a neighbor node.
 type OFCLinkObservation struct {
 	NodeID       string `json:"node_id"`
-	ConnectionID string `json:"connection_id"`
+	ConnectionID string `json:"connection_id,omitempty"`
 	RTTMicros    uint64 `json:"rtt_micros"`
-	SentPackets  uint64 `json:"sent_packets"`
-	LostPackets  uint64 `json:"lost_packets"`
-	Probe        bool   `json:"probe,omitempty"`
-	Staging      bool   `json:"staging,omitempty"`
-	Backbone     bool   `json:"backbone,omitempty"`
+	SentPackets  uint64 `json:"sent_packets,omitempty"`
+	LostPackets  uint64 `json:"lost_packets,omitempty"`
 }
 
-// OFCNeighbor identifies a node authorized for direct OFC reads.
+// OFCNeighbor identifies a node authorized for direct Edge mesh connections.
 type OFCNeighbor struct {
 	NodeID      string `json:"node_id"`
 	Address     string `json:"address"`
 	Certificate string `json:"certificate"`
+	GRPCAddress string `json:"grpc_address,omitempty"`
 }
 
-// OFCTopologyDirectory carries the data neighbors and an optional handover.
-type OFCTopologyDirectory struct {
-	Neighbors []OFCNeighbor `json:"neighbors"`
-	Staging   *OFCNeighbor  `json:"staging,omitempty"`
-	DrainLink string        `json:"drain_link,omitempty"`
-}
-
-// OFCGraphEdge connects two authorized nodes that reported the same live QUIC session.
+// OFCGraphEdge connects two authorized nodes in the quantized mesh LSDB.
 type OFCGraphEdge struct {
 	A              string `json:"a"`
 	B              string `json:"b"`
-	ConnectionID   string `json:"connection_id"`
+	ConnectionID   string `json:"connection_id,omitempty"`
 	RTTMicros      uint64 `json:"rtt_micros"`
-	ValidUntilUnix int64  `json:"valid_until_unix"`
+	ValidUntilUnix int64  `json:"valid_until_unix,omitempty"`
 	ACertificate   string `json:"a_certificate_sha256,omitempty"`
 	BCertificate   string `json:"b_certificate_sha256,omitempty"`
-	Adaptive       bool   `json:"adaptive,omitempty"`
-	TopologyGraph  bool   `json:"topology_graph,omitempty"`
-	ThreeHop       bool   `json:"three_hop,omitempty"`
-	Backbone       bool   `json:"backbone,omitempty"`
-	BackboneRoute  bool   `json:"backbone_route,omitempty"`
+	Cache          bool   `json:"cache,omitempty"`
 	Compute        bool   `json:"compute,omitempty"`
 	Tunnel         bool   `json:"tunnel,omitempty"`
 }
 
-// OFCBackboneGraph carries authenticated link observations and possible cache sources.
-type OFCBackboneGraph struct {
+// MeshLSDB carries the control-plane quantized link-state database for SDN SPF routing.
+type MeshLSDB struct {
+	Version string         `json:"version"`
+	TTLSecs uint64         `json:"ttl_secs"`
 	Edges   []OFCGraphEdge `json:"edges"`
-	Sources []string       `json:"sources"`
-}
-
-// NodeEdgeHealth is an instantaneous OpenResty health snapshot (L2).
-type NodeEdgeHealth struct {
-	CapturedAtUnix int64  `json:"captured_at_unix"`
-	Status         string `json:"status"`
-	Message        string `json:"message"`
-	Connections    int64  `json:"connections"`
 }
 
 // NodeSystemProfile describes the Komari-aligned system profile of a node.
@@ -396,8 +377,112 @@ type NodeMetricSnapshot struct {
 	UptimeSeconds     int64   `json:"uptime_seconds,omitempty"`
 }
 
+// SiteMatch identifies the route selected by the reporting edge, not its owner.
+// The control plane must verify it against that release before attributing a log.
+type SiteMatch struct {
+	RouteID         uint64 `json:"route_id"`
+	ReleaseSequence int64  `json:"release_sequence"`
+	PayloadChecksum string `json:"payload_checksum"`
+}
+
+// ValidLogID checks nonzero 128-bit identifiers from Edge telemetry.
+func ValidLogID(id string) bool {
+	const encodedLength = 32
+	if len(id) != encodedLength || id == "00000000000000000000000000000000" {
+		return false
+	}
+	for _, ch := range id {
+		if ch < '0' || (ch > '9' && ch < 'a') || ch > 'f' {
+			return false
+		}
+	}
+	return true
+}
+
+// AccessLogBatch is an immutable set of Edge log records. Digest is always
+// derived locally from the received object, before enrichment and redaction.
+type AccessLogBatch struct {
+	BatchID  string          `json:"batch_id"`
+	IssuedAt int64           `json:"issued_at"`
+	Logs     []NodeAccessLog `json:"logs"`
+	Digest   string          `json:"-"`
+}
+
+// UnmarshalJSON fingerprints the original batch, including unknown fields.
+// The same frozen batch must retain its digest after a restart or upgrade.
+func (b *AccessLogBatch) UnmarshalJSON(data []byte) error {
+	type wire AccessLogBatch
+	var value wire
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	value.Digest = hex.EncodeToString(digest[:])
+	*b = AccessLogBatch(value)
+	return nil
+}
+
+// DetailCapture is the Edge observation, never proof of a stored attachment.
+// Ignore unsupported or malformed markers without rejecting the entire batch.
+type DetailCapture string
+
+// Detail capture states reported by current Edge nodes.
+const (
+	DetailDisabled    DetailCapture = "disabled"
+	DetailNotObserved DetailCapture = "not_observed"
+	DetailCollected   DetailCapture = "collected"
+	DetailOverLimit   DetailCapture = "over_limit"
+)
+
+// The JSON decoder passes one validated token to UnmarshalJSON. Edge writes
+// plain ASCII markers; let encoding/json handle escaped spellings.
+func accessMarker(data []byte) string {
+	if len(data) < 2 || data[0] != '"' {
+		return ""
+	}
+	if bytes.IndexByte(data, '\\') < 0 {
+		return string(data[1 : len(data)-1])
+	}
+	var value string
+	if json.Unmarshal(data, &value) != nil {
+		return ""
+	}
+	return value
+}
+
+// UnmarshalJSON leaves unrecognized observations in the unknown state.
+func (state *DetailCapture) UnmarshalJSON(data []byte) error {
+	switch candidate := DetailCapture(accessMarker(data)); candidate {
+	case DetailDisabled, DetailNotObserved, DetailCollected, DetailOverLimit:
+		*state = candidate
+	default:
+		*state = ""
+	}
+	return nil
+}
+
+// HTTPMethod is optional on legacy batches. Invalid metadata does not
+// discard the rest of the original request.
+type HTTPMethod string
+
+// UnmarshalJSON prevents custom verbs from becoming free-form log storage.
+func (m *HTTPMethod) UnmarshalJSON(data []byte) error {
+	const maxEncodedMethodBytes = 64
+	if len(data) > maxEncodedMethodBytes {
+		*m = ""
+		return nil
+	}
+	value := accessMarker(data)
+	if value != "" && !analytics.ValidHTTPMethod(value) {
+		value = "OTHER"
+	}
+	*m = HTTPMethod(value)
+	return nil
+}
+
 // NodeAccessLog is an access log entry from agent (L1 business fact).
 type NodeAccessLog struct {
+	RequestID      string    `json:"request_id,omitempty"` // 32 lowercase hex digits, absent on legacy entries.
 	LoggedAtUnix   int64     `json:"logged_at_unix"`
 	RemoteAddr     string    `json:"remote_addr"`
 	Host           string    `json:"host"`
@@ -415,14 +500,15 @@ type NodeAccessLog struct {
 	TCPSegsOut     uint32    `json:"tcp_segs_out,omitempty"`
 	TLSHandshakeMs uint32    `json:"tls_handshake_ms,omitempty"`
 	WAF            *WAFAudit `json:"waf,omitempty"`
-}
 
-// BufferedObservabilityRecord is a buffered observability record (facts only).
-type BufferedObservabilityRecord struct {
-	CapturedAtUnix int64               `json:"captured_at_unix,omitempty"`
-	HostMetrics    *NodeMetricSnapshot `json:"host_metrics,omitempty"`
-	EdgeHealth     *NodeEdgeHealth     `json:"edge_health,omitempty"`
-	AccessLogs     []NodeAccessLog     `json:"access_logs,omitempty"`
+	PeerAddr          string          `json:"peer_addr,omitempty"`
+	ForwardedClientIP bool            `json:"forwarded_client_ip,omitempty"`
+	StartedAtUnixUs   int64           `json:"started_at_unix_us,omitempty"`
+	LoggedAtUnixUs    int64           `json:"logged_at_unix_us,omitempty"`
+	SiteMatch         *SiteMatch      `json:"site_match,omitempty"`
+	Detections        *DetectionBatch `json:"detections,omitempty"`
+	HTTPMethod        HTTPMethod      `json:"http_method,omitempty"`
+	DetailState       DetailCapture   `json:"detail_state,omitempty"`
 }
 
 // NodeHealthEvent represents a node health event.
@@ -442,41 +528,10 @@ type RegisterNodeRequest struct {
 
 // RegisterNodeResponse is the node registration response.
 type RegisterNodeResponse struct {
-	NodeID      string `json:"node_id"`
-	AccessToken string `json:"agent_token"`
-	Name        string `json:"name"`
-}
-
-// MarshalJSON retains access_token for consumers of older server responses.
-func (r RegisterNodeResponse) MarshalJSON() ([]byte, error) {
-	type response RegisterNodeResponse
-	return json.Marshal(struct {
-		response
-		LegacyAccessToken string `json:"access_token"`
-	}{response(r), r.AccessToken})
-}
-
-// UnmarshalJSON accepts either spelling used by released servers.
-func (r *RegisterNodeResponse) UnmarshalJSON(data []byte) error {
-	type response RegisterNodeResponse
-	var decoded struct {
-		response
-		LegacyAccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	canonical := strings.TrimSpace(decoded.AccessToken)
-	legacy := strings.TrimSpace(decoded.LegacyAccessToken)
-	if canonical != "" && legacy != "" && canonical != legacy {
-		return errors.New("registration response contains conflicting agent tokens")
-	}
-	*r = RegisterNodeResponse(decoded.response)
-	r.AccessToken = canonical
-	if canonical == "" {
-		r.AccessToken = legacy
-	}
-	return nil
+	SchemaVersion int    `json:"schema_version"`
+	NodeID        string `json:"node_id"`
+	AccessToken   string `json:"agent_token"`
+	Name          string `json:"name"`
 }
 
 // ActiveConfigResponse is the active configuration response.
@@ -544,6 +599,7 @@ type PagesRetiringRelease struct {
 type PagesOrigin struct {
 	URL       string `json:"url"`
 	ExpiresAt int64  `json:"expires_at"`
+	TTLSec    int64  `json:"ttl_sec,omitempty"`
 }
 
 // PagesOFPDRelease is the last release whose authoritative OFPD was verified.

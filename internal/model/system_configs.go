@@ -73,7 +73,7 @@ const (
 	ConfigKeyUptimeKumaRetryInterval = "uptime_kuma_retry_interval" // UptimeKuma 重试间隔（秒）
 	ConfigKeyUptimeKumaTimeout       = "uptime_kuma_timeout"        // UptimeKuma 超时（秒）
 
-	// OpenResty 配置
+	// 边缘代理全局默认配置
 	ConfigKeyEdgeTrustedProxyCIDRs         = "edge_trusted_proxy_cidrs"           // 可信代理 CIDR JSON 数组
 	ConfigKeyEdgeDefaultLimitConnPerServer = "edge_default_limit_conn_per_server" // 默认站点并发连接
 	ConfigKeyEdgeDefaultLimitConnPerIP     = "edge_default_limit_conn_per_ip"     // 默认单 IP 并发连接
@@ -94,12 +94,11 @@ const (
 	ConfigKeySWOfflineDomains = "sw_offline_domains" // 离线兜底生效域名列表（JSON 数组，空则仅总开关无效）
 
 	// 网络情报库与网络质量探测配置
-	ConfigKeyNetworkQualityEnabled    = "network_quality_enabled"      // 是否启用网络质量矩阵、情报数据集与 SmartDNS 延迟质量分析
-	ConfigKeyNetIntelDataDir          = "netintel_data_dir"            // 网络情报数据库本地存储目录
-	ConfigKeyNetIntelGeoIPSource      = "netintel_geoip_source"        // GeoIP/ASN 数据库下载源（fyralabs 或 sapics）
-	ConfigKeyNetIntelBGPToolsUA       = "netintel_bgptools_user_agent" // 请求 bgp.tools 公开数据接口的 User-Agent
-	ConfigKeyNetIntelCAIDAEnabled     = "netintel_caida_enabled"       // 是否启用运行期 CAIDA AS Relationships 数据集同步
-	ConfigKeyNetIntelAutoProbeEnabled = "netintel_auto_probe_enabled"  // 是否启用边缘节点后台自动路由探测
+	ConfigKeyNetworkQualityEnabled    = "network_quality_enabled"     // 是否启用网络质量矩阵、情报数据集与 SmartDNS 延迟质量分析
+	ConfigKeyNetIntelDataDir          = "netintel_data_dir"           // 网络情报数据库本地存储目录
+	ConfigKeyNetIntelGeoIPSource      = "netintel_geoip_source"       // GeoIP/ASN 数据库下载源（fyralabs 或 sapics）
+	ConfigKeyNetIntelCAIDAEnabled     = "netintel_caida_enabled"      // 是否启用运行期 CAIDA AS Relationships 数据集同步
+	ConfigKeyNetIntelAutoProbeEnabled = "netintel_auto_probe_enabled" // 是否启用边缘节点后台自动路由探测
 
 	// SmartDNS 权威智能解析配置
 	ConfigKeySmartDNSEnabled                 = "smartdns_enabled"                   // SmartDNS 服务总开关
@@ -120,7 +119,12 @@ const (
 	ConfigKeyLogRetentionDaysClickHouse = "log_retention_days_clickhouse" // ClickHouse 日志保留天数
 	// ConfigKeyMetricRetentionDays 性能指标（CPU/内存/磁盘/网络）保留天数，三库共用；
 	// 性能数据价值衰减快，默认短留存（3 天），不随访问日志保留配置。
-	ConfigKeyMetricRetentionDays = "metric_retention_days"
+	ConfigKeyMetricRetentionDays       = "metric_retention_days"
+	ConfigKeyIntelligenceEngineEnabled = "intelligence_engine_enabled"
+	// ConfigKeyRequestDetailCaptureEnabled opts into filtered security-hit attachments.
+	ConfigKeyRequestDetailCaptureEnabled = "request_detail_capture_enabled"
+	// ConfigKeyRequestDetailRetentionDays bounds retention at first acceptance.
+	ConfigKeyRequestDetailRetentionDays = "request_detail_retention_days"
 )
 
 const (

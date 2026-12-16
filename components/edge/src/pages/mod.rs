@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use zip::ZipArchive;
 
@@ -22,6 +24,7 @@ const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 1000;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const RETIRED_RELEASE_DRAIN: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Deserialize)]
 struct ApiResponse<T> {
@@ -84,15 +87,27 @@ pub struct PagesSyncer {
     token: String,
     client: Client,
     pages_dir: PathBuf,
+    block_cache: Arc<openflare_ofc::Cache>,
+    // Cold starts cannot prove when a legacy release was retired. Give all
+    // in-flight readers a fresh drain period, even if its directory is old.
+    started_at: Instant,
 }
 
 impl PagesSyncer {
-    pub fn new(base_url: String, token: String, client: Client, pages_dir: PathBuf) -> Self {
+    pub fn new(
+        base_url: String,
+        token: String,
+        client: Client,
+        pages_dir: PathBuf,
+        block_cache: Arc<openflare_ofc::Cache>,
+    ) -> Self {
         Self {
             base_url,
             token,
             client,
             pages_dir,
+            block_cache,
+            started_at: Instant::now(),
         }
     }
 
@@ -102,19 +117,37 @@ impl PagesSyncer {
         latest: PagesLatest,
         verify_latest: bool,
     ) -> Result<String> {
+        latest.validate(deployment.project_id)?;
         let hash = latest.hash.trim().to_owned();
         let release = self.release_dir(deployment.project_id, &hash);
         if release_ready(&release, &latest, &content_entry(deployment)).await {
             return Ok(hash);
         }
 
+        // A crash can strand archive staging files. Reclaim at most one aged
+        // artifact before reserving space for the next download.
+        let pages = self.pages_dir.clone();
+        let project_id = deployment.project_id;
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            reclaim_legacy_artifact(&pages, project_id, true)
+        }).await? {
+            tracing::warn!(project_id, %error, "could not reclaim abandoned Pages staging");
+        }
+        let directory = release.parent().context("release has a parent")?;
+        tokio::fs::create_dir_all(directory).await?;
+        let cost = usize::try_from(latest.package_size.unsigned_abs()
+            + latest.total_size.unsigned_abs())?;
+        let reservation = self.block_cache.reserve_materialization(directory, cost)?;
         let package = self
             .download_package(deployment.project_id, &latest)
             .await?;
         let project_id = deployment.project_id;
         let deployment = deployment.clone();
         let latest = tokio::task::spawn_blocking(move || -> Result<PagesLatest> {
-            Self::prepare_release(&package, &release, &latest, &deployment)?;
+            let result = Self::prepare_release(&package, &release, &latest, &deployment);
+            drop(package);
+            drop(reservation);
+            result?;
             Ok(latest)
         })
         .await??;
@@ -140,16 +173,7 @@ impl PagesSyncer {
             bail!("Pages package has no entry file {}", deployment.entry_file);
         }
         write_marker(staging.path(), latest)?;
-        if release.exists() {
-            let _ = fs::remove_dir_all(release);
-        }
-        fs::rename(staging.path(), release).with_context(|| {
-            format!(
-                "promote Pages release {} to {}",
-                staging.path().display(),
-                release.display()
-            )
-        })
+        promote_release(staging.path(), release)
     }
 
     pub(crate) async fn fetch_latest(&self, project_id: u64) -> Result<PagesLatest> {
@@ -193,11 +217,14 @@ impl PagesSyncer {
             .join("projects")
             .join(project_id.to_string())
             .join("releases");
-        tokio::fs::create_dir_all(&releases).await?;
-        let package = tempfile::Builder::new()
-            .prefix(".package-")
-            .tempfile_in(&releases)?
-            .into_temp_path();
+        let package = tokio::task::spawn_blocking(move || -> Result<tempfile::TempPath> {
+            fs::create_dir_all(&releases)?;
+            Ok(tempfile::Builder::new()
+                .prefix(".package-")
+                .tempfile_in(&releases)?
+                .into_temp_path())
+        })
+        .await??;
         stream_package(response, &package, latest).await?;
         Ok(package)
     }
@@ -214,9 +241,25 @@ impl PagesSyncer {
         let pages = self.pages_dir.clone();
         tokio::task::spawn_blocking(move || reclaim_legacy_release(&pages, project)).await?
     }
+
+    pub(crate) async fn reclaim_obsolete_release(
+        &self, project: u64, published: &str, previous: Option<&str>,
+    ) -> Result<bool> {
+        // Missing historical retirement timestamps are possible on upgrade.
+        // In-memory startup grace costs no inode and restarts conservatively.
+        if self.started_at.elapsed() < RETIRED_RELEASE_DRAIN {
+            return Ok(false);
+        }
+        let pages = self.pages_dir.clone();
+        let published = published.to_owned();
+        let previous = previous.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            reclaim_obsolete_release(&pages, project, &published, previous.as_deref())
+        }).await?
+    }
 }
 
-fn reclaim_legacy_release(pages: &Path, project: u64) -> Result<bool> {
+fn open_legacy_releases_dir(pages: &Path, project: u64) -> Result<Option<PathBuf>> {
     let mut directory = pages.to_path_buf();
     for component in [
         None,
@@ -230,10 +273,158 @@ fn reclaim_legacy_release(pages: &Path, project: u64) -> Result<bool> {
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if metadata.is_dir() => (),
             Ok(_) => bail!("Pages legacy cache directory is not a directory"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
     }
+    Ok(Some(directory))
+}
+
+// Never remove a readable release before a replacement has been promoted.
+// On an unsupported filesystem the exchange fails, leaving the old release intact.
+fn promote_release(staging: &Path, release: &Path) -> Result<()> {
+    match fs::symlink_metadata(release) {
+        Ok(metadata) if metadata.is_dir() => {
+            #[cfg(target_os = "linux")]
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                staging,
+                rustix::fs::CWD,
+                release,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )?;
+            #[cfg(not(target_os = "linux"))]
+            bail!("atomic replacement of Pages releases is unsupported on this platform");
+        }
+        Ok(_) => bail!("Pages release destination is not a directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::rename(staging, release)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+// Before the published pointer changes, update the outgoing immutable release
+// directory's mtime. Unlike a new sidecar marker this consumes no inode, and
+// repeated publishes affect only the version being retired. Failed metadata
+// updates abort publication rather than risk deleting a recently used root.
+pub(super) fn record_release_retirement(pages: &Path, project: u64, hash: &str) -> Result<()> {
+    anyhow::ensure!(releases::valid_hash(hash), "invalid retiring Pages release hash");
+    let Some(directory) = open_legacy_releases_dir(pages, project)? else {
+        return Ok(());
+    };
+    let release = directory.join(hash);
+    match fs::symlink_metadata(&release) {
+        Ok(metadata) if metadata.is_dir() => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let handle = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                .open(&release)?;
+            handle.set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
+            handle.sync_all()?;
+        }
+        Ok(_) => bail!("retiring Pages release must be a regular directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+// Legacy Pages updates have a single published hash, but older directories
+// used to accumulate indefinitely. Keep the published and snapshot-pinned
+// releases plus the two most recently touched generations. Each deletion requires the
+// retired directory itself to have aged past the drain window, independent
+// of later deployments or unrelated projects.
+fn reclaim_obsolete_release(
+    pages: &Path,
+    project: u64,
+    published: &str,
+    previous: Option<&str>,
+) -> Result<bool> {
+    let pointer = pages.join("releases.json");
+    match fs::symlink_metadata(&pointer) {
+        Ok(metadata) if metadata.is_file() => (),
+        Ok(_) => bail!("Pages pointer must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    // releases.json holds pointers for every project. Publishing an unrelated
+    // project must not postpone cleanup of this project's old directories.
+    // Candidate age and snapshot pins enforce the per-release drain window.
+    let references: std::collections::HashMap<u64, String> =
+        serde_json::from_slice(&fs::read(&pointer)?)?;
+    anyhow::ensure!(
+        references.get(&project).is_some_and(|hash| hash == published)
+            && releases::valid_hash(published),
+        "Pages published pointer does not match the active release"
+    );
+    let Some(directory) = open_legacy_releases_dir(pages, project)? else {
+        return Ok(false);
+    };
+    // A retired directory's mtime is refreshed before its pointer is changed.
+    // Do not gate cleanup on the shared pointer or a per-project last-publish
+    // marker: either would make older versions depend on later deployments.
+    let mut releases = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !releases::valid_hash(name) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let modified = entry.metadata()?.modified()?;
+        releases.push((name.to_owned(), modified, entry.path()));
+    }
+    // Preserve the two most recently materialized or retired generations
+    // independently of the current snapshot, so a recently superseded root
+    // remains available even if it is older than its new published neighbor.
+    releases.sort_by(|left, right| right.1.cmp(&left.1));
+    let candidates: Vec<_> = releases
+        .into_iter()
+        .enumerate()
+        .rev()
+        .filter(|(index, (hash, modified, _))| {
+            *index >= 2 && hash != published && previous != Some(hash.as_str())
+                && modified.elapsed().is_ok_and(|age| age >= RETIRED_RELEASE_DRAIN)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    // A previous validated site snapshot may refer to a still older Pages
+    // generation. Never prune its last-known-good local root.
+    let mut snapshot_hashes = std::collections::HashSet::new();
+    for file in ["snapshot.json", "snapshot.previous.json"] {
+        let snapshot = match File::open(pages.parent().context("Pages state has a parent")?.join(file)) {
+            Ok(snapshot) => snapshot,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        #[derive(Deserialize)]
+        struct SnapshotPageRoots {
+            pages_releases: std::collections::HashMap<u64, String>,
+        }
+        let roots: SnapshotPageRoots = serde_json::from_reader(snapshot)?;
+        if let Some(hash) = roots.pages_releases.get(&project) {
+            snapshot_hashes.insert(hash.clone());
+        }
+    }
+    for (_, (hash, _, path)) in candidates {
+        if snapshot_hashes.contains(&hash) {
+            continue;
+        }
+        fs::remove_dir_all(path)?;
+        return Ok(true); // One retired release per control-loop iteration.
+    }
+    Ok(false)
+}
+
+fn reclaim_legacy_release(pages: &Path, project: u64) -> Result<bool> {
+    let Some(directory) = open_legacy_releases_dir(pages, project)? else {
+        return Ok(false);
+    };
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -253,9 +444,41 @@ fn reclaim_legacy_release(pages: &Path, project: u64) -> Result<bool> {
     Ok(false)
 }
 
+fn reclaim_legacy_artifact(pages: &Path, project: u64, staging_only: bool) -> Result<bool> {
+    let Some(directory) = open_legacy_releases_dir(pages, project)? else {
+        return Ok(false);
+    };
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let kind = entry.file_type()?;
+        if !(kind.is_dir() && name.starts_with(".release-")
+            || kind.is_file() && name.starts_with(".package-")
+            || !staging_only && kind.is_dir() && releases::valid_hash(name))
+        {
+            continue;
+        }
+        if staging_only && !entry.metadata()?.modified()?.elapsed().is_ok_and(
+            |age| age >= std::time::Duration::from_secs(15 * 60),
+        ) {
+            continue;
+        }
+        if kind.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 async fn decode_json<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Result<T> {
-    let body = response.error_for_status()?.text().await?;
-    let decoded: ApiResponse<T> = serde_json::from_str(&body)?;
+    let body = crate::control::read_control_body(response.error_for_status()?, 1024 * 1024).await?;
+    let decoded: ApiResponse<T> = serde_json::from_slice(&body)?;
     if !decoded.error_msg.is_empty() {
         bail!("server returned error: {}", decoded.error_msg);
     }
@@ -288,10 +511,11 @@ async fn stream_package(
     let mut file = tokio::fs::File::create(package).await?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
+    let limit = MAX_PACKAGE_BYTES.min(latest.package_size.unsigned_abs());
     let mut stream = response;
     while let Some(chunk) = stream.chunk().await? {
-        if chunk.len() as u64 > MAX_PACKAGE_BYTES.saturating_sub(written) {
-            bail!("Pages package exceeds the 2 GiB limit");
+        if chunk.len() as u64 > limit.saturating_sub(written) {
+            bail!("Pages package exceeds declared size or the 2 GiB limit");
         }
         file.write_all(&chunk).await?;
         hasher.update(&chunk);
@@ -393,6 +617,10 @@ fn extract_package(package: &Path, destination: &Path, latest: &PagesLatest) -> 
 fn extract_zip(package: &Path, destination: &Path, latest: &PagesLatest) -> Result<()> {
     let file = File::open(package)?;
     let mut archive = ZipArchive::new(file)?;
+    anyhow::ensure!(
+        archive.len() <= MAX_FILES * 8,
+        "Pages zip archive exceeds entry scan limit"
+    );
     let mut names = Vec::new();
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
@@ -432,7 +660,11 @@ fn extract_zip(package: &Path, destination: &Path, latest: &PagesLatest) -> Resu
             .write(true)
             .create_new(true)
             .open(destination.join(&relative))?;
-        let written = copy_limited(&mut entry, &mut output, latest)?;
+        let remaining_total = latest
+            .total_size
+            .unsigned_abs()
+            .saturating_sub(measured.total);
+        let written = copy_limited(&mut entry, &mut output, remaining_total)?;
         measured.record(&relative, written)?;
     }
     measured.finish(latest)
@@ -444,8 +676,17 @@ fn extract_tar<R: Read>(
     latest: &PagesLatest,
 ) -> Result<()> {
     let mut names = Vec::new();
+    let mut scanned_entries = 0usize;
+    let mut scanned_bytes = 0u64;
+    let total_limit = latest.total_size.unsigned_abs().min(MAX_TOTAL_BYTES);
+    let metadata_file_count = latest.file_count.unsigned_abs() as usize;
     let mut scan = tar::Archive::new(open()?);
     for entry in scan.entries()? {
+        scanned_entries += 1;
+        anyhow::ensure!(
+            scanned_entries <= MAX_FILES * 8,
+            "Pages tar archive exceeds entry scan limit"
+        );
         let entry = entry?;
         let kind = entry.header().entry_type();
         if kind.is_dir() {
@@ -454,6 +695,12 @@ fn extract_tar<R: Read>(
         anyhow::ensure!(
             kind.is_file(),
             "Pages tar archive contains a non-regular file"
+        );
+        let entry_size = entry.header().size()?;
+        scanned_bytes = scanned_bytes.saturating_add(entry_size);
+        anyhow::ensure!(
+            entry_size <= MAX_FILE_BYTES && scanned_bytes <= total_limit,
+            "Pages tar archive exceeds byte limits"
         );
         let name = entry
             .path()?
@@ -467,6 +714,12 @@ fn extract_tar<R: Read>(
             "Pages archive exceeds file count limit"
         );
     }
+    anyhow::ensure!(
+        names.len() == metadata_file_count,
+        "Pages archive file count {} does not match metadata {}",
+        names.len(),
+        metadata_file_count
+    );
     let common_root = common_root(&names)?;
     let mut archive = tar::Archive::new(open()?);
     let mut measured = MeasuredFiles::default();
@@ -488,10 +741,28 @@ fn extract_tar<R: Read>(
             .write(true)
             .create_new(true)
             .open(destination.join(&relative))?;
-        let written = copy_limited(&mut entry, &mut output, latest)?;
+        let remaining_total = latest
+            .total_size
+            .unsigned_abs()
+            .saturating_sub(measured.total);
+        let written = copy_limited(&mut entry, &mut output, remaining_total)?;
         measured.record(&relative, written)?;
     }
     measured.finish(latest)
+}
+
+fn is_allowed_7z_regular_file(entry: &sevenz_rust::SevenZArchiveEntry) -> bool {
+    if entry.has_windows_attributes {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (entry.windows_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+        let unix_type = (entry.windows_attributes >> 16) & 0o170000;
+        if unix_type != 0 && unix_type != 0o100000 {
+            return false;
+        }
+    }
+    true
 }
 
 fn extract_7z(package: &Path, destination: &Path, latest: &PagesLatest) -> Result<()> {
@@ -500,11 +771,26 @@ fn extract_7z(package: &Path, destination: &Path, latest: &PagesLatest) -> Resul
     let mut measured = MeasuredFiles::default();
     let mut names = Vec::new();
     let archive = reader.archive().clone();
+    let metadata_file_count = latest.file_count.unsigned_abs() as usize;
     for entry in archive.files {
         if !entry.is_directory() && !entry.is_anti_item {
+            anyhow::ensure!(
+                is_allowed_7z_regular_file(&entry),
+                "Pages 7z archive contains a symlink or non-regular file"
+            );
             names.push(entry.name);
+            anyhow::ensure!(
+                names.len() <= MAX_FILES,
+                "Pages archive exceeds file count limit"
+            );
         }
     }
+    anyhow::ensure!(
+        names.len() == metadata_file_count,
+        "Pages archive file count {} does not match metadata {}",
+        names.len(),
+        metadata_file_count
+    );
     let common_root = common_root(&names)?;
     reader
         .for_each_entries(|entry, input| {
@@ -512,6 +798,10 @@ fn extract_7z(package: &Path, destination: &Path, latest: &PagesLatest) -> Resul
                 if entry.is_directory() || entry.is_anti_item {
                     return Ok(true);
                 }
+                anyhow::ensure!(
+                    is_allowed_7z_regular_file(entry),
+                    "Pages 7z archive contains a symlink or non-regular file"
+                );
                 let relative = strip_common_root(&entry.name, &common_root)?;
                 if let Some(parent) = Path::new(&relative).parent() {
                     if let Err(error) = fs::create_dir_all(destination.join(parent)) {
@@ -522,7 +812,9 @@ fn extract_7z(package: &Path, destination: &Path, latest: &PagesLatest) -> Resul
                     .write(true)
                     .create_new(true)
                     .open(destination.join(&relative))?;
-                let written = copy_limited(input, &mut output, latest)?;
+                let remaining_total =
+                    latest.total_size.unsigned_abs().saturating_sub(measured.total);
+                let written = copy_limited(input, &mut output, remaining_total)?;
                 measured.record(&relative, written)?;
                 Ok(true)
             })();
@@ -565,26 +857,21 @@ impl MeasuredFiles {
 fn copy_limited<R: Read + ?Sized, W: Write>(
     source: &mut R,
     output: &mut W,
-    latest: &PagesLatest,
+    remaining_total: u64,
 ) -> Result<u64> {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut written = 0u64;
+    let cap = MAX_FILE_BYTES.min(remaining_total);
     loop {
         let read = source.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         written += read as u64;
-        if written > MAX_FILE_BYTES
-            || written > latest.total_size.unsigned_abs()
-            || written > latest.file_count.unsigned_abs() * MAX_FILE_BYTES
-        {
+        if written > cap {
             bail!("Pages archive file exceeds size limits");
         }
         output.write_all(&buffer[..read])?;
-    }
-    if written > latest.total_size.unsigned_abs() {
-        bail!("Pages archive file exceeds total size");
     }
     Ok(written)
 }
@@ -636,6 +923,428 @@ fn safe_relative(value: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn promotion_failure_preserves_existing_release() {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release");
+        fs::create_dir(&release).unwrap();
+        fs::write(release.join("index.html"), b"last good").unwrap();
+        assert!(promote_release(&root.path().join("missing"), &release).is_err());
+        assert_eq!(fs::read(release.join("index.html")).unwrap(), b"last good");
+        let staging = tempfile::tempdir_in(root.path()).unwrap();
+        fs::write(staging.path().join("index.html"), b"verified new").unwrap();
+        promote_release(staging.path(), &release).unwrap();
+        assert_eq!(fs::read(release.join("index.html")).unwrap(), b"verified new");
+        assert_eq!(fs::read(staging.path().join("index.html")).unwrap(), b"last good");
+    }
+
+    #[tokio::test]
+    async fn legacy_materialization_respects_disk_reserve_before_download() {
+        let root = tempfile::tempdir().unwrap();
+        let stats = rustix::fs::statvfs(root.path()).unwrap();
+        // The free-space count can rise between this statvfs call and
+        // admission (for example, another test deletes a build artifact).
+        // Reserve more than the filesystem's total capacity instead.
+        let capacity = stats.f_blocks.saturating_mul(stats.f_frsize);
+        let cache = Arc::new(openflare_ofc::Cache::new(
+            openflare_ofc::Settings {
+                ofc_disk_reserve_mib: (capacity >> 20) + 1,
+                ..Default::default()
+            },
+            Default::default(),
+        ));
+        let syncer = PagesSyncer::new(
+            "http://127.0.0.1:1".into(),
+            "fixture".into(),
+            Client::builder().no_proxy().build().unwrap(),
+            root.path().join("pages"),
+            cache,
+        );
+        let deployment = PagesDeployment { project_id: 7, ..Default::default() };
+        let latest = PagesLatest {
+            project_id: 7, deployment_id: 1, hash: "a".repeat(64),
+            package_size: 12, file_count: 1, total_size: 12,
+            release_sequence: 0, modified_unix: 0, ofpd: None, ofpd_release: None,
+        };
+        let error = syncer.ensure_project(&deployment, latest, false).await.unwrap_err();
+        assert!(error.to_string().contains("insufficient disk space"), "{error}");
+    }
+
+    #[test]
+    fn abandoned_staging_cleanup_keeps_current_release_and_recent_staging() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let dir = pages.join("projects/7/releases");
+        fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("a".repeat(64));
+        fs::create_dir(&active).unwrap();
+        fs::write(active.join("index.html"), b"current").unwrap();
+        let partial = dir.join(".package-abandoned");
+        fs::write(&partial, b"partial").unwrap();
+        File::options().write(true).open(&partial).unwrap()
+            .set_times(fs::FileTimes::new().set_modified(
+                SystemTime::now() - Duration::from_secs(3600),
+            )).unwrap();
+        let recent = dir.join(".package-recent");
+        fs::write(&recent, b"recent").unwrap();
+        let link = dir.join(".release-link");
+        std::os::unix::fs::symlink(&active, &link).unwrap();
+        assert!(reclaim_legacy_artifact(&pages, 7, true).unwrap());
+        assert!(!reclaim_legacy_artifact(&pages, 7, true).unwrap());
+        assert!(!partial.exists());
+        assert!(recent.is_file() && link.is_symlink() && active.is_dir());
+        assert_eq!(fs::read(active.join("index.html")).unwrap(), b"current");
+    }
+
+    #[test]
+    fn legacy_release_cleanup_preserves_published_previous_and_drain_window() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let releases = pages.join("projects/7/releases");
+        fs::create_dir_all(&releases).unwrap();
+        let stale_time = SystemTime::now() - Duration::from_secs(3600);
+        let mut paths = Vec::new();
+        for index in 0..5 {
+            let hash = ((b'a' + index) as char).to_string().repeat(64);
+            let dir = releases.join(hash);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("index.html"), format!("generation-{index}")).unwrap();
+            File::open(&dir)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(stale_time + Duration::from_secs(index as u64)),
+                )
+                .unwrap();
+            paths.push(dir);
+        }
+        let published = paths[4].file_name().unwrap().to_str().unwrap();
+        let previous = paths[1].file_name().unwrap().to_str().unwrap();
+        let pointer = pages.join("releases.json");
+        fs::write(&pointer, serde_json::to_vec(
+            &std::collections::HashMap::from([(7, published)])
+        ).unwrap()).unwrap();
+
+
+        // A newly published pointer for any project must not postpone safe
+        // cleanup when this project's old release directories already aged.
+        assert!(reclaim_obsolete_release(&pages, 7, published, Some(previous)).unwrap());
+        assert!(!paths[0].exists(), "oldest unprotected release must be pruned");
+        assert!(paths[1].exists(), "snapshot-pinned previous hash must survive");
+        assert!(paths[3].exists() && paths[4].exists(), "newest and published hashes survive");
+        assert!(reclaim_obsolete_release(&pages, 7, published, Some(previous)).unwrap());
+        assert!(!paths[2].exists());
+        assert!(!reclaim_obsolete_release(&pages, 7, published, Some(previous)).unwrap());
+        assert!(reclaim_obsolete_release(&pages, 7, "f".repeat(64).as_str(), None).is_err());
+    }
+
+    #[test]
+    fn legacy_release_cleanup_retains_snapshot_previous_root() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let releases = pages.join("projects/7/releases");
+        fs::create_dir_all(&releases).unwrap();
+        let stale_time = SystemTime::now() - Duration::from_secs(3600);
+        let mut paths = Vec::new();
+        for index in 0..5 {
+            let hash = ((b'a' + index) as char).to_string().repeat(64);
+            let dir = releases.join(hash);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("index.html"), format!("generation-{index}")).unwrap();
+            File::open(&dir)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(stale_time + Duration::from_secs(index as u64)),
+                )
+                .unwrap();
+            paths.push(dir);
+        }
+        let published = paths[4].file_name().unwrap().to_str().unwrap();
+        fs::write(pages.join("releases.json"), serde_json::to_vec(
+            &std::collections::HashMap::from([(7, published)])
+        ).unwrap()).unwrap();
+        File::open(pages.join("releases.json")).unwrap().set_times(
+            fs::FileTimes::new().set_modified(stale_time),
+        ).unwrap();
+        let previous = paths[1].file_name().unwrap().to_str().unwrap();
+        let old_snapshot_hash = paths[0].file_name().unwrap().to_str().unwrap();
+        fs::write(
+            root.path().join("snapshot.previous.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pages_releases": {"7": old_snapshot_hash}
+            })).unwrap(),
+        ).unwrap();
+        assert!(reclaim_obsolete_release(&pages, 7, published, Some(previous)).unwrap());
+        assert!(paths[0].exists(), "oldest hash is still referenced by previous snapshot");
+        assert!(paths[1].exists(), "previous applied hash remains available");
+        assert!(!paths[2].exists(), "unreferenced candidate is removed instead");
+        assert!(paths[3].exists() && paths[4].exists(), "two newest generations are retained");
+        assert!(!reclaim_obsolete_release(&pages, 7, published, Some(previous)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn retirement_clock_is_per_release_and_creates_no_marker_inode() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let directory = pages.join("projects/7/releases");
+        fs::create_dir_all(&directory).unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(3600);
+        let hashes: Vec<_> = (0..6)
+            .map(|index| ((b'a' + index) as char).to_string().repeat(64))
+            .collect();
+        for (index, hash) in hashes.iter().enumerate() {
+            let path = directory.join(hash);
+            fs::create_dir(&path).unwrap();
+            File::open(&path).unwrap().set_times(
+                fs::FileTimes::new().set_modified(stale + Duration::from_secs(index as u64)),
+            ).unwrap();
+        }
+        let old = &hashes[0];
+        let current = &hashes[5];
+        fs::write(pages.join("releases.json"), serde_json::to_vec(
+            &std::collections::HashMap::from([(7, old)])
+        ).unwrap()).unwrap();
+        let state = PagesReleases::open(root.path(), None);
+        let entries_before = fs::read_dir(&directory).unwrap().count();
+        state.replace(std::collections::HashMap::from([(7, current.clone())])).await.unwrap();
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), entries_before,
+            "retirement must not create another inode");
+        assert!(!directory.join(".last-publish").exists());
+        assert!(fs::metadata(directory.join(old)).unwrap().modified().unwrap()
+            .elapsed().unwrap() < RETIRED_RELEASE_DRAIN);
+        // Reclamation may remove older generations but not the just-retired root.
+        assert!(reclaim_obsolete_release(&pages, 7, current, None).unwrap());
+        assert!(directory.join(old).exists());
+        // Simulate expiry of that *specific* release, then a later publication.
+        File::open(directory.join(old)).unwrap().set_times(
+            fs::FileTimes::new().set_modified(stale),
+        ).unwrap();
+        state.replace(std::collections::HashMap::from([
+            (7, current.clone()), (8, "f".repeat(64)),
+        ])).await.unwrap();
+        assert!(reclaim_obsolete_release(&pages, 7, current, None).unwrap());
+        assert!(!directory.join(old).exists(),
+            "an unrelated publication must not reset an older release's drain");
+        assert!(directory.join(current).exists());
+    }
+
+    #[tokio::test]
+    async fn frequent_same_project_publications_do_not_starve_retired_releases() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let directory = pages.join("projects/7/releases");
+        fs::create_dir_all(&directory).unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(3600);
+        let hashes: Vec<_> = (0..6)
+            .map(|index| ((b'a' + index) as char).to_string().repeat(64))
+            .collect();
+        for (index, hash) in hashes.iter().enumerate() {
+            let path = directory.join(hash);
+            fs::create_dir(&path).unwrap();
+            File::open(&path).unwrap().set_times(
+                fs::FileTimes::new().set_modified(stale + Duration::from_secs(index as u64)),
+            ).unwrap();
+        }
+        fs::write(pages.join("releases.json"), serde_json::to_vec(
+            &std::collections::HashMap::from([(7, &hashes[0])])
+        ).unwrap()).unwrap();
+        let state = PagesReleases::open(root.path(), None);
+        state.replace(std::collections::HashMap::from([(7, hashes[1].clone())])).await.unwrap();
+        // The retiring A directory is old on disk but must be protected now.
+        assert!(fs::metadata(directory.join(&hashes[0])).unwrap().modified().unwrap()
+            .elapsed().unwrap() < RETIRED_RELEASE_DRAIN);
+        // After its individual drain period has elapsed, newer B/C retirements
+        // must not reset A's age, even with repeated same-project deployments.
+        File::open(directory.join(&hashes[0])).unwrap().set_times(
+            fs::FileTimes::new().set_modified(stale),
+        ).unwrap();
+        state.replace(std::collections::HashMap::from([(7, hashes[2].clone())])).await.unwrap();
+        state.replace(std::collections::HashMap::from([(7, hashes[3].clone())])).await.unwrap();
+        assert!(reclaim_obsolete_release(&pages, 7, &hashes[3], None).unwrap());
+        assert!(!directory.join(&hashes[0]).exists(),
+            "frequent publishes must not indefinitely preserve an old candidate");
+        assert!(directory.join(&hashes[1]).exists());
+        assert!(directory.join(&hashes[2]).exists());
+        assert!(directory.join(&hashes[3]).exists());
+    }
+
+    #[tokio::test]
+    async fn cold_start_delays_legacy_cleanup_without_writing_a_marker() {
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        let directory = pages.join("projects/7/releases");
+        fs::create_dir_all(&directory).unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(3600);
+        let hashes: Vec<_> = (0..4)
+            .map(|index| ((b'a' + index) as char).to_string().repeat(64))
+            .collect();
+        for hash in &hashes {
+            let path = directory.join(hash);
+            fs::create_dir(&path).unwrap();
+            File::open(&path).unwrap().set_times(
+                fs::FileTimes::new().set_modified(stale),
+            ).unwrap();
+        }
+        let published = &hashes[3];
+        fs::write(pages.join("releases.json"), serde_json::to_vec(
+            &std::collections::HashMap::from([(7, published)])
+        ).unwrap()).unwrap();
+        let cache = Arc::new(openflare_ofc::Cache::new(Default::default(), Default::default()));
+        let mut syncer = PagesSyncer::new(
+            "http://127.0.0.1:1".into(), "fixture".into(),
+            Client::builder().no_proxy().build().unwrap(), pages.clone(), cache,
+        );
+        assert!(!syncer.reclaim_obsolete_release(7, published, None).await.unwrap());
+        assert!(!directory.join(".last-publish").exists());
+        syncer.started_at = Instant::now() - RETIRED_RELEASE_DRAIN;
+        assert!(syncer.reclaim_obsolete_release(7, published, None).await.unwrap());
+    }
+
+    #[test]
+    fn legacy_release_cleanup_rejects_symlinked_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let pages = root.path().join("pages");
+        fs::create_dir(&pages).unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, pages.join("projects")).unwrap();
+        fs::write(pages.join("releases.json"), "{}").unwrap();
+        assert!(open_legacy_releases_dir(&pages, 7).is_err());
+        assert!(outside.is_dir());
+    }
+
+    #[tokio::test]
+    async fn package_download_never_writes_beyond_declared_size() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("package");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n123456789012")
+                .unwrap();
+        });
+        let latest = PagesLatest {
+            project_id: 7,
+            deployment_id: 1,
+            hash: "a".repeat(64),
+            package_size: 6,
+            file_count: 1,
+            total_size: 6,
+            release_sequence: 0,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        let response = Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
+        assert!(stream_package(response, &package, &latest).await.is_err());
+        server.join().unwrap();
+        assert!(fs::metadata(&package).unwrap().len() <= 6);
+    }
+
+    #[test]
+    fn zip_extraction_never_writes_beyond_declared_total() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("site.zip");
+        let destination = root.path().join("site");
+        fs::create_dir(&destination).unwrap();
+        let mut archive = zip::ZipWriter::new(File::create(&package).unwrap());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(b"1234").unwrap();
+        }
+        archive.finish().unwrap();
+        let latest = PagesLatest {
+            project_id: 7,
+            deployment_id: 1,
+            hash: "a".repeat(64),
+            package_size: 1,
+            file_count: 3,
+            total_size: 6,
+            release_sequence: 0,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        assert!(extract_zip(&package, &destination, &latest).is_err());
+        let written: u64 = fs::read_dir(&destination)
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(written <= 6, "extraction wrote {written} bytes for a 6-byte budget");
+    }
+
+    #[test]
+    fn tar_extraction_respects_remaining_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("site.tar");
+        let destination = root.path().join("site");
+        fs::create_dir(&destination).unwrap();
+        let mut archive = tar::Builder::new(File::create(&package).unwrap());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4);
+            header.set_mode(0o600);
+            header.set_cksum();
+            archive.append_data(&mut header, name, &b"1234"[..]).unwrap();
+        }
+        archive.finish().unwrap();
+        let mut latest = PagesLatest {
+            project_id: 7,
+            deployment_id: 1,
+            hash: "a".repeat(64),
+            package_size: 1,
+            file_count: 3,
+            total_size: 6,
+            release_sequence: 0,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        assert!(extract_tar(|| File::open(&package), &destination, &latest).is_err());
+        // Newer upstream TAR parsing may reject the record before creating
+        // the next file; either behavior must never exceed the byte budget.
+        let written: u64 = fs::read_dir(&destination).unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len()).sum();
+        assert!(written <= 6, "TAR extractor wrote {written} bytes for a 6-byte budget");
+        assert!(!destination.join("c.txt").exists());
+        let valid = root.path().join("valid");
+        fs::create_dir(&valid).unwrap();
+        latest.total_size = 12;
+        extract_tar(|| File::open(&package), &valid, &latest).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            assert_eq!(fs::read(valid.join(name)).unwrap(), b"1234");
+        }
+    }
 
     #[test]
     fn reclaim_removes_only_materialized_pages_artifacts() {
@@ -726,5 +1435,65 @@ mod tests {
         };
         extract_zip(&package, &destination, &latest).unwrap();
         assert_eq!(fs::read(destination.join("index.html")).unwrap(), b"site");
+    }
+
+    #[test]
+    fn enforces_cumulative_copy_limits_tar_bounds_and_7z_regular_file_checks() {
+        let mut output = Vec::new();
+        let mut src = std::io::Cursor::new(b"0123456789".as_slice());
+        assert_eq!(copy_limited(&mut src, &mut output, 10).unwrap(), 10);
+        let mut over = std::io::Cursor::new(b"0123456789!".as_slice());
+        assert!(copy_limited(&mut over, &mut Vec::new(), 10).is_err());
+
+        let mut regular_win = sevenz_rust::SevenZArchiveEntry::new();
+        regular_win.has_windows_attributes = true;
+        regular_win.windows_attributes = 0x20; // ARCHIVE, no POSIX mode
+        assert!(is_allowed_7z_regular_file(&regular_win));
+
+        let mut regular_unix = sevenz_rust::SevenZArchiveEntry::new();
+        regular_unix.has_windows_attributes = true;
+        regular_unix.windows_attributes = (0o100644 << 16) | 0x20;
+        assert!(is_allowed_7z_regular_file(&regular_unix));
+
+        let mut symlink_unix = sevenz_rust::SevenZArchiveEntry::new();
+        symlink_unix.has_windows_attributes = true;
+        symlink_unix.windows_attributes = 0o120777 << 16;
+        assert!(!is_allowed_7z_regular_file(&symlink_unix));
+
+        let mut reparse = sevenz_rust::SevenZArchiveEntry::new();
+        reparse.has_windows_attributes = true;
+        reparse.windows_attributes = 0x0400;
+        assert!(!is_allowed_7z_regular_file(&reparse));
+
+        // Tar extraction enforces exact metadata file count & total size limits.
+        let dir = tempfile::tempdir().unwrap();
+        let tar_path = dir.path().join("bad.tar");
+        {
+            let mut builder = tar::Builder::new(File::create(&tar_path).unwrap());
+            let payload = b"hello world";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "index.html", &payload[..])
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let wrong_total = PagesLatest {
+            project_id: 1,
+            deployment_id: 1,
+            hash: "b".repeat(64),
+            package_size: 100,
+            file_count: 1,
+            total_size: 4,
+            release_sequence: 1,
+            modified_unix: 0,
+            ofpd: None,
+            ofpd_release: None,
+        };
+        let out_dir = dir.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        assert!(extract_tar(|| File::open(&tar_path), &out_dir, &wrong_total).is_err());
     }
 }

@@ -8,6 +8,9 @@ import "errors"
 // ErrWebShellDisabled is returned when startup configuration disables command dispatch.
 var ErrWebShellDisabled = errors.New(errExecDisabled)
 
+// ErrTaskNotFound is returned when a remote execution task or target result does not exist in history.
+var ErrTaskNotFound = errors.New(errExecTaskNotFound)
+
 // validationError marks client-correctable input problems.
 type validationError struct {
 	msg string

@@ -7,12 +7,15 @@ package logwriter
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/batchwriter"
+	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 	"github.com/Rain-kl/OpenFlare/internal/repository/logstore"
 	"github.com/Rain-kl/OpenFlare/pkg/logger"
@@ -26,12 +29,6 @@ const (
 	observabilityMinBatchSize = 20
 	observabilityFlushEvery   = 10 * time.Second
 	observabilityMaxFlushWait = 30 * time.Second
-
-	nodeAccessLogQueueSize    = 10_000
-	nodeAccessLogMaxBatchSize = 1_000
-	nodeAccessLogMinBatchSize = 50
-	nodeAccessLogFlushEvery   = 2 * time.Second
-	nodeAccessLogMaxFlushWait = 5 * time.Second
 
 	// flushAttempts is total tries (1 initial + short retries) before giving up a batch.
 	flushAttempts     = 2
@@ -47,8 +44,9 @@ var (
 	networkQualitySampleWriter  *batchwriter.Writer[analyticsmodel.NetworkQualitySample]
 	computeMetricSnapshotWriter *batchwriter.Writer[analyticsmodel.ComputeMetricSnapshot]
 	dnsMetricSnapshotWriter     *batchwriter.Writer[analyticsmodel.DNSMetricSnapshot]
-	nodeAccessLogWriter         *batchwriter.Writer[analyticsmodel.NodeAccessLog]
 
+	temporal            *temporalWorker
+	deliveryWriter      *accessWorker
 	metricSnapshotDedup *dedupSet
 )
 
@@ -62,7 +60,7 @@ func Init(ctx context.Context) {
 		metricSnapshotWriter = mustNewObservabilityWriter(
 			"metric_snapshots",
 			newActiveStoreFlusher(func(s *logstore.Store, ctx context.Context, rows []analyticsmodel.NodeMetricSnapshot) error {
-				return s.Observability.BatchInsertNodeMetricSnapshots(ctx, rows)
+				return logstore.InsertActiveCapacitySnapshots(ctx, s, rows)
 			}),
 			metricSnapshotDedup,
 			metricSnapshotKey,
@@ -99,33 +97,34 @@ func Init(ctx context.Context) {
 			nil,
 			nil,
 		)
-		nodeAccessLogWriter = mustNewNodeAccessLogWriter()
 
 		metricSnapshotWriter.Start(ctx)
 		pingRecordWriter.Start(ctx)
 		networkQualitySampleWriter.Start(ctx)
 		dnsMetricSnapshotWriter.Start(ctx)
 		computeMetricSnapshotWriter.Start(ctx)
-		nodeAccessLogWriter.Start(ctx)
 
+		temporal = startTemporalWorker(ctx, mustNewObservabilityWriter("temporal_evidence", newActiveStoreFlusher(func(s *logstore.Store, ctx context.Context, rows []analyticsmodel.TemporalEvidence) error {
+			return flushTemporal(ctx, s.AccessLogs, rows)
+		}), nil, nil))
+		deliveryWriter = startAccessWorker(ctx, accessFlushEvery, logstore.CommitAccessDelivery)
 		wireModelInsertHooks()
 	})
 }
 
 // Stop drains all OpenFlare ClickHouse writers.
 func Stop(ctx context.Context) error {
+	firstErr := errors.Join(deliveryWriter.stop(ctx), temporal.stop(ctx))
 	if !running() {
-		return nil
+		return firstErr
 	}
 
-	var firstErr error
 	for _, writer := range []batchStopper{
 		metricSnapshotWriter,
 		pingRecordWriter,
 		networkQualitySampleWriter,
 		dnsMetricSnapshotWriter,
 		computeMetricSnapshotWriter,
-		nodeAccessLogWriter,
 	} {
 		if writer == nil {
 			continue
@@ -145,7 +144,10 @@ func WriterStats() []batchwriter.Stats {
 		networkQualitySampleWriter,
 		dnsMetricSnapshotWriter,
 		computeMetricSnapshotWriter,
-		nodeAccessLogWriter,
+		deliveryWriter,
+	}
+	if temporal != nil {
+		writers = append(writers, temporal)
 	}
 	out := make([]batchwriter.Stats, 0, len(writers))
 	for _, w := range writers {
@@ -159,6 +161,12 @@ func WriterStats() []batchwriter.Stats {
 
 // QueueMetricSnapshot enqueues a metric snapshot for asynchronous flush.
 func QueueMetricSnapshot(snapshot analyticsmodel.NodeMetricSnapshot) {
+	// Keep one raw ID across this queue's retries; a new process receiving the same
+	// no-ID event may allocate another raw ID, but its capacity identity stays natural.
+	if snapshot.ID == 0 {
+		snapshot.CapacityNaturalIdentity = true
+		snapshot.ID = idgen.NextUint64ID()
+	}
 	queueWithDedup(metricSnapshotWriter, metricSnapshotDedup, metricSnapshotKey(snapshot), snapshot)
 }
 
@@ -182,16 +190,6 @@ func tryEnqueue[T any](writer *batchwriter.Writer[T], row T) {
 		return
 	}
 	writer.TryEnqueue(row)
-}
-
-// QueueNodeAccessLogs enqueues node access logs for asynchronous flush.
-func QueueNodeAccessLogs(logs []analyticsmodel.NodeAccessLog) {
-	if nodeAccessLogWriter == nil || len(logs) == 0 {
-		return
-	}
-	for _, logItem := range logs {
-		nodeAccessLogWriter.TryEnqueue(logItem)
-	}
 }
 
 func queueWithDedup[T any](writer *batchwriter.Writer[T], dedup *dedupSet, key string, item T) {
@@ -242,33 +240,6 @@ func mustNewObservabilityWriter[T any](
 	return writer
 }
 
-func mustNewNodeAccessLogWriter() *batchwriter.Writer[analyticsmodel.NodeAccessLog] {
-	cfg := batchwriter.Config{
-		Name:          "node_access_logs",
-		QueueSize:     nodeAccessLogQueueSize,
-		MaxBatchSize:  nodeAccessLogMaxBatchSize,
-		MinBatchSize:  nodeAccessLogMinBatchSize,
-		FlushInterval: nodeAccessLogFlushEvery,
-		MaxFlushWait:  nodeAccessLogMaxFlushWait,
-	}
-	writer, err := batchwriter.New[analyticsmodel.NodeAccessLog](
-		cfg,
-		newActiveStoreFlusher(func(s *logstore.Store, ctx context.Context, rows []analyticsmodel.NodeAccessLog) error {
-			return s.AccessLogs.BatchInsertNodeAccessLogs(ctx, rows)
-		}),
-		batchwriter.WithDropHandler[analyticsmodel.NodeAccessLog](func(item analyticsmodel.NodeAccessLog) {
-			logger.WarnF(context.Background(), "[OpenFlare] node access log queue full, dropping log for node %s path %s", item.NodeID, item.Path)
-		}),
-		batchwriter.WithFlushErrorHandler[analyticsmodel.NodeAccessLog](func(ctx context.Context, items []analyticsmodel.NodeAccessLog, err error) {
-			logger.ErrorF(ctx, "[OpenFlare] flush node access logs failed (batch=%d): %v", len(items), err)
-		}),
-	)
-	if err != nil {
-		panic(fmt.Sprintf("openflare logwriter node_access_logs: %v", err))
-	}
-	return writer
-}
-
 func withObservabilityDropHandler[T any](name string) batchwriter.Option[T] {
 	return batchwriter.WithDropHandler(func(_ T) {
 		logger.WarnF(context.Background(), "[OpenFlare] %s queue full, dropping observability item", name)
@@ -284,7 +255,7 @@ func withFlushRetries[T any](flush batchwriter.FlushFunc[T]) batchwriter.FlushFu
 			if err == nil {
 				return nil
 			}
-			if attempt == flushAttempts || errors.Is(err, context.DeadlineExceeded) {
+			if attempt == flushAttempts || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, logstore.ErrRequestCommitUnknown) {
 				break
 			}
 			select {
@@ -308,7 +279,10 @@ func wireModelInsertHooks() {
 		},
 	})
 	logstore.SetAccessLogHooks(logstore.AccessLogHooks{
-		QueueNodeAccessLogs: QueueNodeAccessLogs,
+		CommittedRequests:     temporal.signals,
+		QueueAccessDelivery:   deliveryWriter.publish,
+		QueueAccessReadback:   deliveryWriter.readback,
+		PendingAccessDelivery: deliveryWriter.pending,
 	})
 }
 
@@ -323,7 +297,7 @@ func newActiveStoreFlusher[T any](insert func(*logstore.Store, context.Context, 
 			err := logstore.WriteActive(ctx, func(ctx context.Context, store *logstore.Store) error {
 				return insert(store, ctx, rows)
 			})
-			if !errors.Is(err, logstore.ErrMigrating) {
+			if !errors.Is(err, logstore.ErrMigrating) || errors.Is(err, logstore.ErrRequestCommitUnknown) {
 				return err
 			}
 			select {
@@ -336,7 +310,25 @@ func newActiveStoreFlusher[T any](insert func(*logstore.Store, context.Context, 
 }
 
 func metricSnapshotKey(snapshot analyticsmodel.NodeMetricSnapshot) string {
-	return fmt.Sprintf("%s|%d", snapshot.NodeID, snapshot.CapturedAt.UTC().UnixNano())
+	id := snapshot.ID
+	if snapshot.CapacityNaturalIdentity {
+		id = 0
+	}
+	// De-duplicate only full immutable observations, not all events sharing a clock
+	// tick. A differing payload must reach storage. Arrival time and transport IDs
+	// are not producer attributes. Fixed-width fields plus one suffix need no hash.
+	values := [...]uint64{
+		id, signedMetricBits(snapshot.CapturedAt.Unix()), signedMetricBits(int64(snapshot.CapturedAt.Nanosecond())),
+		math.Float64bits(snapshot.CPUUsagePercent), math.Float64bits(snapshot.GPUUsagePercent), signedMetricBits(snapshot.MemoryUsedBytes), signedMetricBits(snapshot.MemoryTotalBytes),
+		signedMetricBits(snapshot.SwapUsedBytes), signedMetricBits(snapshot.SwapTotalBytes), math.Float64bits(snapshot.Load1), math.Float64bits(snapshot.Load5), math.Float64bits(snapshot.Load15), math.Float64bits(snapshot.Temp),
+		signedMetricBits(snapshot.StorageUsedBytes), signedMetricBits(snapshot.StorageTotalBytes), signedMetricBits(snapshot.DiskReadBytes), signedMetricBits(snapshot.DiskWriteBytes), signedMetricBits(snapshot.NetIn), signedMetricBits(snapshot.NetOut), signedMetricBits(snapshot.NetworkTxBytes), signedMetricBits(snapshot.NetworkRxBytes),
+		signedMetricBits(int64(snapshot.ProcessCount)), signedMetricBits(int64(snapshot.TCPConnections)), signedMetricBits(int64(snapshot.UDPConnections)), signedMetricBits(snapshot.UptimeSeconds),
+	}
+	b := make([]byte, 0, len(values)*8+len(snapshot.NodeID))
+	for _, v := range values {
+		b = binary.LittleEndian.AppendUint64(b, v)
+	}
+	return string(append(b, snapshot.NodeID...))
 }
 
 type batchStopper interface {
@@ -350,3 +342,6 @@ type statsProvider interface {
 func running() bool {
 	return metricSnapshotWriter != nil && metricSnapshotWriter.Running()
 }
+
+// Preserve all bits of signed counters, including negative "unknown" sentinels.
+func signedMetricBits(v int64) uint64 { return uint64(v) } // #nosec G115 -- bit pattern for equality only

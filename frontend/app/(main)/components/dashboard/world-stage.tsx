@@ -5,12 +5,14 @@ import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import {
   Activity,
-  CircleAlert,
+  ArrowUpDown,
+  Clock,
   Gauge,
   Globe2,
   LayoutDashboard,
+  Loader2,
   Server,
-  ServerCrash,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 
@@ -18,6 +20,14 @@ import { EmptyState } from '@/components/common';
 import { getFormattingLocale } from '@/i18n/format';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Progress } from '@/components/ui/progress';
 import {
   Tooltip,
@@ -32,7 +42,13 @@ import type {
 } from '@/lib/services/openflare';
 import { cn } from '@/lib/utils';
 
-import { formatCompactNumber } from './dashboard-utils';
+import {
+  DASHBOARD_RANGE_OPTIONS,
+  type DashboardRangeHours,
+  dashboardRangeKey,
+  formatBytes,
+  formatCompactNumber,
+} from './dashboard-utils';
 import { LATENCY_LEGEND, LatencyStageContent } from './latency-stage';
 import { StageMetricTile, useViewportVisible } from './stage-shared';
 
@@ -53,16 +69,29 @@ export function WorldStage({
   nodes,
   sourceCountries,
   countryLatencies,
+  hours = 24,
+  selectedHours = hours,
+  rangeLoading = false,
+  onHoursChange,
 }: {
   traffic: DashboardTraffic;
   nodes: DashboardNodeHealth[];
   sourceCountries: DistributionItem[];
   countryLatencies: DashboardCountryLatency[];
+  hours?: DashboardRangeHours;
+  selectedHours?: DashboardRangeHours;
+  rangeLoading?: boolean;
+  onHoursChange?: (hours: DashboardRangeHours) => void;
 }) {
   const td = useTranslations('dashboard');
   const t = useTranslations('dashboard.world');
+  const tRange = useTranslations('dashboard.range');
   const tm = useTranslations('dashboard.map');
   const tl = useTranslations('dashboard.latency');
+  const rangeKey = dashboardRangeKey(hours);
+  const rangeLabel = tRange(rangeKey);
+  const shortRangeLabel = tRange(`short.${rangeKey}`);
+  const selectedRangeLabel = tRange(dashboardRangeKey(selectedHours));
   const { ref: mapViewportRef, visible: shouldRenderMap } =
     useViewportVisible();
   const [stageMode, setStageMode] = useState<'overview' | 'latency'>(
@@ -72,19 +101,33 @@ export function WorldStage({
     'countries',
   );
 
-  const status4xxCount =
-    traffic.status_4xx_count ?? (traffic.request_count === 0 ? 0 : undefined);
-  const requestRate = (count: number | undefined) => {
-    if (count === undefined) return '—';
-    const rate = traffic.request_count > 0 ? count / traffic.request_count : 0;
-    return rate.toLocaleString(getFormattingLocale(), {
+  const bytesProvided =
+    traffic.bytes_provided ?? (traffic.request_count === 0 ? 0 : undefined);
+  const bytesReceived =
+    traffic.bytes_received ?? (traffic.request_count === 0 ? 0 : undefined);
+  const hasRequests = traffic.request_count > 0;
+  const formatRatio = (ratio: number | undefined) => {
+    if (ratio === undefined) return '—';
+    return ratio.toLocaleString(getFormattingLocale(), {
       style: 'percent',
       maximumFractionDigits: 2,
     });
   };
+  const successRatio = hasRequests
+    ? Math.max(
+        0,
+        Math.min(
+          1,
+          (traffic.request_count - traffic.error_count) / traffic.request_count,
+        ),
+      )
+    : undefined;
+  const errorRatio = hasRequests
+    ? Math.max(0, Math.min(1, traffic.error_count / traffic.request_count))
+    : undefined;
   const headlineMetrics = [
     {
-      label: t('requests24h'),
+      label: t('requestsRange', { range: shortRangeLabel }),
       value: formatCompactNumber(traffic.request_count),
       hint: t('averageQps', {
         qps: traffic.estimated_qps.toLocaleString(getFormattingLocale(), {
@@ -96,20 +139,28 @@ export function WorldStage({
     {
       label: t('uniqueIps'),
       value: formatCompactNumber(traffic.unique_visitors),
-      hint: t('uniqueIpsHint'),
+      hint: t('uniqueIpsHint', { range: rangeLabel }),
       icon: Users,
     },
     {
-      label: t('requests4xx'),
-      value: formatCompactNumber(status4xxCount),
-      hint: t('requestShare', { rate: requestRate(status4xxCount) }),
-      icon: CircleAlert,
+      label: t('trafficServed'),
+      value: formatBytes(bytesProvided),
+      hint: t('trafficServedHint', {
+        range: rangeLabel,
+        received: formatBytes(bytesReceived),
+      }),
+      icon: ArrowUpDown,
     },
     {
-      label: t('requests5xx'),
-      value: formatCompactNumber(traffic.error_count),
-      hint: t('requestShare', { rate: requestRate(traffic.error_count) }),
-      icon: ServerCrash,
+      label: t('requestSuccessRate'),
+      value: formatRatio(successRatio),
+      hint: hasRequests
+        ? t('successRateHint', {
+            count: formatCompactNumber(traffic.error_count),
+            rate: formatRatio(errorRatio),
+          })
+        : t('noRequestsHint', { range: rangeLabel }),
+      icon: ShieldCheck,
     },
   ] as const;
 
@@ -165,6 +216,53 @@ export function WorldStage({
                 </span>
               ))}
             </div>
+            {onHoursChange ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='sm'
+                    className='h-7 gap-1.5 rounded-full border border-dashed bg-muted/15 px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted/35 hover:text-foreground'
+                    aria-label={tRange('triggerAria', {
+                      range: selectedRangeLabel,
+                    })}
+                    title={tRange('label')}
+                  >
+                    {rangeLoading ? (
+                      <Loader2 className='size-3.5 shrink-0 animate-spin' />
+                    ) : (
+                      <Clock className='size-3.5 shrink-0' />
+                    )}
+                    <span>{selectedRangeLabel}</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='end'>
+                  <DropdownMenuLabel className='text-xs text-muted-foreground'>
+                    {tRange('label')}
+                  </DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={String(selectedHours)}
+                    onValueChange={(value) => {
+                      const next = Number.parseInt(value, 10);
+                      if (next === 24 || next === 72 || next === 168) {
+                        onHoursChange(next);
+                      }
+                    }}
+                  >
+                    {DASHBOARD_RANGE_OPTIONS.map((option) => (
+                      <DropdownMenuRadioItem
+                        key={option}
+                        value={String(option)}
+                        className='text-xs'
+                      >
+                        {tRange(dashboardRangeKey(option))}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -197,6 +295,7 @@ export function WorldStage({
           <LatencyStageContent
             countryLatencies={countryLatencies}
             shouldRenderMap={shouldRenderMap}
+            hours={hours}
           />
         ) : (
           <>
@@ -213,6 +312,7 @@ export function WorldStage({
                     <WorldStageMap
                       nodes={nodes}
                       sourceCountries={sourceCountries}
+                      hours={hours}
                     />
                   ) : (
                     <div className='flex h-full items-center justify-center px-4'>

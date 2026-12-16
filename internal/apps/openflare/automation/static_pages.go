@@ -397,7 +397,7 @@ func uploadPagesDeploymentFromURL(ctx context.Context, actor identity, input map
 	if err := decodeBodyFields("openflare_pages_deployment_from_url", input, &body); err != nil {
 		return nil, invalidArguments(err)
 	}
-	item, err := cppages.UploadDeploymentFromURL(ctx, id, strings.TrimSpace(body.URL), actor.username)
+	item, err := cppages.UploadDeploymentFromURL(ctx, id, cppages.UploadFromURLInput{URL: strings.TrimSpace(body.URL)}, actor.username)
 	if err != nil {
 		return nil, resourceFailure(ctx, "upload pages deployment from url", err)
 	}

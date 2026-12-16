@@ -13,13 +13,15 @@ import {
   isOpenFlareConsoleRoute,
   openflareSecurityNavGroup,
   openflareSidebarNav,
+  openflareThreatIntelNavGroup,
+  visibleGroupItems,
 } from '@/lib/navigation/openflare-nav';
 import { OptionService, ZoneService } from '@/lib/services/openflare';
 import type {
   DashboardOverviewCompact,
   DashboardPressureCompact,
 } from '@/lib/services/openflare/types';
-import { searchData } from '@/lib/utils/search-data';
+import { searchData, searchItems } from '@/lib/utils/search-data';
 import zhCN from '@/messages/zh-CN.json';
 
 const { authStateMock } = vi.hoisted(() => ({
@@ -87,6 +89,8 @@ const dashboardFixture: DashboardOverviewCompact = {
     error_count: 5,
     status_4xx_count: 4,
     unique_visitors: 120,
+    bytes_provided: 1048576,
+    bytes_received: 512000,
     estimated_qps: 1.5,
     reported_nodes: 1,
   },
@@ -113,8 +117,15 @@ const dashboardFixture: DashboardOverviewCompact = {
   ],
   distributions: {
     source_countries: [['CN', 600]],
-    status_codes: [['2xx', 995]],
+    status_codes: [
+      ['200', 995],
+      ['502', 5],
+    ],
     top_domains: [['example.com', 900]],
+    top_paths: [['/api/v1/health', 420]],
+    top_browsers: [['Chrome', 750]],
+    top_operating_systems: [['macOS', 600]],
+    top_user_agents: [['Mozilla/5.0 Chrome/120', 750]],
   },
   country_latencies: [['CN', 600, 42.5, 18.2]],
   traffic_24h: [['2026-11-20T03:00:00Z', 1000, 5, 120, 995, 4, 1]],
@@ -200,7 +211,6 @@ describe('Security menu split, dashboard layout, and global settings', () => {
     expect(openflareSecurityNavGroup.items).toEqual([
       { titleKey: 'waf', url: '/waf' },
       { titleKey: 'attackProtection', url: '/attack-protection' },
-      { titleKey: 'ipGroups', url: '/ip-groups' },
       { titleKey: 'securitySettings', url: '/security-settings' },
     ]);
     expect(
@@ -218,21 +228,62 @@ describe('Security menu split, dashboard layout, and global settings', () => {
     ).toBe(true);
   });
 
-  it('places attack logs above access logs in sidebar navigation', () => {
-    const logItemIndexes = openflareSidebarNav.flatMap((entry, index) => {
-      if (
-        entry.kind === 'item' &&
-        ['attackLogs', 'accessLogs'].includes(entry.titleKey)
-      ) {
-        return [{ titleKey: entry.titleKey, index }];
-      }
-      return [];
-    });
-
-    expect(logItemIndexes).toEqual([
-      { titleKey: 'attackLogs', index: logItemIndexes[0].index },
-      { titleKey: 'accessLogs', index: logItemIndexes[0].index + 1 },
-    ]);
+  it('keeps each investigation URL unique, honors menu visibility and gates new admin entries', () => {
+    const routes = [
+      '/attack-logs',
+      '/access-logs',
+      '/ip-profiles',
+      '/ip-groups',
+      '/intelligence-settings',
+    ];
+    const nav = openflareSidebarNav.flatMap((entry) =>
+      entry.kind === 'group' ? entry.items.map((x) => x.url) : [entry.url],
+    );
+    expect(nav.filter((path) => routes.includes(path))).toEqual(routes);
+    expect(isOpenFlareConsoleRoute('/access-overview')).toBe(false);
+    expect(searchData.some((item) => item.url === '/access-overview')).toBe(
+      false,
+    );
+    for (const path of routes) {
+      expect(isNavGroupActive(path, openflareThreatIntelNavGroup)).toBe(true);
+      expect(isNavGroupActive(path, openflareSecurityNavGroup)).toBe(false);
+      expect(isOpenFlareConsoleRoute(path)).toBe(true);
+    }
+    expect(
+      visibleGroupItems(
+        openflareThreatIntelNavGroup,
+        { '/attack-logs': false },
+        true,
+      ).map((x) => x.url),
+    ).toEqual(routes.filter((url) => url !== '/attack-logs'));
+    expect(
+      visibleGroupItems(openflareThreatIntelNavGroup, {}, false).map(
+        (x) => x.url,
+      ),
+    ).toEqual(
+      routes.filter(
+        (x) => !['/ip-profiles', '/intelligence-settings'].includes(x),
+      ),
+    );
+    expect(
+      visibleGroupItems(
+        openflareThreatIntelNavGroup,
+        Object.fromEntries(routes.map((url) => [url, false])),
+        true,
+      ),
+    ).toEqual([]);
+    for (const url of [
+      '/ip-profiles',
+      '/attack-logs',
+      '/intelligence-settings',
+    ]) {
+      expect(searchItems('', false, (k) => k).some((x) => x.url === url)).toBe(
+        false,
+      );
+      expect(
+        searchItems('', true, (k) => k).filter((x) => x.url === url),
+      ).toHaveLength(1);
+    }
   });
 
   it('places request pressure below 24h request trend and RPS rankings above traffic & capacity trend on dashboard', async () => {
@@ -250,13 +301,46 @@ describe('Security menu split, dashboard layout, and global settings', () => {
       name: '总览',
     });
     expect(screen.queryByText('全球延迟视图')).not.toBeInTheDocument();
+    expect(screen.getByText('提供的流量')).toBeInTheDocument();
+    expect(screen.getByText('1 MB')).toBeInTheDocument();
+    expect(screen.getByText('最近 24 小时 · 接收 500 KB')).toBeInTheDocument();
+    expect(screen.getByText('最近请求成功率')).toBeInTheDocument();
+    expect(screen.getAllByText('99.5%').length).toBeGreaterThan(0);
+    expect(screen.getByText('5xx 错误 5 · 占比 0.5%')).toBeInTheDocument();
+    expect(screen.queryByText('4xx 请求')).not.toBeInTheDocument();
+    expect(screen.queryByText('5xx 请求')).not.toBeInTheDocument();
+
     const reqTrend = await screen.findByText('24 小时请求趋势');
     const pressure = await screen.findByText('请求压力');
-    const topDomain = await screen.findByText('Top Domain');
     expect(screen.queryByText('平均 RPS 最高域名')).not.toBeInTheDocument();
     stream.emit('pressure', JSON.stringify(pressureFixture));
     const topHostRps = await screen.findByText('平均 RPS 最高域名');
     const topIpRps = await screen.findByText('平均 RPS 最高 IP');
+    const statusDist = await screen.findByText('状态码分布');
+    const osDist = await screen.findByText('操作系统分布');
+    const topDomain = await screen.findByText('Top Domain');
+    const topPaths = await screen.findByText('热门路径');
+    const topBrowsers = await screen.findByText('热门浏览器');
+    const topUa = await screen.findByText('热门 User-Agent');
+    expect(screen.getByText('HTTP 200')).toBeInTheDocument();
+    expect(screen.getByText('HTTP 502')).toBeInTheDocument();
+    expect(screen.getByText('0.5%')).toBeInTheDocument();
+    expect(screen.getByText('macOS')).toBeInTheDocument();
+    expect(screen.getByText('100%')).toBeInTheDocument();
+    expect(screen.getByText('/api/v1/health')).toBeInTheDocument();
+    expect(screen.getByText('Chrome')).toBeInTheDocument();
+    expect(screen.getByText('Mozilla/5.0 Chrome/120')).toBeInTheDocument();
+    for (const duplicateTitle of [
+      '来源分布',
+      '设备类型分布',
+      '总请求数',
+      '总访问量',
+      '已传输流量',
+      '热门主机',
+      '热门 IP',
+    ]) {
+      expect(screen.queryByText(duplicateTitle)).not.toBeInTheDocument();
+    }
     const capacityTrend = await screen.findByText('24 小时业务流量与容量趋势');
 
     expect(
@@ -268,19 +352,39 @@ describe('Security menu split, dashboard layout, and global settings', () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      pressure.compareDocumentPosition(topDomain) &
+      pressure.compareDocumentPosition(topHostRps) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      topDomain.compareDocumentPosition(topHostRps) &
+      topHostRps.compareDocumentPosition(topIpRps) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      topHostRps.compareDocumentPosition(capacityTrend) &
+      topIpRps.compareDocumentPosition(statusDist) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      topIpRps.compareDocumentPosition(capacityTrend) &
+      statusDist.compareDocumentPosition(osDist) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      osDist.compareDocumentPosition(topDomain) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      topDomain.compareDocumentPosition(topPaths) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      topPaths.compareDocumentPosition(topBrowsers) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      topBrowsers.compareDocumentPosition(topUa) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      topUa.compareDocumentPosition(capacityTrend) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
@@ -290,6 +394,21 @@ describe('Security menu split, dashboard layout, and global settings', () => {
     expect(await screen.findByText('节点负载排行')).toBeInTheDocument();
     expect(screen.getAllByText('1,000 次请求').length).toBeGreaterThan(0);
     expect(screen.getByText('CPU 12% · 内存 34%')).toBeInTheDocument();
+
+    const latencyToggle = screen.getByRole('button', {
+      name: '切换为全球延迟视图',
+    });
+    const rangeTrigger = screen.getByRole('button', {
+      name: '数据范围：24 小时',
+    });
+    expect(rangeTrigger).toHaveTextContent('24 小时');
+    expect(
+      rangeTrigger.compareDocumentPosition(latencyToggle) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('radio', { name: '3 天' }),
+    ).not.toBeInTheDocument();
 
     await user.click(
       screen.getByRole('button', { name: '切换为全球延迟视图' }),
@@ -316,13 +435,19 @@ describe('Security menu split, dashboard layout, and global settings', () => {
       await screen.findByRole('heading', { name: '总览' }),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('radio', { name: '3 天' }));
+    await user.click(screen.getByRole('button', { name: '数据范围：24 小时' }));
+    await user.click(
+      await screen.findByRole('menuitemradio', { name: '7 天' }),
+    );
     expect(stream.close).toHaveBeenCalledOnce();
     const filteredStream = DashboardEventSource.connections.at(-1)!;
     expect(filteredStream.url).toBe(
-      '/api/v1/d/dashboard/overview/events?hours=72',
+      '/api/v1/d/dashboard/overview/events?hours=168',
     );
     expect(screen.getByRole('heading', { name: '总览' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '数据范围：7 天' }),
+    ).toHaveTextContent('7 天');
     expect(screen.queryByText('cdn.example.com')).not.toBeInTheDocument();
     filteredStream.emit('section-error', 'pressure');
     expect(screen.getByRole('heading', { name: '总览' })).toBeInTheDocument();
@@ -330,12 +455,51 @@ describe('Security menu split, dashboard layout, and global settings', () => {
       'pressure',
       JSON.stringify({
         ...pressureFixture,
+        bucket_seconds: 900,
         top_hosts: [['filtered.example.com', 500]],
       }),
     );
     expect(await screen.findByText('filtered.example.com')).toBeInTheDocument();
+    expect(screen.getAllByText('近 7 天平均请求速率')).toHaveLength(2);
+    filteredStream.emit(
+      'overview',
+      JSON.stringify({
+        ...dashboardFixture,
+        traffic: {
+          ...dashboardFixture.traffic,
+          request_count: 0,
+          error_count: 0,
+          bytes_provided: 0,
+          bytes_received: 0,
+        },
+      }),
+    );
+    expect(await screen.findByText('7天请求')).toBeInTheDocument();
+    expect(await screen.findByText('7 天请求趋势')).toBeInTheDocument();
+    expect(
+      await screen.findByText('7 天业务流量与容量趋势'),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('最近 7 天暂无请求')).toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument();
+
+    vi.mocked(ZoneService.list).mockResolvedValue([
+      { id: 1, domain: 'example.com' } as never,
+    ]);
+    vi.mocked(ZoneService.getOverview).mockResolvedValue({
+      zone: { id: 1, domain: 'example.com' },
+      domains: [{ domain: 'cdn.example.com' }],
+    } as never);
+    await user.click(screen.getByRole('button', { name: '按域名筛选' }));
+    await user.click(
+      await screen.findByRole('checkbox', { name: '选择域名 cdn.example.com' }),
+    );
+    const hostFilteredStream = DashboardEventSource.connections.at(-1)!;
+    expect(hostFilteredStream.url).toBe(
+      '/api/v1/d/dashboard/overview/events?hours=168&hosts=cdn.example.com',
+    );
     view.unmount();
-    expect(filteredStream.close).toHaveBeenCalledOnce();
+    expect(hostFilteredStream.close).toHaveBeenCalledOnce();
   });
 
   it('renders and saves global default rate limits in /security-settings with no axe violations', async () => {

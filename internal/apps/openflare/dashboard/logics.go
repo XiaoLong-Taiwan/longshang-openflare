@@ -33,6 +33,8 @@ type Traffic struct {
 	Status4xxCount int64   `json:"status_4xx_count"`
 	UniqueVisitors int64   `json:"unique_visitors"`
 	ErrorCount     int64   `json:"error_count"`
+	BytesProvided  int64   `json:"bytes_provided"`
+	BytesReceived  int64   `json:"bytes_received"`
 	EstimatedQPS   float64 `json:"estimated_qps"`
 	ReportedNodes  int     `json:"reported_nodes"`
 }
@@ -55,7 +57,7 @@ type NodeHealth struct {
 	GeoLatitude         *float64 `json:"geo_latitude"`
 	GeoLongitude        *float64 `json:"geo_longitude"`
 	Status              string   `json:"status"`
-	OpenrestyStatus     string   `json:"openresty_status"`
+	EdgeStatus          string   `json:"edge_status"`
 	CurrentVersion      string   `json:"current_version"`
 	LastSeenAt          any      `json:"last_seen_at"`
 	ActiveEventCount    int      `json:"active_event_count"`
@@ -77,14 +79,15 @@ type CountryLatency struct {
 
 // OverviewView is the expanded dashboard overview payload.
 type OverviewView struct {
-	GeneratedAt      time.Time                          `json:"generated_at"`
-	Summary          Summary                            `json:"summary"`
-	Traffic          Traffic                            `json:"traffic"`
-	Capacity         Capacity                           `json:"capacity"`
-	Distributions    observability.TrafficDistributions `json:"distributions"`
-	CountryLatencies []CountryLatency                   `json:"country_latencies"`
-	Trends           observability.NodeTrends           `json:"trends"`
-	Nodes            []NodeHealth                       `json:"nodes"`
+	GeneratedAt      time.Time                                 `json:"generated_at"`
+	Summary          Summary                                   `json:"summary"`
+	Traffic          Traffic                                   `json:"traffic"`
+	Capacity         Capacity                                  `json:"capacity"`
+	Distributions    observability.TrafficDistributions        `json:"distributions"`
+	AccessBreakdown  observability.AccessDistributionBreakdown `json:"access_breakdown"`
+	CountryLatencies []CountryLatency                          `json:"country_latencies"`
+	Trends           observability.NodeTrends                  `json:"trends"`
+	Nodes            []NodeHealth                              `json:"nodes"`
 }
 
 // OverviewPayload is the compact legacy dashboard overview response.
@@ -100,9 +103,13 @@ type OverviewPayload struct {
 }
 
 type distributionsPayload struct {
-	StatusCodes     [][]any `json:"status_codes"`
-	TopDomains      [][]any `json:"top_domains"`
-	SourceCountries [][]any `json:"source_countries"`
+	StatusCodes         [][]any `json:"status_codes"`
+	TopDomains          [][]any `json:"top_domains"`
+	SourceCountries     [][]any `json:"source_countries"`
+	TopPaths            [][]any `json:"top_paths"`
+	TopBrowsers         [][]any `json:"top_browsers"`
+	TopOperatingSystems [][]any `json:"top_operating_systems"`
+	TopUserAgents       [][]any `json:"top_user_agents"`
 }
 
 type trendsPayload struct {
@@ -112,12 +119,35 @@ type trendsPayload struct {
 	DiskIO24h   [][]any `json:"disk_io_24h"`
 }
 
-// GetOverview aggregates dashboard overview data from nodes and observability tables.
+const (
+	defaultDashboardHours = 24
+	dashboardHours3Days   = 72
+	dashboardHours7Days   = 168
+)
+
+func isSupportedDashboardHours(hours int) bool {
+	return hours == defaultDashboardHours || hours == dashboardHours3Days || hours == dashboardHours7Days
+}
+
+func normalizeDashboardHours(hours int) int {
+	if isSupportedDashboardHours(hours) {
+		return hours
+	}
+	return defaultDashboardHours
+}
+
+// GetOverview aggregates 24h dashboard overview data from nodes and observability tables.
 func GetOverview(ctx context.Context) (*OverviewPayload, error) {
-	if payload, ok := getCachedOverview(); ok {
+	return GetOverviewForHours(ctx, defaultDashboardHours)
+}
+
+// GetOverviewForHours aggregates dashboard overview data across 24h, 72h, or 168h windows.
+func GetOverviewForHours(ctx context.Context, hours int) (*OverviewPayload, error) {
+	normalizedHours := normalizeDashboardHours(hours)
+	if payload, ok := getCachedOverview(normalizedHours); ok {
 		return payload, nil
 	}
-	view, err := buildOverviewView(ctx)
+	view, err := buildOverviewViewForHours(ctx, normalizedHours)
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +155,18 @@ func GetOverview(ctx context.Context) (*OverviewPayload, error) {
 		return nil, err
 	}
 	payload := compressOverview(view)
-	setCachedOverview(payload)
+	setCachedOverview(normalizedHours, payload)
 	return payload, nil
 }
 
 func buildOverviewView(ctx context.Context) (*OverviewView, error) {
-	now := time.Now()
-	since := now.Add(-24 * time.Hour)
+	return buildOverviewViewForHours(ctx, defaultDashboardHours)
+}
+
+func buildOverviewViewForHours(ctx context.Context, hours int) (*OverviewView, error) {
+	normalizedHours := normalizeDashboardHours(hours)
+	now := time.Now().UTC()
+	since := now.Add(-time.Duration(normalizedHours) * time.Hour)
 
 	nodes, err := cpnode.ListNodes(ctx)
 	if err != nil {
@@ -142,7 +177,7 @@ func buildOverviewView(ctx context.Context) (*OverviewView, error) {
 	if err != nil {
 		return nil, err
 	}
-	snapshots, err := cpobs.ListMetricSnapshotsSince(ctx, "", since, dashboardOverviewSnapshotLimit)
+	trends, err := observability.BuildNodeTrendsForHours(ctx, now, "", normalizedHours)
 	if err != nil {
 		return nil, err
 	}
@@ -162,8 +197,9 @@ func buildOverviewView(ctx context.Context) (*OverviewView, error) {
 		Distributions: observability.BuildTrafficDistributionsFromAccessLogs(
 			ctx, "", since, now, dashboardDistributionLimit, accessLogRegions,
 		),
+		AccessBreakdown:  observability.BuildAccessDistributionBreakdown(ctx, since, now),
 		CountryLatencies: buildCountryLatencies(accessLogRegions),
-		Trends:           observability.BuildNodeTrends(ctx, now, "", snapshots),
+		Trends:           trends,
 	}
 
 	// Global traffic summary uses true window uniqExact for UV (not sum of hourly uniques).
@@ -174,15 +210,17 @@ func buildOverviewView(ctx context.Context) (*OverviewView, error) {
 		view.Traffic.RequestCount = summary.RequestCount
 		view.Traffic.Status4xxCount = summary.Status4xxCount
 		view.Traffic.ErrorCount = summary.ErrorCount
+		view.Traffic.BytesProvided = summary.BytesSent
+		view.Traffic.BytesReceived = summary.RequestLength
 		view.Traffic.UniqueVisitors = summary.UniqueIPCount
 		view.Traffic.ReportedNodes = int(summary.NodeCount)
 		if summary.RequestCount > 0 {
-			// Average QPS over the 24h window.
-			view.Traffic.EstimatedQPS = float64(summary.RequestCount) / (24 * 3600)
+			// Average QPS over the active dashboard window.
+			view.Traffic.EstimatedQPS = float64(summary.RequestCount) / float64(normalizedHours*3600)
 		}
 	} else {
-		// Fallback: sum hourly request/error buckets only (UV left from summary path).
-		applyTrafficTotalsFromTrend(&view.Traffic, view.Trends.Traffic24h)
+		// Fallback: sum hourly request/error/byte buckets only (UV left from summary path).
+		applyTrafficTotalsFromTrend(&view.Traffic, view.Trends.Traffic24h, view.Trends.Network24h)
 	}
 
 	nodeTraffic := map[string]analytics.OpenFlareAccessLogNodeAggregate{}
@@ -210,7 +248,7 @@ func buildOverviewView(ctx context.Context) (*OverviewView, error) {
 		case nodeStatusPending:
 			view.Summary.PendingNodes++
 		}
-		if node.OpenrestyStatus == "unhealthy" {
+		if node.EdgeStatus == "unhealthy" {
 			view.Summary.UnhealthyNodes++
 		}
 
@@ -225,7 +263,7 @@ func buildOverviewView(ctx context.Context) (*OverviewView, error) {
 			GeoLatitude:      node.GeoLatitude,
 			GeoLongitude:     node.GeoLongitude,
 			Status:           computedStatus,
-			OpenrestyStatus:  node.OpenrestyStatus,
+			EdgeStatus:       node.EdgeStatus,
 			CurrentVersion:   node.CurrentVersion,
 			LastSeenAt:       nodeViewLastSeenAt(&node),
 			ActiveEventCount: len(nodeActiveEvents),
@@ -264,13 +302,12 @@ func applyNodeSnapshotMetrics(nodeHealth *NodeHealth, snapshot *model.OpenFlareM
 		return cpuNodeCount, memoryNodeCount
 	}
 	nodeHealth.CPUUsagePercent = snapshot.CPUUsagePercent
-	nodeHealth.MemoryUsagePercent = observability.Percentage(snapshot.MemoryUsedBytes, snapshot.MemoryTotalBytes)
+	memoryUsage, memoryKnown := observability.MemoryUsageSample(snapshot)
+	nodeHealth.MemoryUsagePercent = memoryUsage
 	nodeHealth.StorageUsagePercent = observability.Percentage(snapshot.StorageUsedBytes, snapshot.StorageTotalBytes)
-	if snapshot.CPUUsagePercent > 0 {
-		view.Capacity.AverageCPUUsagePercent += snapshot.CPUUsagePercent
-		cpuNodeCount++
-	}
-	if nodeHealth.MemoryUsagePercent > 0 {
+	view.Capacity.AverageCPUUsagePercent += snapshot.CPUUsagePercent
+	cpuNodeCount++
+	if memoryKnown {
 		view.Capacity.AverageMemoryUsagePercent += nodeHealth.MemoryUsagePercent
 		memoryNodeCount++
 	}
@@ -286,18 +323,24 @@ func applyNodeSnapshotMetrics(nodeHealth *NodeHealth, snapshot *model.OpenFlareM
 	return cpuNodeCount, memoryNodeCount
 }
 
-func applyTrafficTotalsFromTrend(traffic *Traffic, points []observability.TrafficTrendPoint) {
+func applyTrafficTotalsFromTrend(traffic *Traffic, points []observability.TrafficTrendPoint, networkPoints []observability.NetworkTrendPoint) {
 	if traffic == nil {
 		return
 	}
 	traffic.RequestCount = 0
 	traffic.Status4xxCount = 0
 	traffic.ErrorCount = 0
+	traffic.BytesProvided = 0
+	traffic.BytesReceived = 0
 	// Do not sum hourly unique visitors — that overcounts. UV must come from TrafficSummary.
 	for _, point := range points {
 		traffic.RequestCount += point.RequestCount
 		traffic.Status4xxCount += point.Status4xxCount
 		traffic.ErrorCount += point.ErrorCount
+	}
+	for _, point := range networkPoints {
+		traffic.BytesProvided += point.BytesProvided
+		traffic.BytesReceived += point.BytesReceived
 	}
 	if traffic.RequestCount > 0 && traffic.ReportedNodes == 0 {
 		traffic.ReportedNodes = 1
@@ -308,9 +351,13 @@ func compressOverview(view *OverviewView) *OverviewPayload {
 	if view == nil {
 		return &OverviewPayload{
 			Distributions: distributionsPayload{
-				StatusCodes:     [][]any{},
-				TopDomains:      [][]any{},
-				SourceCountries: [][]any{},
+				StatusCodes:         [][]any{},
+				TopDomains:          [][]any{},
+				SourceCountries:     [][]any{},
+				TopPaths:            [][]any{},
+				TopBrowsers:         [][]any{},
+				TopOperatingSystems: [][]any{},
+				TopUserAgents:       [][]any{},
 			},
 			CountryLatencies: [][]any{},
 			Trends: trendsPayload{
@@ -328,9 +375,13 @@ func compressOverview(view *OverviewView) *OverviewPayload {
 		Traffic:     view.Traffic,
 		Capacity:    view.Capacity,
 		Distributions: distributionsPayload{
-			StatusCodes:     compressDistributionItems(view.Distributions.StatusCodes),
-			TopDomains:      compressDistributionItems(view.Distributions.TopDomains),
-			SourceCountries: compressDistributionItems(view.Distributions.SourceCountries),
+			StatusCodes:         compressDistributionItems(view.Distributions.StatusCodes),
+			TopDomains:          compressDistributionItems(view.Distributions.TopDomains),
+			SourceCountries:     compressDistributionItems(view.Distributions.SourceCountries),
+			TopPaths:            compressDistributionItems(view.AccessBreakdown.TopPaths),
+			TopBrowsers:         compressDistributionItems(view.AccessBreakdown.TopBrowsers),
+			TopOperatingSystems: compressDistributionItems(view.AccessBreakdown.TopOperatingSystems),
+			TopUserAgents:       compressDistributionItems(view.AccessBreakdown.TopUserAgents),
 		},
 		CountryLatencies: compressCountryLatencies(view.CountryLatencies),
 		Trends: trendsPayload{
@@ -453,7 +504,7 @@ func compressDashboardNodes(nodes []NodeHealth) [][]any {
 			node.GeoLatitude,
 			node.GeoLongitude,
 			node.Status,
-			node.OpenrestyStatus,
+			node.EdgeStatus,
 			node.CurrentVersion,
 			node.LastSeenAt,
 			node.ActiveEventCount,

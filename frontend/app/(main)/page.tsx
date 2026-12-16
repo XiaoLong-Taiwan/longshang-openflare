@@ -11,15 +11,15 @@ import {
   DashboardService,
 } from '@/lib/services/openflare';
 
+import { OverviewHostFilter } from './access-logs/components/overview-toolbar';
+import type { DashboardRangeHours } from './components/dashboard/dashboard-utils';
 import {
-  RATE_LIMIT_RANGE_OPTIONS,
-  type RateLimitRangeHours,
-} from './access-logs/components/access-log-utils';
-import { OverviewToolbar } from './access-logs/components/overview-toolbar';
-import {
-  SourceDistributionChart,
+  OperatingSystemDistributionChart,
   StatusCodeDistributionChart,
+  TopBrowserDistributionChart,
   TopDomainChart,
+  TopPathDistributionChart,
+  TopUserAgentDistributionChart,
 } from './components/dashboard/distribution-rank-charts';
 import { NodeHealthTable } from './components/dashboard/node-health-table';
 import { RatePressureChart } from './components/dashboard/rate-pressure-chart';
@@ -30,10 +30,10 @@ import { WorldStage } from './components/dashboard/world-stage';
 
 export default function OpenFlareDashboardPage() {
   const t = useTranslations('dashboard');
-  const tRate = useTranslations('rateLimits');
-  const [hours, setHours] = useState<RateLimitRangeHours>(24);
+  const [hours, setHours] = useState<DashboardRangeHours>(24);
   const [hosts, setHosts] = useState<string[]>([]);
   const [overview, setOverview] = useState<DashboardOverview>();
+  const [overviewHours, setOverviewHours] = useState<DashboardRangeHours>(24);
   const [overviewFailed, setOverviewFailed] = useState(false);
   const [pressureState, setPressureState] = useState<{
     filters: string;
@@ -53,6 +53,7 @@ export default function OpenFlareDashboardPage() {
         unsubscribe ??= DashboardService.subscribeOverview(hours, hosts, {
           onOverview: (data) => {
             setOverview((previous) => replaceEqualDeep(previous, data));
+            setOverviewHours(hours);
             setOverviewFailed(false);
           },
           onPressure: (data) => setPressureState({ filters, data }),
@@ -89,10 +90,8 @@ export default function OpenFlareDashboardPage() {
     pressureState?.filters === filters ? pressureState : undefined;
   const pressureLoading = !pressure?.data && !pressure?.failed;
   const pressureError = pressure?.failed ? new Error(t('requestFailed')) : null;
-  const rangeOptions = RATE_LIMIT_RANGE_OPTIONS.map((option) => ({
-    value: option.value,
-    label: tRate(option.labelKey),
-  }));
+  const rangeLoading =
+    Boolean(overview) && overviewHours !== hours && !overviewFailed;
 
   return (
     <div className='flex w-full flex-col gap-6 py-6 px-1'>
@@ -110,21 +109,30 @@ export default function OpenFlareDashboardPage() {
         )
       ) : (
         <>
+          {overviewFailed ? (
+            <ErrorInline
+              message={t('loadFailed', { error: t('requestFailed') })}
+              onRetry={retry}
+            />
+          ) : null}
           <WorldStage
             traffic={overview.traffic}
             nodes={overview.nodes}
             sourceCountries={overview.distributions.source_countries}
             countryLatencies={overview.country_latencies}
+            hours={overviewHours}
+            selectedHours={hours}
+            rangeLoading={rangeLoading}
+            onHoursChange={setHours}
           />
 
-          <div className='grid gap-6'>
-            <TrafficTrendChart
-              points={overview.trends.traffic_24h}
-              metricStyle
-            />
-          </div>
+          <TrafficTrendChart
+            points={overview.trends.traffic_24h}
+            hours={overviewHours}
+            metricStyle
+          />
 
-          <div className='grid gap-6'>
+          <section className='flex flex-col gap-4'>
             <RatePressureChart
               data={pressure?.data}
               hours={hours}
@@ -132,42 +140,50 @@ export default function OpenFlareDashboardPage() {
               error={pressureError}
               onRetry={retry}
               toolbar={
-                <OverviewToolbar
-                  hours={hours}
-                  hosts={hosts}
-                  onHoursChange={(next) =>
-                    setHours(next as RateLimitRangeHours)
-                  }
-                  onHostsChange={setHosts}
-                  rangeOptions={rangeOptions}
-                />
+                <OverviewHostFilter hosts={hosts} onHostsChange={setHosts} />
               }
             />
-          </div>
 
-          <div className='grid gap-6 xl:grid-cols-3'>
-            <SourceDistributionChart
-              items={overview.distributions.source_countries}
+            <RateRankCards
+              data={pressure?.data}
+              loading={pressureLoading}
+              error={pressureError}
+              hours={hours}
             />
+          </section>
+
+          <div className='grid gap-6 lg:grid-cols-2'>
             <StatusCodeDistributionChart
               items={overview.distributions.status_codes}
+              hours={overviewHours}
             />
+            <OperatingSystemDistributionChart
+              items={overview.distributions.top_operating_systems}
+              hours={overviewHours}
+            />
+          </div>
+
+          <div className='grid gap-6 lg:grid-cols-2'>
             <TopDomainChart items={overview.distributions.top_domains} />
-          </div>
-
-          <RateRankCards
-            data={pressure?.data}
-            loading={pressureLoading}
-            error={pressureError}
-            hours={hours}
-          />
-
-          <div className='grid gap-6'>
-            <TrafficCapacityTrendChart
-              networkPoints={overview.trends.network_24h}
-              capacityPoints={overview.trends.capacity_24h}
+            <TopPathDistributionChart
+              items={overview.distributions.top_paths}
+              hours={overviewHours}
+            />
+            <TopBrowserDistributionChart
+              items={overview.distributions.top_browsers}
+              hours={overviewHours}
+            />
+            <TopUserAgentDistributionChart
+              items={overview.distributions.top_user_agents}
+              hours={overviewHours}
             />
           </div>
+
+          <TrafficCapacityTrendChart
+            networkPoints={overview.trends.network_24h}
+            capacityPoints={overview.trends.capacity_24h}
+            hours={overviewHours}
+          />
 
           <NodeHealthTable nodes={overview.nodes} />
         </>

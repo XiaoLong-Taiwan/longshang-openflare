@@ -28,11 +28,11 @@ import (
 	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	infrasettings "github.com/Rain-kl/OpenFlare/internal/infra/settings"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/edgeconfig"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/performance"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/glebarez/sqlite"
 	"github.com/pressly/goose/v3"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
@@ -275,7 +275,7 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	}
 	for _, node := range []cpnode.OpenFlareNode{
 		{NodeID: "test-pingora", Name: "Pingora", Engine: "pingora"},
-		{NodeID: "test-openresty", Name: "OpenResty", Engine: "openresty"},
+		{NodeID: "test-compute", Name: "Compute", NodeType: cpnode.OpenFlareComputeNodeType, Engine: "pingora"},
 	} {
 		if err := cpnode.CreateNode(ctx, &node); err != nil {
 			t.Fatal(err)
@@ -285,7 +285,7 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	if err := cpperf.AssignPolicy(ctx, id, []string{"test-pingora"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := cpperf.AssignPolicy(ctx, id, []string{"test-openresty"}); !errors.Is(err, cpperf.ErrInvalidPerformancePolicyNodes) {
+	if err := cpperf.AssignPolicy(ctx, id, []string{"test-compute"}); !errors.Is(err, cpperf.ErrInvalidPerformancePolicyNodes) {
 		t.Fatalf("expected invalid node assignment, got %v", err)
 	}
 	if _, err := cpperf.GetNodePolicy(ctx, "test-pingora"); err != nil {
@@ -298,8 +298,8 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	if err != nil || settings != defaultPolicy.SettingsJSON {
 		t.Fatalf("expected node to inherit the default policy, got %q, %v", settings, err)
 	}
-	if _, err := cpperf.GetNodePolicy(ctx, "test-openresty"); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("non-Pingora node was eligible for a performance policy: %v", err)
+	if _, err := cpperf.GetNodePolicy(ctx, "test-compute"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("non-edge node was eligible for a performance policy: %v", err)
 	}
 
 	var trustedProxyConfig model.SystemConfig
@@ -366,13 +366,20 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 			t.Errorf("Migrate() did not create %s", table)
 		}
 	}
-	for _, col := range []string{"geo_source", "owner_user_id", "openresty_connections", "capacity_bandwidth_mbps", "capacity_connections", "capacity_weight", "ofc_peer_port", "ofc_peer_certificate"} {
+	for _, col := range []string{"geo_source", "owner_user_id", "edge_status", "edge_message", "edge_connections", "restart_edge_requested", "capacity_bandwidth_mbps", "capacity_connections", "capacity_weight", "ofc_peer_port", "ofc_peer_certificate"} {
 		if !sqliteDB.Migrator().HasColumn("of_nodes", col) {
 			t.Errorf("Migrate() did not create of_nodes.%s", col)
 		}
 	}
-	if sqliteDB.Migrator().HasColumn("of_nodes", "network_group") {
-		t.Error("Migrate() should have dropped of_nodes.network_group")
+	for _, oldCol := range []string{"network_group", "openresty_status", "openresty_message", "openresty_connections", "restart_openresty_requested"} {
+		if sqliteDB.Migrator().HasColumn("of_nodes", oldCol) {
+			t.Errorf("Migrate() should have removed of_nodes.%s", oldCol)
+		}
+	}
+	for _, oldCol := range []string{"source_version", "main_config", "rendered_config"} {
+		if sqliteDB.Migrator().HasColumn("of_config_versions", oldCol) {
+			t.Errorf("Migrate() should have removed of_config_versions.%s", oldCol)
+		}
 	}
 	for _, table := range []string{
 		"of_node_tags",
@@ -402,6 +409,12 @@ func TestMigrateInitializesSQLiteDatabase(t *testing.T) {
 	}
 	if sqliteDB.Migrator().HasTable("of_node_edge_health") {
 		t.Error("Migrate() should have dropped of_node_edge_health")
+	}
+	if !sqliteDB.Migrator().HasTable("of_exec_tasks") {
+		t.Error("Migrate() must preserve of_exec_tasks for persistent execution history")
+	}
+	if !sqliteDB.Migrator().HasTable("of_exec_task_results") {
+		t.Error("Migrate() must preserve of_exec_task_results for persistent execution history")
 	}
 	for _, col := range []string{
 		"client_region", "ip_family", "stats_version", "rtt_hist",
@@ -514,6 +527,7 @@ func assertScheduleLogDefaults(t *testing.T) {
 		"of_dns_account_refresh",
 		"of_automation_cleanup",
 		"of_pages_ofpd_backfill",
+		"of_intelligence_analysis",
 	}, failureOnlyTypes)
 }
 
@@ -560,7 +574,7 @@ func TestReleaseSourceDefaultsMigrationSQLite(t *testing.T) {
 			model.ConfigKeyAgentUpdateRepo:          forkRepo,
 			model.ConfigKeyTunnelUpdateRepo:         customTunnelRepo,
 			model.ConfigKeySmartDNSUpdateRepo:       forkRepo,
-			model.ConfigKeyNetIntelBGPToolsUA:       "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)",
+			"netintel_bgptools_user_agent":          "OpenFlare-NetIntel/1.0 (+https://github.com/XiaoLong-Taiwan/longshang-openflare)",
 		} {
 			var got string
 			require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT value FROM w_system_configs WHERE key = ?", key).Scan(&got), "read %s", key)
@@ -676,20 +690,17 @@ func TestNodeQuarantineAndCertDeliveryMigrations(t *testing.T) {
 	var beforeRevision int64
 	require.NoError(t, scrubDB.Raw("SELECT source_revision FROM of_edge_snapshot_state WHERE id = 1").Scan(&beforeRevision).Error)
 
-	dirty := fixtures.ConfigVersion{
-		Version:          "legacy-v3",
-		SnapshotJSON:     `{"snapshot":{}}`,
-		SupportFilesJSON: `[{"path":"1.key","content":"-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n"}]`,
-		Checksum:         "legacy-sum",
-		PayloadChecksum:  "legacy-payload-sum",
-	}
-	require.NoError(t, scrubDB.Create(&dirty).Error)
+	dirtyVersion := "legacy-v3"
+	require.NoError(t, scrubDB.Exec(`
+		INSERT INTO of_config_versions (version, snapshot_json, main_config, rendered_config, support_files_json, checksum, payload_checksum, engine, created_by)
+		VALUES (?, ?, '', '', ?, ?, ?, 'pingora', 'test')
+	`, dirtyVersion, `{"snapshot":{}}`, `[{"path":"1.key","content":"-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n"}]`, "legacy-sum", "legacy-payload-sum").Error)
 
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)
 
 	var scrubbed fixtures.ConfigVersion
-	require.NoError(t, scrubDB.Where("version = ?", dirty.Version).First(&scrubbed).Error)
+	require.NoError(t, scrubDB.Where("version = ?", dirtyVersion).First(&scrubbed).Error)
 	assert.Equal(t, "[]", scrubbed.SupportFilesJSON)
 	assert.Empty(t, scrubbed.PayloadChecksum)
 
@@ -710,4 +721,236 @@ func assertWAFWhitelistTriggers(t *testing.T, ctx context.Context) {
 	after, _, err := publication.SiteRevisions(ctx)
 	require.NoError(t, err)
 	require.Equal(t, before+3, after)
+}
+
+func TestRetireNetIntelBGPToolsUserAgentMigration(t *testing.T) {
+	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		DisableForeignKeyConstraintWhenMigrating: true,
+	})
+	require.NoError(t, err)
+	sqlDB, err := sqliteDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	gooseFS, err := fs.Sub(migrationFS, "goose/sqlite")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, gooseFS)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	_, err = provider.UpTo(ctx, 202612080001)
+	require.NoError(t, err)
+
+	var beforeCount int64
+	require.NoError(t, sqliteDB.Raw("SELECT COUNT(*) FROM w_system_configs WHERE key = ?", "netintel_bgptools_user_agent").Scan(&beforeCount).Error)
+	assert.Equal(t, int64(1), beforeCount)
+
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+
+	var afterCount int64
+	require.NoError(t, sqliteDB.Raw("SELECT COUNT(*) FROM w_system_configs WHERE key = ?", "netintel_bgptools_user_agent").Scan(&afterCount).Error)
+	assert.Zero(t, afterCount)
+}
+
+func TestOpenRestyColumnRenameAndCleanupMigration(t *testing.T) {
+	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		DisableForeignKeyConstraintWhenMigrating: true,
+	})
+	require.NoError(t, err)
+	sqlDB, err := sqliteDB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	gooseFS, err := fs.Sub(migrationFS, "goose/sqlite")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, gooseFS)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	_, err = provider.UpTo(ctx, 202612090001)
+	require.NoError(t, err)
+
+	require.NoError(t, sqliteDB.Exec(`
+		INSERT INTO of_nodes (node_id, name, node_type, engine, status, openresty_status, openresty_message, openresty_connections, restart_openresty_requested)
+		VALUES ('edge-keep', 'Edge Keep', 'edge_node', 'pingora', 'online', 'healthy', 'serving', 42, 1)
+	`).Error)
+	require.NoError(t, sqliteDB.Exec(`
+		INSERT INTO w_system_configs (key, value, type, visibility, description)
+		VALUES ('openresty_custom_legacy', 'x', 'business', 0, 'legacy'), ('pingora_enabled', 'true', 'business', 0, 'legacy')
+	`).Error)
+	require.NoError(t, sqliteDB.Exec(`
+		INSERT INTO of_config_versions (version, snapshot_json, main_config, rendered_config, checksum, is_active, engine, created_by)
+		VALUES ('v3-openresty', '{}', '', '', 'sum-old', 0, 'openresty', 'test'),
+		       ('edge-live-r1', '{"routes":[]}', '', '', 'sum-new', 1, 'pingora', 'test')
+	`).Error)
+
+	var beforeRevision int64
+	require.NoError(t, sqliteDB.Raw("SELECT source_revision FROM of_edge_snapshot_state WHERE id = 1").Scan(&beforeRevision).Error)
+
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+
+	var node fixtures.OpenFlareNode
+	require.NoError(t, sqliteDB.Where("node_id = ?", "edge-keep").Take(&node).Error)
+	assert.Equal(t, "healthy", node.EdgeStatus)
+	assert.Equal(t, "serving", node.EdgeMessage)
+	assert.EqualValues(t, 42, node.EdgeConnections)
+	assert.True(t, node.RestartEdgeRequested)
+
+	var retiredConfigs int64
+	require.NoError(t, sqliteDB.Raw("SELECT COUNT(*) FROM w_system_configs WHERE key LIKE 'openresty_%' OR key = 'pingora_enabled'").Scan(&retiredConfigs).Error)
+	assert.Zero(t, retiredConfigs)
+
+	var openrestyVersions int64
+	require.NoError(t, sqliteDB.Raw("SELECT COUNT(*) FROM of_config_versions WHERE engine = 'openresty'").Scan(&openrestyVersions).Error)
+	assert.Zero(t, openrestyVersions)
+
+	var pingoraVersions int64
+	require.NoError(t, sqliteDB.Raw("SELECT COUNT(*) FROM of_config_versions WHERE version = 'edge-live-r1'").Scan(&pingoraVersions).Error)
+	assert.Equal(t, int64(1), pingoraVersions)
+
+	var afterRevision int64
+	require.NoError(t, sqliteDB.Raw("SELECT source_revision FROM of_edge_snapshot_state WHERE id = 1").Scan(&afterRevision).Error)
+	assert.Equal(t, beforeRevision+1, afterRevision)
+}
+
+func openPostgresUpgradeSchema(t *testing.T) (*gorm.DB, *goose.Provider) {
+	t.Helper()
+	dsn := os.Getenv("OPENFLARE_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		dsn = os.Getenv("TEST_POSTGRES_DSN")
+	}
+	if dsn == "" {
+		t.Skip("set OPENFLARE_TEST_POSTGRES_DSN to a disposable PostgreSQL database")
+	}
+	database, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	sqlDB.SetMaxOpenConns(1)
+	schema := fmt.Sprintf("openflare_upgrade_%d", time.Now().UnixNano())
+	require.NoError(t, database.Exec("CREATE SCHEMA "+schema).Error)
+	t.Cleanup(func() { require.NoError(t, database.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+	require.NoError(t, database.Exec("SET search_path TO "+schema).Error)
+	dir, err := fs.Sub(migrationFS, "goose/postgres")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, dir, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	return database, provider
+}
+
+func TestPostgresBuiltinIPGroupUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		version, nextID, firstSeed int64
+		key                        string
+	}{
+		{"imported", 202612120022, 40, 41, "high_risk"},
+		{"ahead", 202612120022, 900, 900, "high_risk"},
+		{"resume_after_risk_group", 202612120041, 1, 41, "cloudflare_cdn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, provider := openPostgresUpgradeSchema(t)
+			_, err := provider.UpTo(t.Context(), tc.version)
+			require.NoError(t, err)
+			require.NoError(t, db.Exec("INSERT INTO of_waf_ip_groups(id,name,type) VALUES (2,'Cloudflare CDN','manual'), (40,'High-risk IP','manual')").Error)
+			require.NoError(t, db.Exec("SELECT setval(pg_get_serial_sequence('of_waf_ip_groups','id'), ?, false)", tc.nextID).Error)
+
+			report, err := runRelationalMigrations(db, "PostgreSQL", dialectPostgres, "goose/postgres")
+			require.NoError(t, err)
+			require.True(t, report.Applied)
+			var seeded, total int64
+			require.NoError(t, db.Raw("SELECT id FROM of_waf_ip_groups WHERE builtin_key = ?", tc.key).Row().Scan(&seeded))
+			require.Equal(t, tc.firstSeed, seeded)
+			require.NoError(t, db.Raw("SELECT COUNT(*) FROM of_waf_ip_groups WHERE builtin_key <> ''").Row().Scan(&total))
+			require.EqualValues(t, 13, total)
+			var ids []int64
+			require.NoError(t, db.Table("of_waf_ip_groups").Where("builtin_key = ''").Order("id").Pluck("id", &ids).Error)
+			require.Equal(t, []int64{2, 40}, ids)
+			report, err = runRelationalMigrations(db, "PostgreSQL", dialectPostgres, "goose/postgres")
+			require.NoError(t, err)
+			require.False(t, report.Applied)
+		})
+	}
+}
+
+func TestAccessLogUint32WideningPreservesPostgresRows(t *testing.T) {
+	ctx := t.Context()
+	database, provider := openPostgresUpgradeSchema(t)
+	_, err := provider.UpTo(ctx, 202612100004)
+	require.NoError(t, err)
+	require.NoError(t, database.Exec("INSERT INTO of_node_access_logs (id, logged_at, request_time_ms, tcp_rtt_us) VALUES (1, now(), 42, 13)").Error)
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+	require.NoError(t, database.Exec("INSERT INTO of_node_access_logs (id, logged_at, request_time_ms, tcp_rtt_us) VALUES (2, now(), 4294967295, 4294967295)").Error)
+	var rtts, durations []uint32
+	require.NoError(t, database.Table("of_node_access_logs").Order("id").Pluck("tcp_rtt_us", &rtts).Error)
+	require.NoError(t, database.Table("of_node_access_logs").Order("id").Pluck("request_time_ms", &durations).Error)
+	require.Equal(t, []uint32{13, 4_294_967_295}, rtts)
+	require.Equal(t, []uint32{42, 4_294_967_295}, durations)
+}
+
+func TestSQLiteLogTimeMigrationPreservesOffsetsAndPrecision(t *testing.T) {
+	g, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := g.DB()
+	require.NoError(t, err)
+	defer sqlDB.Close()
+	dir, err := fs.Sub(migrationFS, "goose/sqlite")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, dir, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.UpTo(t.Context(), 202612110100)
+	require.NoError(t, err)
+	require.NoError(t, g.Exec("INSERT INTO of_node_access_logs(id,node_id,logged_at) VALUES(1,'edge','2026-12-12 05:44:59.999999999+05:45')").Error)
+	require.NoError(t, g.Exec("INSERT INTO w_user_access_logs(id,created_at) VALUES(2,'2026-12-11T19:00:00-05:00')").Error)
+	require.NoError(t, g.Exec("INSERT INTO of_node_metric_snapshots(id,node_id,captured_at) VALUES(3,'edge','2026-12-12 05:45:00+05:45')").Error)
+	_, err = runRelationalMigrations(g, "SQLite", dialectSqlite, "goose/sqlite")
+	require.NoError(t, err)
+	var edge, audit, metric string
+	require.NoError(t, g.Raw("SELECT CAST(captured_at AS TEXT) FROM of_node_metric_snapshots").Row().Scan(&metric))
+	require.Equal(t, "2026-12-12 00:00:00+00:00", metric)
+	require.NoError(t, g.Raw("SELECT CAST(logged_at AS TEXT) FROM of_node_access_logs").Row().Scan(&edge))
+	require.NoError(t, g.Raw("SELECT CAST(created_at AS TEXT) FROM w_user_access_logs").Row().Scan(&audit))
+	require.Equal(t, "2026-12-11 23:59:59.999999999+00:00", edge)
+	require.Equal(t, "2026-12-12 00:00:00+00:00", audit)
+}
+
+func TestExpandRequestDetailsMigrationPreservesRows(t *testing.T) {
+	ctx := t.Context()
+	g, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := g.DB()
+	require.NoError(t, err)
+	defer sqlDB.Close()
+	dir, err := fs.Sub(migrationFS, "goose/sqlite")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB, dir, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.UpTo(ctx, 202612140005)
+	require.NoError(t, err)
+
+	reqID := strings.Repeat("a", 32)
+	checksum := strings.Repeat("b", 64)
+	require.NoError(t, g.Exec(`INSERT INTO of_request_details (access_log_id, logged_at, request_id, node_id, site_route_id, site_release_sequence, site_payload_checksum, expires_at_unix_us, detail_json) VALUES (1, '2026-12-14 00:00:00+00:00', ?, 'edge-1', 2, 3, ?, 9999999999999999, '{"old":1}')`, reqID, checksum).Error)
+
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+
+	var kept string
+	require.NoError(t, g.Raw("SELECT detail_json FROM of_request_details WHERE access_log_id = 1").Scan(&kept).Error)
+	require.Equal(t, `{"old":1}`, kept)
+
+	large := strings.Repeat("x", 131072)
+	require.NoError(t, g.Exec(`INSERT INTO of_request_details (access_log_id, logged_at, request_id, node_id, site_route_id, site_release_sequence, site_payload_checksum, expires_at_unix_us, detail_json) VALUES (2, '2026-12-14 00:00:00+00:00', ?, 'edge-1', 2, 3, ?, 9999999999999999, ?)`, reqID, checksum, large).Error)
+	require.Error(t, g.Exec(`INSERT INTO of_request_details (access_log_id, logged_at, request_id, node_id, site_route_id, site_release_sequence, site_payload_checksum, expires_at_unix_us, detail_json) VALUES (3, '2026-12-14 00:00:00+00:00', ?, 'edge-1', 2, 3, ?, 9999999999999999, ?)`, reqID, checksum, large+"y").Error)
+
+	_, err = provider.DownTo(ctx, 202612140005)
+	require.NoError(t, err)
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
 }

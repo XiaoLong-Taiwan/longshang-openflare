@@ -6,19 +6,19 @@ OpenFlare 通过控制面多源网络情报（`NetIntel`）、边缘被动 `TCP_
 
 ## 1. 多源网络情报底座 (`internal/apps/openflare/netintel`)
 
-控制面在进程内维护只读内存索引 `pkg/netintel.Manager`（`Lock-free` 读路径），由异步任务 `of_netintel_sync` 定时拉取更新并原子切换；启用 Redis 时通过 `netintel:reloaded` 频道向其他控制面副本广播重载信号。
+控制面在进程内维护只读内存索引 `pkg/netintel.Manager`（基于 `RWMutex` 读锁与快照指针原子切换，兼顾无阻塞并发查询与旧映射安全释放），由异步任务 `of_netintel_sync` 定时拉取更新、按数据集增量重载；启用 Redis 时仅在实际发生数据集变化时通过 `netintel:reloaded` 频道向其他控制面副本广播重载信号。
 
 | 数据源 | 本地文件 | 默认来源与同步策略 | 许可 / 用途 |
 | :--- | :--- | :--- | :--- |
-| **GeoIP / ASN** | `GeoLite2-{Country,City,ASN}.mmdb` 或 `sapics-{country,asn}.mmdb` | 默认 FyraLabs GeoLite2 镜像（支持切换 `sapics`）；1 小时内未过期跳过（`force=true` 可强制刷新）；不可用时回退内嵌 Country MMDB | 国家、ISO 3166-2 行政区、经纬度、精度半径与归属 ASN |
-| **BGP 路由与标签** | `bgptools-asns.csv`、`bgptools-tags.txt`、`bgptools-asn-tags.txt`、`bgptools-table.jsonl.gz` | 从 `bgp.tools` 下载全网路由前缀与标签索引，单文件下载上限 `512 MiB`（索引/标签文本 `32 MiB`） | IP 最长前缀匹配、ASN 名称/分类标签及前缀列表 |
-| **AS 商业关系（可选）** | `caida-as-rel2.txt.bz2` | 仅当 `netintel_caida_enabled = true` 时从 CAIDA serial-2 下载并校验 bzip2 帧完整性，默认新鲜窗口 12 小时 | AS 邻居拓扑、Tier-1 可达性与上游路径推断 |
+| **GeoIP / ASN** | `GeoLite2-{Country,City,ASN}.mmdb` 或 `sapics-{country,asn}.mmdb` | 从 `Rain-kl/OpenFlare-Data` Release 统一拉取（支持切换 `fyralabs` / `sapics` 变体）；1 小时内未过期跳过（`force=true` 可强制刷新）；磁盘文件通过 `maxminddb.Open`（只读 `mmap`）加载，不可用时回退内嵌 Country MMDB | 国家、ISO 3166-2 行政区、经纬度、精度半径与归属 ASN |
+| **BGP 路由与标签** | `bgptools-asns.csv`、`bgptools-tags.txt`、`bgptools-asn-tags.txt`、`bgptools-table.jsonl.gz`、`bgptools-index.bin` | 由 `Rain-kl/OpenFlare-Data` 定时以合规 UA 从 `bgp.tools` 同步预聚合后通过 Release 分发，单文件下载上限 `512 MiB`；遇到 HTTP 403 立即中止且不触发自动重试；同步阶段预建只读紧凑二进制索引 `bgptools-index.bin` 并通过 `mmap` 零堆映射加载 | IP 最长前缀匹配、ASN 名称/分类标签及前缀列表 |
+| **AS 商业关系（可选）** | `caida-as-rel2.txt.bz2` | 仅当 `netintel_caida_enabled = true` 时从 CAIDA serial-2 直接下载并校验 bzip2 帧完整性，默认新鲜窗口 12 小时 | AS 邻居拓扑、Tier-1 可达性与上游路径推断 |
 
-同步完成后自动为缺失 `asn` / `asn_org` 的边缘节点执行回填（每批最多 500 条），并持久化 `manifest.json`。
+同步完成后自动为缺失 `asn` / `asn_org` 的边缘节点执行回填（每批最多 500 条），仅在存在更新、切换 GeoIP 源或清单缺失时原子更新 `manifest.json`；重载阶段按 `geoip_country` / `geoip_city` / `geoip_asn` / `bgp` / `caida` 文件指纹独立复用未变化的句柄或图结构。
 
 CAIDA 关系图以连续邻接表存储。每个邻接项保存对端 ASN 和关系编码，名称、国家和标签在查询时从 ASN 元数据补齐。数据加载保留邻接项的文件顺序，路径搜索优先遍历实测 traceroute 边。
 
-BGP 的 IP 最长前缀匹配和 ASN 分页引用同一份前缀记录。IP 查询按前缀长度从长到短查哈希桶，命中后按行号取出 ASN 和 Hits。同一前缀在数据中出现多次时，IP 查询使用最后一条，ASN 列表保留各条记录，按 Hits 降序、CIDR 文本升序分页。
+BGP 的 IP 最长前缀匹配与 ASN 分页共用紧凑只读二进制索引 `bgptools-index.bin`（`v4Bounds`、`v4Slash24Dir`、按 `(bits, addr, sourceOrder)` 排序的扁平 IPv4/IPv6 行表、有序 ASN 索引及去重字符串池）。IPv4 `/24` 通过 16 位前缀目录直达子区间并二分匹配，重复前缀按最后出现记录胜出；ASN 列表保留各条记录，按 Hits 降序、CIDR 文本升序分页。所有查询仅返回拷贝后的 Go 值，确保旧快照 `Munmap` / `Close` 不影响并发读路径。
 
 ---
 
@@ -46,7 +46,7 @@ BGP 的 IP 最长前缀匹配和 ASN 分页引用同一份前缀记录。IP 查�
 
 ## 3. 自适应多窗口质量矩阵与 5 级预测器
 
-异步任务 `of_netquality_rollup` 定期扫描最近 24 小时内的 `of_network_quality_samples`（含主动与被动来源，单次最多读取 `100,000` 条）以及 `of_traceroute_records`（最多 `5,000` 条），合并生成两级聚合行（`country` 与白名单国家的 `region` 级下钻）写入 `of_network_quality_matrix`。
+异步任务 `of_netquality_rollup` 按 `(captured_at DESC, id DESC)` 键集分页（每页 `5,000` 条、最多 `100,000` 条）流式消费最近 24 小时内的 `of_network_quality_samples`（每页即刻反序累加 EWMA 并完成直方图 / `PrefixSketch` 单次解码与分桶聚合，不再保留全量样本切片）以及 `of_traceroute_records`（最多 `5,000` 条），合并生成两级聚合行（`country` 与白名单国家的 `region` 级下钻）；与上一轮实测矩阵做全字段业务比对后，仅对新增或状态/置信度/探索优先级/指标发生变化的记录增量 UPSERT 写入 `of_network_quality_matrix`，并在事务内按 `last_observed_at`（`NULL` 回退 `updated_at`）清理超过 `7` 天的过期记录，未变化陈旧行跳过写入并保留至 7 天窗口期满。
 
 ### 3.1 多时间窗口自适应状态机 (`adaptive_state.go`)
 
@@ -84,7 +84,7 @@ BGP 的 IP 最长前缀匹配和 ASN 分页引用同一份前缀记录。IP 查�
   * `RTTP95Ms` / `P95Weight`：尾延迟估计及动态权重（`[0, 0.35]`）；
   * `CandidateDispersionMs` / `ErrorMs`：L3/L4 候选加权 IQR 及经验 P80 留一校准误差（未校准时明确为 `nil`）；
   * `QualityState`、`ExplorePriority`、`MeasurementSource`、`SourceTier`（`measured_region` / `measured_country` / `inferred` / `geo_prior`）、`GeoBaseRTTMs` / `GeoBaseKnown`（缺坐标回落 `120 ms`）与 `AnycastIsolated`（确认 Anycast 时置 `true` 阻断跨区域迁移推断）。
-* **热路径无 SQL**：控制面内嵌 DNS 引擎通过带 `60s` 内存缓存的 `QualityProvider`（随 `CurrentRollupGeneration()` 刷新）查询；独立 `openflare-dns` 实例则直接索引快照内携带的 `CompactQualitySnapshot` 与 `CompactNodePrior` 完成 O(1) 内存查找，禁止在单次 DNS 查询内执行 SQL。
+* **热路径无 SQL**：控制面内嵌 DNS 引擎通过按版本缓存的 `QualityProvider`（节点静态路由/地理/ASN 元数据按查询比对；实测矩阵与 AS 拓扑分别通过 Redis 共享版本令牌 `netquality:matrix_version`、`netquality:topology_version` 与 Pub/Sub 通道 `netquality:version_invalidation` 在多主控间同步，仅对实际变更的数据集按需重载，复用未变化的条目列表、预测器及不可变 `CompactQualitySnapshot` 指针；单次查询仅内存读取版本状态并带 `60s` 周期兜底，`EvaluateNode` 实时使用当前 UTC 时钟计算观测年龄）查询；`DNSSnapshotManager` 按指针复用已序列化的 `Quality` 原始 JSON（含 `ETag` 计算与整包编码）；独立 `openflare-dns` 实例则直接索引快照内携带的 `CompactQualitySnapshot` 与 `CompactNodePrior` 完成 O(1) 内存查找，禁止在单次 DNS 查询内执行 SQL。
 
 ---
 

@@ -39,7 +39,7 @@ func RegisterWithAccessToken(ctx context.Context, authNode *cpnode.OpenFlareNode
 	if authNode == nil {
 		return nil, newAgentError(http.StatusNotFound, errNodeNotFound)
 	}
-	if err := validateNodePayload(payload); err != nil {
+	if err := validateEdgeReport(payload); err != nil {
 		return nil, err
 	}
 	record, err := cpnode.GetNodeByAccessToken(ctx, authNode.AccessToken)
@@ -53,65 +53,56 @@ func RegisterWithAccessToken(ctx context.Context, authNode *cpnode.OpenFlareNode
 		return nil, newAgentConflictError(errNodeEngineChanged)
 	}
 	previous := *record
-	migrating := previous.LastSeenAt != nil && previous.Engine != payload.Engine
-	if migrating {
-		if previous.Engine != engineOpenResty || payload.Engine != enginePingora {
-			return nil, newAgentConflictError(errNodeEngineChanged)
-		}
-		release, releaseErr := publication.ActiveSiteRelease(ctx, "pingora")
-		if releaseErr != nil && !isActiveConfigNotFound(releaseErr) {
-			return nil, releaseErr
-		}
-		if release == nil || release.PayloadChecksum == "" {
-			return nil, newAgentConflictError(errPingoraReleaseRequired)
-		}
+	if previous.Engine != payload.Engine {
+		return nil, newAgentConflictError(errNodeEngineChanged)
 	}
 	applyNodeRuntime(ctx, record, payload, true)
 	if err = persistNodeRuntime(ctx, &previous, record); err != nil {
 		return nil, err
 	}
 	return &protocol.RegisterNodeResponse{
-		NodeID:      record.NodeID,
-		AccessToken: record.AccessToken,
-		Name:        record.Name,
+		SchemaVersion: protocol.EdgeSchemaVersion,
+		NodeID:        record.NodeID,
+		AccessToken:   record.AccessToken,
+		Name:          record.Name,
 	}, nil
 }
 
 func runtimeState(record *cpnode.OpenFlareNode) cpnode.RuntimeState {
 	return cpnode.RuntimeState{
-		Status:                    record.Status,
-		OpenrestyStatus:           record.OpenrestyStatus,
-		Name:                      record.Name,
-		IP:                        record.IP,
-		ASN:                       record.ASN,
-		ASNOrg:                    record.ASNOrg,
-		GeoName:                   record.GeoName,
-		GeoSource:                 record.GeoSource,
-		Version:                   record.Version,
-		ExtVersion:                record.ExtVersion,
-		Engine:                    record.Engine,
-		ContractVersion:           record.ContractVersion,
-		CapabilitiesJSON:          record.CapabilitiesJSON,
-		HostFingerprint:           record.HostFingerprint,
-		ComputeInvokeSocket:       record.ComputeInvokeSocket,
-		OFCPeerPort:               record.OFCPeerPort,
-		TunnelIngressLivePort:     record.TunnelIngressLivePort,
-		OFCPeerCertificate:        record.OFCPeerCertificate,
-		OFCPeerLinksJSON:          record.OFCPeerLinksJSON,
-		OFCPeerLinksAt:            record.OFCPeerLinksAt,
-		OpenrestyMessage:          record.OpenrestyMessage,
-		OpenrestyConnections:      record.OpenrestyConnections,
-		CurrentVersion:            record.CurrentVersion,
-		LastError:                 record.LastError,
-		UpdateRequested:           record.UpdateRequested,
-		UpdateChannel:             record.UpdateChannel,
-		UpdateTag:                 record.UpdateTag,
-		RestartOpenrestyRequested: record.RestartOpenrestyRequested,
-		GeoLatitude:               record.GeoLatitude,
-		GeoLongitude:              record.GeoLongitude,
-		LastSeenAt:                record.LastSeenAt,
-		ComputeCapacityJSON:       record.ComputeCapacityJSON,
-		ComputeCapacityAt:         record.ComputeCapacityAt,
+		Status:                record.Status,
+		EdgeStatus:            record.EdgeStatus,
+		Name:                  record.Name,
+		IP:                    record.IP,
+		ASN:                   record.ASN,
+		ASNOrg:                record.ASNOrg,
+		GeoName:               record.GeoName,
+		GeoSource:             record.GeoSource,
+		Version:               record.Version,
+		ExtVersion:            record.ExtVersion,
+		Engine:                record.Engine,
+		ContractVersion:       record.ContractVersion,
+		CapabilitiesJSON:      record.CapabilitiesJSON,
+		HostFingerprint:       record.HostFingerprint,
+		ComputeInvokeSocket:   record.ComputeInvokeSocket,
+		OFCPeerPort:           record.OFCPeerPort,
+		TunnelIngressLivePort: record.TunnelIngressLivePort,
+		OFCPeerCertificate:    record.OFCPeerCertificate,
+		OFCPeerLinksJSON:      record.OFCPeerLinksJSON,
+		OFCPeerLinksAt:        record.OFCPeerLinksAt,
+		EdgeMessage:           record.EdgeMessage,
+		EdgeConnections:       record.EdgeConnections,
+		CurrentVersion:        record.CurrentVersion,
+		LastError:             record.LastError,
+		UpdateRequested:       record.UpdateRequested,
+		UpdateChannel:         record.UpdateChannel,
+		UpdateTag:             record.UpdateTag,
+		RestartEdgeRequested:  record.RestartEdgeRequested,
+		GeoLatitude:           record.GeoLatitude,
+		GeoLongitude:          record.GeoLongitude,
+		LastSeenAt:            record.LastSeenAt,
+		ComputeCapacityJSON:   record.ComputeCapacityJSON,
+		ComputeCapacityAt:     record.ComputeCapacityAt,
 	}
 }
 
@@ -128,7 +119,7 @@ func persistNodeRuntime(ctx context.Context, previous, current *cpnode.OpenFlare
 	listener.EmitNodeConnectionChanged(ctx, cpnode.StatusRef(current), replaced.Status, current.Status, reportedAt)
 	if replaced.LastSeenAt != nil && !replaced.LastSeenAt.IsZero() &&
 		(current.NodeType == "" || current.NodeType == cpnode.OpenFlareEdgeNodeType) {
-		listener.EmitNodeHealthChanged(ctx, cpnode.StatusRef(current), normalizeOpenrestyStatus(replaced.OpenrestyStatus), current.OpenrestyStatus, reportedAt)
+		listener.EmitNodeHealthChanged(ctx, cpnode.StatusRef(current), normalizeEdgeStatus(replaced.EdgeStatus), current.EdgeStatus, reportedAt)
 	}
 	return nil
 }
@@ -138,7 +129,7 @@ func RegisterWithDiscovery(ctx context.Context, payload protocol.NodePayload, re
 	_ = ofgeoip.EnsureRuntimeProvider(ctx)
 	payload.ComputeCapacity = nil
 	payload = normalizeNodePayload(payload)
-	if err := validateNodePayload(payload); err != nil {
+	if err := validateEdgeReport(payload); err != nil {
 		return nil, err
 	}
 
@@ -199,9 +190,10 @@ func RegisterWithDiscovery(ctx context.Context, payload protocol.NodePayload, re
 		listener.EmitNodeConnectionChanged(ctx, cpnode.StatusRef(record), "pending", record.Status, *record.LastSeenAt)
 	}
 	return &protocol.RegisterNodeResponse{
-		NodeID:      record.NodeID,
-		AccessToken: record.AccessToken,
-		Name:        record.Name,
+		SchemaVersion: protocol.EdgeSchemaVersion,
+		NodeID:        record.NodeID,
+		AccessToken:   record.AccessToken,
+		Name:          record.Name,
 	}, nil
 }
 
@@ -227,9 +219,8 @@ func HeartbeatNode(ctx context.Context, authNode *cpnode.OpenFlareNode, payload 
 	if authNode == nil {
 		return nil, newAgentError(http.StatusNotFound, errNodeNotFound)
 	}
-	payload.NodeID = authNode.NodeID
 	payload = normalizeNodePayload(payload)
-	if err := validateNodePayload(payload); err != nil {
+	if err := validateEdgeReport(payload); err != nil {
 		return nil, err
 	}
 
@@ -246,9 +237,9 @@ func HeartbeatNode(ctx context.Context, authNode *cpnode.OpenFlareNode, payload 
 		return nil, newAgentConflictError(errNodeEngineChanged)
 	}
 	previous := *authNode
-	restartEdgeNow := authNode.RestartOpenrestyRequested
+	restartEdgeNow := authNode.RestartEdgeRequested
 	applyNodeRuntime(ctx, authNode, payload, true)
-	authNode.RestartOpenrestyRequested = false
+	authNode.RestartEdgeRequested = false
 
 	if err := persistNodeRuntime(ctx, &previous, authNode); err != nil {
 		return nil, err
@@ -263,7 +254,7 @@ func HeartbeatNode(ctx context.Context, authNode *cpnode.OpenFlareNode, payload 
 	if authNode.LastSeenAt != nil {
 		reportedAt = authNode.LastSeenAt.UTC()
 	}
-	PersistHeartbeatObservability(ctx, authNode.NodeID, payload, reportedAt)
+	persistHeartbeatObservability(ctx, authNode, payload, reportedAt)
 	if changed, proofErr := tunnel.VerifyEdgeTunnelReport(ctx, authNode, payload.TunnelIngress, reportedAt); proofErr != nil {
 		logger.ErrorF(ctx, "verify Tunnel ingress attachments for edge %s: %v", authNode.NodeID, proofErr)
 	} else if changed {
@@ -281,20 +272,21 @@ func HeartbeatNode(ctx context.Context, authNode *cpnode.OpenFlareNode, payload 
 	if err := reconcileHeartbeatEdgeUpdate(ctx, authNode, payload, settings); err != nil {
 		return nil, err
 	}
-	ctx = withOFCPolicy(ctx, authNode)
-	refreshOFCTopology(ctx, authNode)
 	if authNode.HasCapability(protocol.ComputeExecutorCapability) {
 		if err := cpcompute.ReconcileNodeTargets(ctx, computeExecutorFromNode(authNode)); err != nil {
 			return nil, err
 		}
 	}
+	receipts, detailScope := submitAccessBatches(ctx, authNode, payload, reportedAt)
 	result := &HeartbeatResponse{
-		Config:        configManifest(ctx, authNode, payload.LatestConfigVersion),
-		Node:          authNode,
-		AgentSettings: settings,
+		AccessDetailScope: detailScope,
+		AccessLogReceipts: receipts,
+		Config:            configManifest(ctx, authNode, payload.LatestConfigVersion),
+		SchemaVersion:     protocol.EdgeSchemaVersion,
+		AgentSettings:     settings,
 	}
 	if payload.ComputeRoutingSupported {
-		populateEdgeComputeRouting(ctx, authNode, result, payload.ComputeRollingSupported)
+		populateEdgeComputeRouting(ctx, authNode, result)
 	}
 	return result, nil
 }
@@ -314,12 +306,8 @@ func edgeRoutingContextFromNode(n *cpnode.OpenFlareNode) cpnode.EdgeRoutingConte
 	}
 }
 
-func populateEdgeComputeRouting(ctx context.Context, authNode *cpnode.OpenFlareNode, result *HeartbeatResponse, rolling bool) {
-	build := publication.BuildComputeRouting
-	if rolling {
-		build = publication.BuildRollingComputeRouting
-	}
-	releases, routes, probes, err := build(ctx, edgeRoutingContextFromNode(authNode))
+func populateEdgeComputeRouting(ctx context.Context, authNode *cpnode.OpenFlareNode, result *HeartbeatResponse) {
+	releases, routes, probes, err := publication.BuildRollingComputeRouting(ctx, edgeRoutingContextFromNode(authNode))
 	if err != nil {
 		logger.ErrorF(ctx, "describe Compute routing for edge %s: %v", authNode.NodeID, err)
 		return

@@ -9,25 +9,70 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
+	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
-// InsertBatch 节点访问日志写入入口：冻结检查后经 hook 入队（异步），与现状一致。
-func (s *gormLogStore) InsertBatch(ctx context.Context, records []*model.OpenFlareAccessLog) error {
-	return enqueueNodeAccessLogs(ctx, s.ensureWritable, records)
+func (s *gormLogStore) CheckAccessLogExport(ctx context.Context, _ time.Time) error {
+	if err := s.checkAccessExport(ctx, analyticsmodel.NodeAccessLog{}.TableName(), "access", "logged_at", "created_at"); err != nil {
+		return err
+	}
+	return validateEventExport(func(q string) (int64, error) {
+		var n int64
+		err := s.db.WithContext(ctx).Raw(q).Scan(&n).Error
+		return n, err
+	})
 }
 
 // BatchInsertNodeAccessLogs 是 batchwriter flush 目标：GORM 分批落库。
 func (s *gormLogStore) BatchInsertNodeAccessLogs(ctx context.Context, rows []analyticsmodel.NodeAccessLog) error {
-	// GORM 对零值 uint64 主键会省略 id 列；PG 日志表 id 为 NOT NULL 且无默认值，
-	// 须在落库前显式生成雪花 ID（与 CH 写入路径一致）。
-	return batchInsertAnalyticsRows(ctx, s, rows, func(row *analyticsmodel.NodeAccessLog, _ time.Time) {
-		row.LoggedAt = row.LoggedAt.UTC()
-		if row.ID == 0 {
-			row.ID = idgen.NextUint64ID()
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := s.ensureWritable(ctx); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for i := range rows {
+		r := &rows[i]
+		if r.ID == 0 {
+			r.ID = idgen.NextUint64ID()
 		}
+		r.LoggedAt = logTimestamp(r.LoggedAt)
+		if r.CreatedAt.IsZero() {
+			r.CreatedAt = now
+		}
+		r.CreatedAt = logTimestamp(r.CreatedAt)
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := writeRequestFacts(tx, rows); err != nil {
+			return err
+		}
+		return accumulateAccessHours(tx, rows, now)
+	})
+}
+
+// Imported events already contributed to the source snapshots. Only write raw data.
+func (s *gormLogStore) ImportNodeAccessLogs(ctx context.Context, rows []analyticsmodel.NodeAccessLog) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	for i := range rows {
+		if rows[i].ID == 0 {
+			return fmt.Errorf("access log import requires a stored ID")
+		}
+		normalizeAccessLogTime(&rows[i])
+	}
+	return withHourMigration(ctx, func(ctx context.Context) error {
+		tx := db.DB(ctx)
+		if err := sameHourPool(s.db, tx); err != nil {
+			return err
+		}
+		return tx.Transaction(func(dbtx *gorm.DB) error { return writeRequestFacts(dbtx, rows) })
 	})
 }
 
@@ -45,6 +90,11 @@ func (s *gormLogStore) List(ctx context.Context, query model.OpenFlareAccessLogQ
 	q = applyNodeAccessLogPagination(q, f)
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
+	}
+	if f.RequestID != "" {
+		if err := hydrateRequestEvents(ctx, s, rows); err != nil {
+			return nil, err
+		}
 	}
 	return fromAnalyticsNodeAccessLogs(rows), nil
 }
@@ -159,7 +209,7 @@ func (s *gormLogStore) RegionCounts(ctx context.Context, nodeID string, since ti
 	var rows []row
 	q := s.db.WithContext(ctx).Model(&analyticsmodel.NodeAccessLog{}).
 		Select("trim(region) AS trimmed_region, COUNT(*) AS count, COALESCE(AVG(CASE WHEN request_time_ms > 0 THEN request_time_ms END), 0) AS avg_request_time_ms, COALESCE(AVG(CASE WHEN tcp_rtt_us > 0 THEN tcp_rtt_us END), 0) AS avg_tcp_rtt_us").
-		Where("trim(region) <> '' AND logged_at >= ?", since)
+		Where("trim(region) <> '' AND logged_at >= ?", since.UTC())
 	// 空 nodeID 表示全节点聚合（对齐 CH 语义），仅非空时追加 node_id 过滤，
 	// 避免 `node_id = ''` 恒空导致首页来源分布无数据。
 	if nodeID = strings.TrimSpace(nodeID); nodeID != "" {
@@ -181,42 +231,42 @@ func (s *gormLogStore) RegionCounts(ctx context.Context, nodeID string, since ti
 }
 
 func (s *gormLogStore) DeleteAll(ctx context.Context) (int64, error) {
-	if err := s.ensureWritable(ctx); err != nil {
-		return 0, err
+	deleted, err := s.deleteRequestFacts(ctx, "1 = 1")
+	if err != nil || s.migrationTarget {
+		return deleted, err
 	}
-	// A switch back from ClickHouse replaces the raw copy. The local archive
-	// stayed here while ClickHouse was active and has no copy in the source.
-	if s.migrationTarget {
-		return gormDeleteAll(ctx, s, &analyticsmodel.NodeAccessLog{})
-	}
-	var deleted int64
-	err := s.db.WithContext(ctx).Transaction(func(tx *gormDB) error {
-		for _, table := range []any{&analyticsmodel.NodeAccessLog{}, &analyticsmodel.NodeAccessLogDailySummary{}} {
-			res := tx.Where("1 = 1").Delete(table)
-			if res.Error != nil {
-				return res.Error
-			}
-			deleted += res.RowsAffected
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return deleted, nil
+	result := s.db.WithContext(ctx).Where("1 = 1").Delete(&analyticsmodel.NodeAccessLogDailySummary{})
+	return deleted + result.RowsAffected, result.Error
 }
 
 func (s *gormLogStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	return s.deleteNodeAccessBefore(ctx, nil, cutoff)
+	deleted, err := s.deleteRequestFacts(ctx, "logged_at < ?", cutoff.UTC())
+	if err != nil {
+		return deleted, err
+	}
+	archived, err := s.deleteNodeAccessArchiveBefore(ctx, nil, cutoff)
+	return deleted + archived, err
 }
 
-func (s *gormLogStore) DeleteByNodeBefore(ctx context.Context, nodeID string, cutoff time.Time) (int64, error) {
-	return s.deleteNodeAccessBefore(ctx, &nodeID, cutoff)
+func (s *gormLogStore) DeleteByNodeBefore(ctx context.Context, nodeID string, before time.Time) (int64, error) {
+	deleted, err := s.deleteRequestFacts(ctx, "node_id = ? AND logged_at < ?", nodeID, before.UTC())
+	if err != nil {
+		return deleted, err
+	}
+	archived, err := s.deleteNodeAccessArchiveBefore(ctx, &nodeID, before)
+	return deleted + archived, err
 }
 
 // ListForMigration 按 id 升序分页读取（迁移复制用）。
 func (s *gormLogStore) ListForMigration(ctx context.Context, afterID uint64, limit int) ([]analyticsmodel.NodeAccessLog, error) {
-	return gormListForMigration[analyticsmodel.NodeAccessLog](ctx, s.db, afterID, limit)
+	rows, err := gormListForMigration[analyticsmodel.NodeAccessLog](ctx, s.db, afterID, limit)
+	for i := range rows {
+		normalizeAccessLogTime(&rows[i])
+	}
+	if err == nil {
+		err = hydrateRequestEvents(ctx, s, rows)
+	}
+	return rows, err
 }
 
 // MigrationRange 返回 of_node_access_logs.logged_at 的最小/最大值（空表返回零值）。
@@ -233,9 +283,9 @@ func (s *gormLogStore) EnsurePartitions(ctx context.Context, from, to time.Time)
 	if !isPostgresDialect(s.db) {
 		return nil
 	}
-	for _, sql := range partitionStatementsRange(from, to) {
-		if err := s.db.WithContext(ctx).Exec(sql).Error; err != nil {
-			return fmt.Errorf("ensure partition: %w", err)
+	for _, table := range accessLogPartitionTables {
+		if err := ensureMonthlyPartitions(s.db.WithContext(ctx), table, from, to); err != nil {
+			return fmt.Errorf("ensure partitions of %s: %w", table, err)
 		}
 	}
 	return nil
@@ -248,22 +298,10 @@ func (s *gormLogStore) DropEmptyPartitions(ctx context.Context, before time.Time
 		return nil
 	}
 	for _, table := range accessLogPartitionTables {
-		names, err := listPartitionNames(ctx, s.db, table)
-		if err != nil {
+		if err := pruneMonthlyPartitions(s.db.WithContext(ctx), table, before, true); err != nil {
 			return err
 		}
-		for _, name := range dropEligiblePartitionNames(table, names, before) {
-			var one int
-			if err := s.db.WithContext(ctx).Raw("SELECT 1 FROM " + name + " LIMIT 1").Scan(&one).Error; err != nil {
-				return fmt.Errorf("check partition %s empty: %w", name, err)
-			}
-			if one == 1 {
-				continue // 仍有数据，保留
-			}
-			if err := s.db.WithContext(ctx).Exec("DROP TABLE IF EXISTS " + name).Error; err != nil {
-				return fmt.Errorf("drop empty partition %s: %w", name, err)
-			}
-		}
+
 	}
 	return nil
 }

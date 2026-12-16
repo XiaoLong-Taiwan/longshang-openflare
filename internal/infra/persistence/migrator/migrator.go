@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/infra/config"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
@@ -44,10 +45,11 @@ const (
 
 // Report describes the database migration state observed during startup.
 type Report struct {
-	Backend string
-	Enabled bool
-	Version int64
-	Applied bool
+	Backend      string
+	Enabled      bool
+	Version      int64
+	Applied      bool
+	FreshInstall bool
 }
 
 func gooseDialect() string {
@@ -93,16 +95,22 @@ func runRelationalMigrations(gormDB *gorm.DB, backend, dialect, dir string) (Rep
 	if err := resyncGooseVersionSequence(sqlDB, dialect); err != nil {
 		return Report{}, fmt.Errorf("resync goose_db_version sequence failed: %w", err)
 	}
-	if _, err := goose.EnsureDBVersion(sqlDB); err != nil {
+	_, err = goose.EnsureDBVersion(sqlDB)
+	if err != nil {
 		return Report{}, fmt.Errorf("initialize goose version table: %w", err)
 	}
 	previousVersion, err := latestRelationalVersion(sqlDB)
 	if err != nil {
 		return Report{}, fmt.Errorf("get goose version failed: %w", err)
 	}
+	freshInstall := previousVersion == 0
 	forkPending, err := adoptForkMigrationHistory(gormDB, previousVersion)
 	if err != nil {
 		return Report{}, fmt.Errorf("adopt fork migration history: %w", err)
+	}
+	var options []goose.OptionsFunc
+	if forkPending {
+		options = append(options, goose.WithAllowMissing())
 	}
 
 	// 1) SQL up to zone-import marker (includes of_zones DDL; still has legacy columns).
@@ -113,25 +121,45 @@ func runRelationalMigrations(gormDB *gorm.DB, backend, dialect, dir string) (Rep
 	if err := maybeImportZoneDomains(sqlDB, backend, dialect); err != nil {
 		return Report{}, fmt.Errorf("zone domain import failed: %w", err)
 	}
-	// 3) A fork upgrade can have later fork migrations applied before upstream's intervening migrations.
-	var options []goose.OptionsFunc
-	if forkPending {
-		options = append(options, goose.WithAllowMissing())
+	// Normalize before the first hourly backfill. Older SQLite writers stored
+	// offsets in indexed DATETIME text. Rebinding via the driver keeps nanoseconds.
+	const beforeHours, accessHours = 202612110100, 202612120010
+	if dialect == dialectSqlite && !freshInstall && previousVersion < accessHours {
+		if err := goose.UpTo(sqlDB, dir, beforeHours, options...); err != nil {
+			return Report{}, fmt.Errorf("prepare access log migration: %w", err)
+		}
+		if err := normalizeSQLiteLogTimes(gormDB); err != nil {
+			return Report{}, fmt.Errorf("normalize SQLite log times: %w", err)
+		}
 	}
+
+	if dialect == dialectPostgres {
+		if err := prepareIPGroupSeeds(sqlDB, previousVersion); err != nil {
+			return Report{}, fmt.Errorf("prepare built-in IP group IDs: %w", err)
+		}
+	}
+
+	// 3) Apply the remaining SQL migrations.
 	if err := goose.Up(sqlDB, dir, options...); err != nil {
 		return Report{}, fmt.Errorf("goose migrate failed: %w", err)
 	}
+	if freshInstall {
+		if err := reconcileFreshInstallVersions(sqlDB, dialect); err != nil {
+			return Report{}, fmt.Errorf("reconcile fresh install app versions failed: %w", err)
+		}
+	}
 
-	currentVersion, err := latestRelationalVersion(sqlDB)
+	currentVersion, err := goose.GetDBVersion(sqlDB)
 	if err != nil {
 		return Report{}, fmt.Errorf("get migrated goose version failed: %w", err)
 	}
 
 	return Report{
-		Backend: backend,
-		Enabled: true,
-		Version: currentVersion,
-		Applied: forkPending || currentVersion != previousVersion,
+		Backend:      backend,
+		Enabled:      true,
+		Version:      currentVersion,
+		Applied:      forkPending || currentVersion != previousVersion,
+		FreshInstall: freshInstall,
 	}, nil
 }
 
@@ -245,8 +273,125 @@ func resyncGooseVersionSequence(sqlDB *sql.DB, dialect string) error {
 	return nil
 }
 
+// Explicit IDs imported into older installations do not advance BIGSERIAL.
+// Check both the initial upgrade and retries between the two seed migrations.
+func prepareIPGroupSeeds(sqlDB *sql.DB, version int64) error {
+	const groupsCreated, subscriptionsSeeded = 202606190006, 202612120042
+	if version < groupsCreated || version >= subscriptionsSeeded {
+		return nil
+	}
+	// Read is_called as well: pg_sequences hides a high, uncalled next value.
+	// Serialize against regular inserts and never move the sequence backwards.
+	_, err := sqlDB.ExecContext(context.Background(), `DO $$
+	DECLARE
+		seq regclass := pg_get_serial_sequence('of_waf_ip_groups', 'id');
+		max_id bigint;
+		current_id bigint;
+		called boolean;
+	BEGIN
+		LOCK TABLE of_waf_ip_groups IN SHARE ROW EXCLUSIVE MODE;
+		SELECT MAX(id) INTO max_id FROM of_waf_ip_groups;
+		EXECUTE format('SELECT last_value, is_called FROM %s', seq) INTO current_id, called;
+		IF max_id > current_id OR (max_id = current_id AND NOT called) THEN
+			PERFORM setval(seq, max_id, true);
+		END IF;
+	END $$`)
+	return err
+}
+
 func clearSystemConfigCache(backend string) {
 	if err := settings.InvalidateAllSystemConfigCaches(context.Background()); err != nil {
 		log.Printf("[%s] clear system config cache failed: %v\n", backend, err)
 	}
+}
+
+func reconcileFreshInstallVersions(sqlDB *sql.DB, dialect string) error {
+	ctx := context.Background()
+	exists, err := hasAppVersionsTable(ctx, sqlDB, dialect)
+	if err != nil || !exists {
+		return err
+	}
+
+	tx, err := sqlDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin fresh install version reconcile tx: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE w_app_versions
+		SET is_applied = TRUE,
+		    applied_at = COALESCE(applied_at, CURRENT_TIMESTAMP),
+		    apply_error = '',
+		    is_confirmed = TRUE,
+		    confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP),
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE is_applied = FALSE OR is_confirmed = FALSE
+	`); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("reconcile fresh install app versions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit fresh install version reconcile tx: %w", err)
+	}
+	return nil
+}
+
+func hasAppVersionsTable(ctx context.Context, sqlDB *sql.DB, dialect string) (bool, error) {
+	if dialect == dialectPostgres {
+		var exists bool
+		err := sqlDB.QueryRowContext(ctx,
+			"SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'w_app_versions')",
+		).Scan(&exists)
+		if err != nil {
+			return false, fmt.Errorf("check w_app_versions existence failed: %w", err)
+		}
+		return exists, nil
+	}
+
+	var count int
+	if err := sqlDB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'w_app_versions'",
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("check sqlite w_app_versions existence failed: %w", err)
+	}
+	return count > 0, nil
+}
+
+// Page by primary key and close each cursor before updating the same table.
+// A failed conversion rolls back all three tables; retrying before Goose advances is safe.
+func normalizeSQLiteLogTimes(database *gorm.DB) error {
+	const pageSize = 1000
+	return database.Transaction(func(tx *gorm.DB) error {
+		for _, field := range []struct{ table, column string }{
+			{"of_node_access_logs", "logged_at"}, {"of_node_access_logs", "created_at"}, {"w_user_access_logs", "created_at"}, {"of_node_metric_snapshots", "captured_at"},
+		} {
+			var last *int64
+			for {
+				var page []struct {
+					ID    int64
+					Stamp time.Time
+					Raw   string
+				}
+				q := tx.Table(field.table).Select("id, " + field.column + " AS stamp, CAST(" + field.column + " AS TEXT) AS raw").Order("id").Limit(pageSize)
+				if last != nil {
+					q = q.Where("id > ?", *last)
+				}
+				if err := q.Scan(&page).Error; err != nil {
+					return err
+				}
+				for _, row := range page {
+					utc := row.Stamp.UTC()
+					if row.Raw != utc.Format("2006-01-02 15:04:05.999999999-07:00") {
+						if err := tx.Table(field.table).Where("id = ?", row.ID).UpdateColumn(field.column, utc).Error; err != nil {
+							return err
+						}
+					}
+					last = &row.ID
+				}
+				if len(page) < pageSize {
+					break
+				}
+			}
+		}
+		return nil
+	})
 }

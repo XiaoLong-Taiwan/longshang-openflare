@@ -31,6 +31,7 @@ vi.mock('@/lib/services', () => ({
   default: {
     adminStatus: {
       getUpdateStatus: () => mockGetUpdateStatus(),
+      getVersionUpgrades: async () => ({ items: [] }),
       applyUpdate: () => mockApplyUpdate(),
     },
     adminTemplate: {

@@ -7,11 +7,11 @@ This document defines the `NodePayload` telemetry contract reported by `openflar
 ## 1. Ingestion Overview
 
 ```text
-NodePayload (schema_version=2, engine="pingora")
-  ├─ access_logs[] + buffered[].access_logs ─▶ logstore.AccessLogs ─▶ of_node_access_logs ─▶ of_access_log_hourly (CH MV)
+NodePayload (schema_version=3, engine="pingora")
+  ├─ access_log_batches[].logs[]            ─▶ access_deliveries ─▶ of_node_access_logs ─▶ of_access_log_hourly (CH MV)
   │                                        └─▶ TCP_INFO + NetIntel ─▶ netquality.passive ─▶ of_network_quality_samples
-  ├─ host_metrics + buffered[].host_metrics  ─▶ logstore.Observability ─▶ of_node_metric_snapshots ─▶ of_node_metric_capacity_hourly (CH MV)
-  ├─ edge_health + openresty_status/message  ─▶ Primary DB of_nodes latest state (of_node_edge_health removed)
+  ├─ host_metrics                            ─▶ logstore.Observability ─▶ of_node_metric_snapshots ─▶ of_node_metric_capacity_hourly (CH MV)
+  ├─ edge_connections + edge_status + edge_message ─▶ Primary DB of_nodes latest state (of_node_edge_health removed)
   ├─ profile                                 ─▶ Primary DB of_node_system_profiles (upsert)
   └─ health_events[]                         ─▶ Primary DB health events (excluded from analytics lake)
 ```
@@ -27,27 +27,24 @@ Control-plane listeners also ingest active latency probes and SmartDNS metrics t
 
 ### 2.1 Top-Level `NodePayload`
 
-Both HTTP heartbeats (`POST /api/v1/agent/nodes/heartbeat`) and WebSocket `status` frames share `NodePayload`:
+Registration and HTTP heartbeat (`POST /api/v1/agent/nodes/heartbeat`) use schema v3 in both directions. Registration returns `node_id`, `agent_token` and `name`; heartbeats do not mirror the node record. Older reports and mixed log formats are rejected. [Upgrade all roles together](../deployment/upgrade.md#edge-report-schema-v3).
 
 | Field | Type | Semantics |
 | :--- | :--- | :--- |
-| `schema_version` | `int` | Payload schema version (`2`) |
-| `node_id` / `name` / `ip` | `string` | Node identifier, display name, and reported public IP |
-| `version` / `ext_version` | `string` | Running `openflare-edge` version |
+| `schema_version` | `int` | Payload schema version (`3`) |
+| `name` / `ip` | `string` | Display name and reported public IP; heartbeat identity comes from the authenticated node |
+| `version` | `string` | Running `openflare-edge` version |
 | `current_version` / `latest_config_version` | `string` | Serving snapshot revision and latest observed revision |
 | `engine` / `contract_version` / `config_sync_version` | `string` / `int` | Data-plane engine (`pingora`), contract version (`4`), config sync version (`1`) |
 | `edge_update_supported` / `edge_update_ready` | `bool` | Whether staged self-update is active and trial update passed readiness |
 | `last_error` | `string` | Latest configuration apply or runtime error |
-| `openresty_status` / `openresty_message` | `string` | Legacy wire keys preserved for compatibility; hold gateway health (`healthy` / `unhealthy` / `unknown`) written only to `of_nodes` |
+| `edge_status` / `edge_message` | `string` | Gateway health (`healthy` / `unhealthy` / `unknown`) and status message written only to `of_nodes` |
 | `profile` | `*NodeSystemProfile` | Komari-aligned OS/hardware profile (`of_node_system_profiles`) |
 | `host_metrics` | `*NodeMetricSnapshot` | L3 Komari-aligned instant readings and cumulative host counters |
-| `edge_health` | `*NodeEdgeHealth` | L2 instantaneous gateway status and `/proc/self/fd` connected sockets (`of_nodes.openresty_connections`) |
-| `access_logs` | `[]NodeAccessLog` | L1 per-request records (with optional `TCP_INFO` and WAF audit) |
-| `buffered` | `[]BufferedObservabilityRecord` | Offline replay batches carrying historical `host_metrics`, `edge_health`, and `access_logs` |
+| `edge_connections` | `*int64` | Connected sockets from `/proc/self/fd` |
+| `access_log_batches` | `[]AccessLogBatch` | Required. Send `[]` for registration and idle heartbeats, otherwise frozen `batch_id`, `issued_at` and `logs` per batch |
+| `access_log_details` | optional array | Short-lived authorized attachments outside the frozen batches; omitted at registration |
 | `health_events` | `[]NodeHealthEvent` | Edge runtime state transitions |
-
-> [!NOTE]
-> Legacy `traffic_report`, `openresty_observation`, `snapshot`, `buffered_observability`, and heartbeat `waf_ip_group_checksums` fields have been removed from `NodePayload`. WAF IP groups synchronize via `config_sync v1` under `waf.ip-group.v1/<id>`.
 
 ### 2.2 `profile` (Komari-Aligned Hardware Inventory)
 
@@ -70,18 +67,18 @@ Network byte totals and disk byte counters report **raw cumulative kernel counte
 | `net_total_down` / `net_total_up` | `net_total_down` / `net_total_up` | Cumulative host NIC ingress/egress bytes |
 | `process_count` / `tcp_connections` / `udp_connections` / `uptime_seconds` | `process` / `connections` / `connections_udp` / `uptime` | Process count, TCP/UDP socket counts, uptime |
 
-### 2.4 `edge_health` (L2 Instantaneous Health)
+### 2.4 `edge_connections` (L2 Instantaneous Health)
 
-Contains `captured_at_unix`, `status` (`healthy`, `unhealthy`, `unknown`), `message`, and `connections` (live connected socket count from `/proc/self/fd`). Normalized directly onto `of_nodes` without a time-series table.
+The controller stores the latest `edge_status`, `edge_message` and `edge_connections` on `of_nodes`. Omitting the count preserves its last value; zero clears it.
 
-### 2.5 `access_logs[]` (L1 Business Fact & Passive RTT)
+### 2.5 `access_log_batches[].logs[]` (L1 Business Fact & Passive RTT)
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `logged_at_unix` | `int64` | Request completion time (UTC seconds) |
 | `remote_addr` | `string` | Client IP (used for UV and NetIntel lookup) |
 | `host` | `string` | Request Host (used for Zone attribution) |
-| `path` | `string` | Path and query string (truncated to `100` chars normally; expanded for WAF audit logs) |
+| `path` | `string` | Path only, excluding query and fragment; limited to 100 characters normally and 2048 for WAF audit |
 | `user_agent` | `string` | User-Agent (truncated to `512` chars) |
 | `cache_status` | `string` | Edge cache phase: `HIT`, `MISS`, `BYPASS`, `EXPIRED`, `STALE`, `UPDATING`, `REVALIDATED`, `-` |
 | `status_code` | `int` | Final HTTP status code |
@@ -91,7 +88,7 @@ Contains `captured_at_unix`, `status` (`healthy`, `unhealthy`, `unknown`), `mess
 | `tcp_rtt_us` / `tcp_min_rtt_us` / `tcp_rtt_var_us` | `uint32` | Optional kernel `TCP_INFO` smoothed RTT, min RTT, and RTT variance (µs) |
 | `tcp_retrans` / `tcp_segs_out` | `uint32` | Optional `TCP_INFO` cumulative retransmits and outbound segments |
 | `tls_handshake_ms` | `uint32` | Optional TLS handshake duration (ms) |
-| `waf` | `*WAFAudit` | Optional blocked/observed audit (`action`, `reason`, `flow_id`, `flow_node_id`, `attack_group_id`, `rules`, truncated request preview); written to `waf_action` & `waf_audit` |
+| `waf` | `*WAFAudit` | Optional blocked/observed action and rule summary, excluding request previews |
 
 `internal/apps/openflare/agent/observability.go` populates Snowflake `id`, GeoIP `region`, and NetIntel `client_asn`, and emits records with `client_asn > 0 && tcp_rtt_us > 0` into `netquality.RecordPassiveSampleInput`.
 
@@ -123,10 +120,6 @@ Contains `captured_at_unix`, `status` (`healthy`, `unhealthy`, `unknown`), `mess
 * **ClickHouse sort key**: `ORDER BY (node_id, client_asn, captured_at, id)`, TTL `30 DAY`.
 * **Columns**: `id`, `node_id`, `node_asn`, `client_asn`, `client_country`, `client_region`, `ip_family`, `source` (`tcp_passive`/`tcp_active`/`icmp_active`/`traceroute`), `sample_count`, `rtt_min_ms`, `rtt_p50_ms`, `rtt_p95_ms`, `retrans_rate`, `loss_rate`, `hop_count`, `stats_version`, `rtt_hist` (`LogHistogram64`), `prefix_sketch` (`PrefixSketch`), `distinct_prefix_count`, `client_lat`, `client_lon`, `geo_accuracy_km`, `geo_source`, `captured_at`, `created_at`.
 
-### 3.5 Removed Legacy Tables
+### 3.5 Connection Counts and Historical Table Migration
 
-The following obsolete OpenResty, FRP, and pre-aggregation tables have been dropped across Goose migrations:
-
-* `of_node_edge_health` (dropped by `202611270006` in PG/SQLite and `202611270003` in ClickHouse; latest socket count moved to `of_nodes.openresty_connections`)
-* `of_node_obs_frps`, `of_node_obs_frpc` (dropped by `202611230001` in ClickHouse)
-* `of_node_request_reports`, `of_node_traffic_hourly`, `of_node_obs_openresty`, `of_node_openresty_hourly`
+Node connection counts now live in `of_nodes.edge_connections` instead of a dedicated table; the legacy edge and FRP observability tables were dropped by Goose migrations, and the full record lives in the [changelog](../changelog/index.md).

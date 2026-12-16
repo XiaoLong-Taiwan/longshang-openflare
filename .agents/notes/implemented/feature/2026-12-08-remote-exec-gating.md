@@ -8,6 +8,8 @@ Status: implemented
 
 执行历史也存在过度设计：每次命令的结果写进关系库 `of_exec_tasks` / `of_exec_task_results`，需要保留期清理、迁移与索引，而实际使用场景只是"看最近执行过什么"。
 
+本分支执行历史存储决定由 [v4.4.0.1 整合记录](../process/2026-12-16-fork-v4401-integration.md) 部分取代，启动开关与鉴权状态接口继续适用。
+
 ## Decision
 
 ### 开关在启动时快照

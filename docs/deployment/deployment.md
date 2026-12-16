@@ -29,7 +29,7 @@ OpenFlare 采用控制面与数据面分离部署，组件间网络拓扑与流�
 | 组件 | 入门推荐 | 生产环境推荐 | 说明 |
 | --- | --- | --- | --- |
 | OpenFlare Server | 1 核 CPU / 2 GB 内存 / 20 GB 磁盘 | 2 核 CPU / 4 GB 内存 / 50 GB+ 磁盘 | 磁盘按日志留存周期与数据库大小扩展 |
-| OpenFlare Edge | 1 核 CPU / 512 MB 内存 / 2 GB 磁盘 | 2 核 CPU / 2 GB 内存 / 10 GB+ 磁盘 | 按并发连接、TLS 握手量、WAF 与磁盘缓存调整 |
+| OpenFlare Edge | 1 核 CPU / 512 MB 内存 / 2 GB 磁盘 | 2 核 CPU / 2 GB 内存 / 10 GB+ 磁盘 | 按并发连接、TLS 握手量、WAF、磁盘缓存与隧道接入调整 |
 | OpenFlare DNS | 1 核 CPU / 256 MB 内存 / 1 GB 磁盘 | 2 核 CPU / 512 MB 内存 / 5 GB 磁盘 | 内存主要用于快照、应答缓存与 GeoIP 库 |
 | OpenFlared | 1 核 CPU / 256 MB 内存 / 1 GB 磁盘 | 1 核 CPU / 512 MB 内存 / 5 GB 磁盘 | 运行于内网主机，资源占用较低 |
 
@@ -38,5 +38,5 @@ OpenFlare 采用控制面与数据面分离部署，组件间网络拓扑与流�
 - 控制面编排与源码启动：[Server 部署](./server.md)
 - 边缘代理网关：[部署 OpenFlare Edge](./openflare-edge.md)
 - 独立权威 DNS：[部署 OpenFlare DNS](./openflare-dns.md)
-- 内网穿透：[部署 OpenFlared](./openflared.md)、[迁移旧 Relay](./relay.md)
+- 内网穿透：[部署 OpenFlared](./openflared.md)；从独立 Relay 迁移见 [迁移独立内网穿透中继](./relay.md)
 - 版本更新与回滚：[升级与维护](./upgrade.md)

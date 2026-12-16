@@ -15,7 +15,6 @@ import (
 
 	"github.com/Rain-kl/OpenFlare/internal/testhelper/testdb/fixtures"
 
-	cpobs "github.com/Rain-kl/OpenFlare/internal/controlplane/observability"
 	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
 
@@ -24,9 +23,9 @@ import (
 
 	"github.com/Rain-kl/OpenFlare/internal/controlplane/dns/pointing"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
+	"github.com/Rain-kl/OpenFlare/internal/infra/sqlite"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -90,7 +89,7 @@ func TestCreateAndUpdateWildcardDomain(t *testing.T) {
 	if _, err := CreateDomain(ctx, zone.ID, DomainInput{Domain: "*.example.com"}); err == nil {
 		t.Error("CreateDomain(duplicate wildcard) error = nil, want duplicate error")
 	}
-	// 精确域名可以和通配符共存，路由匹配优先级交给 OpenResty。
+	// 精确域名可以和通配符共存，路由匹配优先级交给 OpenFlare Edge。
 	if _, err := CreateDomain(ctx, zone.ID, DomainInput{Domain: "api.example.com"}); err != nil {
 		t.Fatalf("CreateDomain(exact alongside wildcard) error = %v", err)
 	}
@@ -187,7 +186,7 @@ func TestGetStatsAggregatesZoneHosts(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	require.NoError(t, cpobs.InsertAccessLogsBatch(ctx, []*model.OpenFlareAccessLog{
+	require.NoError(t, testhelper.SeedAccessLogs(ctx, []*model.OpenFlareAccessLog{
 		{NodeID: "n1", LoggedAt: now.Add(-1 * time.Hour), RemoteAddr: "1.1.1.1", Host: "api.example.com", Path: "/", StatusCode: 200, BytesSent: 1000},
 		{NodeID: "n1", LoggedAt: now.Add(-2 * time.Hour), RemoteAddr: "1.1.1.1", Host: "www.example.com", Path: "/", StatusCode: 200, BytesSent: 500},
 		{NodeID: "n1", LoggedAt: now.Add(-3 * time.Hour), RemoteAddr: "2.2.2.2", Host: "api.example.com", Path: "/x", StatusCode: 404, BytesSent: 200},

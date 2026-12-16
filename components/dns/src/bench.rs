@@ -372,6 +372,7 @@ pub async fn run_bench(args: BenchArgs) -> Result<()> {
     let mut sdns_server = Server::new(sdns_handler);
     sdns_server.register_socket(sdns_sock);
 
+    blast_udp(bare_addr, packets.clone(), 256, concurrency.min(16)).await?;
     prime_udp(sdns_addr, packets.clone(), concurrency.min(16)).await?;
     blast_udp(sdns_addr, packets.clone(), 256, concurrency.min(16)).await?;
     blast_udp(bare_addr, packets.clone(), 256, concurrency.min(16)).await?;

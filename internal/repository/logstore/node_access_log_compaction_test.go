@@ -221,13 +221,14 @@ func newArchiveTestStore(t *testing.T, dialect string) *gormLogStore {
 		require.NoError(t, gdb.Exec(postgresNodeAccessLogsDDL).Error)
 		require.NoError(t, gdb.Exec(postgresUserAccessLogsDDL).Error)
 		require.NoError(t, gdb.AutoMigrate(&model.SystemConfig{}))
+		require.NoError(t, gdb.Exec(postgresRequestDetailsDDL).Error)
 		s = newGormStore(gdb)
 		require.NoError(t, s.EnsurePartitions(t.Context(), time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC),
 			time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)))
 		require.NoError(t, gdb.Exec("SET TIME ZONE 'Asia/Shanghai'").Error)
 		gooseDialect = goose.DialectPostgres
 	} else {
-		s = newTestGormStoreWithModels(t, &analyticsmodel.NodeAccessLog{}, &model.SystemConfig{})
+		s = newTestGormStoreWithModels(t, &analyticsmodel.NodeAccessLog{}, &analyticsmodel.RequestDetail{}, &model.SystemConfig{})
 		conn, err := s.db.DB()
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, conn.Close()) })
@@ -242,4 +243,21 @@ func newArchiveTestStore(t *testing.T, dialect string) *gormLogStore {
 	_, err = provider.ApplyVersion(t.Context(), 202612060003, true)
 	require.NoError(t, err)
 	return s
+}
+
+func TestNodeAccessArchivePreservesInvestigationFacts(t *testing.T) {
+	s := newArchiveTestStore(t, dbNameSQLite)
+	day := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	rows := []analyticsmodel.NodeAccessLog{
+		{ID: 1, NodeID: "n1", LoggedAt: day, DetectionCount: 1},
+		{ID: 2, NodeID: "n1", LoggedAt: day},
+	}
+	require.NoError(t, s.db.Create(&rows).Error)
+	require.NoError(t, s.db.Create(&analyticsmodel.RequestDetail{AccessLogID: 2, LoggedAt: day, NodeID: "n1"}).Error)
+	moved, err := compactArchiveTestBatch(t, day, day.Add(dayDuration), 10)
+	require.NoError(t, err)
+	require.Zero(t, moved)
+	var retained int64
+	require.NoError(t, s.db.Model(&analyticsmodel.NodeAccessLog{}).Count(&retained).Error)
+	require.EqualValues(t, 2, retained)
 }

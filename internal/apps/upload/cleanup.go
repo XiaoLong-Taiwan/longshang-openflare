@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/Rain-kl/OpenFlare/internal/apps/admin/push"
+	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
 	"github.com/Rain-kl/OpenFlare/internal/apps/upload/internal/store"
 
 	"gorm.io/gorm"
 
-	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
 	"github.com/Rain-kl/OpenFlare/internal/infra/objectstore"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/task"
@@ -99,7 +99,7 @@ func (h *SystemCleanupHandler) Execute(ctx context.Context, _ []byte) (*task.Tas
 		return nil, err
 	}
 	pushHistoryCount := cleanupNotificationHistory(ctx)
-	taskLogStats := cleanupLogsAndExec(ctx)
+	taskLogStats := cleanupLogs(ctx)
 
 	msg := fmt.Sprintf("System cleanup completed. Removed %d/%d unused uploads, %d notification audit records and %d task execution logs.",
 		totalDeleted,
@@ -206,7 +206,7 @@ func cleanupNotificationHistory(ctx context.Context) int64 {
 	return pushHistoryCount
 }
 
-func cleanupLogsAndExec(ctx context.Context) model.TaskExecutionCleanupStats {
+func cleanupLogs(ctx context.Context) model.TaskExecutionCleanupStats {
 	task.AppendLog(ctx, "Cleaning up task execution logs: retaining 3 days for high-frequency tasks and 30 days for low-frequency tasks...")
 	taskLogStats, err := task.CleanupTaskExecutionLogs(ctx, time.Now())
 	if err != nil {

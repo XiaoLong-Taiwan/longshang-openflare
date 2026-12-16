@@ -1,4 +1,4 @@
-.PHONY: swagger license license-check format build-embedded build-test cross-build code-check build-backend build-frontend build-edge test-edge build-compute test-compute package-compute build-flared test-tunnel build-dns test-dns test-components build-all
+.PHONY: swagger license license-check third-party-licenses third-party-licenses-check format build-embedded build-test cross-build code-check build-backend build-frontend build-edge test-edge test-security build-compute test-compute package-compute build-flared test-tunnel build-dns test-dns check-rust-locks test-components build-all
 
 VERSION ?= dev
 BUILD_DATE ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
@@ -14,13 +14,20 @@ license:
 license-check:
 	tools/lint/update_go_license.sh --check
 
+# 重新生成 THIRD_PARTY_LICENSES.md（需要本地 go / cargo / pnpm 依赖缓存）
+third-party-licenses:
+	node tools/license/gen-third-party-licenses.mjs
+
+third-party-licenses-check:
+	node tools/license/gen-third-party-licenses.mjs --check
+
 format:
 	@echo "==> Formatting backend Go source and removing unused imports..."
 	@command -v goimports >/dev/null 2>&1 || { \
 		echo "goimports not found, installing..."; \
 		go install golang.org/x/tools/cmd/goimports@latest; \
 	}
-	goimports -w $$(find . -type f -name '*.go' -not -path './.git/*' -not -path './frontend/*' -not -path './ref/*' -not -path './components/edge/vendor/*')
+	goimports -w $$(find . -type f -name '*.go' -not -path './.git/*' -not -path './frontend/*' -not -path './ref/*' -not -path './components/shared/security/vendor/*')
 	@echo "==> Formatting frontend source and removing unused imports..."
 	cd frontend && pnpm format
 
@@ -33,7 +40,7 @@ build-embedded:
 	rm -rf internal/router/root/dist
 	cp -R frontend/out internal/router/root/dist
 	go build \
-		-tags embed_frontend \
+		-tags embed_frontend,sqlite_modernc \
 		-ldflags "-s -w -X '$(MODULE)/internal/platform/buildinfo.Version=$(VERSION)' -X '$(MODULE)/internal/platform/buildinfo.BuildTime=$(BUILD_DATE)'" \
 		-o bin/openflare-server \
 		cmd/server/main.go
@@ -54,7 +61,7 @@ code-check:
 
 build-backend:
 	@echo "==> Building backend version=$(VERSION) build_date=$(BUILD_DATE)..."
-	go build \
+	go build -tags sqlite_modernc \
 		-ldflags "-s -w -X '$(MODULE)/internal/platform/buildinfo.Version=$(VERSION)' -X '$(MODULE)/internal/platform/buildinfo.BuildTime=$(BUILD_DATE)'" \
 		-o bin/openflare-server \
 		cmd/server/main.go
@@ -62,6 +69,10 @@ build-backend:
 build-edge:
 	cargo build --manifest-path components/edge/Cargo.toml --release --locked
 	install -D -m 0755 "$${CARGO_TARGET_DIR:-components/edge/target}/release/openflare-edge" bin/openflare-edge
+
+test-security:
+	cargo test --manifest-path components/shared/security/Cargo.toml --no-default-features
+	cargo test --manifest-path components/shared/security/Cargo.toml
 
 test-edge:
 	cargo test --manifest-path components/edge/Cargo.toml --locked
@@ -93,7 +104,10 @@ build-dns:
 test-dns:
 	cargo test --manifest-path components/dns/Cargo.toml --locked
 
-test-components: test-edge test-compute test-tunnel test-dns
+check-rust-locks:
+	python3 tools/lint/check_rust_locks.py
+
+test-components: check-rust-locks test-security test-edge test-compute test-tunnel test-dns
 
 build-all: build-backend build-edge build-compute build-flared build-dns
 

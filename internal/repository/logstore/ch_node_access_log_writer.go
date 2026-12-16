@@ -5,37 +5,73 @@ package logstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/Rain-kl/OpenFlare/internal/infra/persistence/idgen"
-	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
 
-// InsertBatch 节点访问日志写入入口：冻结检查后经 hook 入队（异步），不直接落库。
-func (s *clickhouseLogStore) InsertBatch(ctx context.Context, records []*model.OpenFlareAccessLog) error {
-	return enqueueNodeAccessLogs(ctx, s.ensureWritable, records)
-}
-
 // BatchInsertNodeAccessLogs 是 batchwriter flush 目标：CH 原生批量写入。
 func (s *clickhouseLogStore) BatchInsertNodeAccessLogs(ctx context.Context, logs []analyticsmodel.NodeAccessLog) error {
-	return chBatchInsert(ctx, s, analyticsmodel.NodeAccessLog{}.BatchInsertSQL(), len(logs), func(batch driver.Batch, now time.Time) error {
-		for _, logItem := range logs {
-			id := logItem.ID
-			if id == 0 {
-				id = idgen.NextUint64ID()
+	return s.insertNodeAccessLogs(ctx, logs, false)
+}
+
+func (s *clickhouseLogStore) ImportNodeAccessLogs(ctx context.Context, logs []analyticsmodel.NodeAccessLog) error {
+	return withHourMigration(ctx, func(ctx context.Context) error { return s.insertNodeAccessLogs(ctx, logs, true) })
+}
+
+func (s *clickhouseLogStore) insertNodeAccessLogs(ctx context.Context, logs []analyticsmodel.NodeAccessLog, imported bool) error {
+	for i := range logs {
+		if logs[i].ID == 0 {
+			if imported {
+				return fmt.Errorf("access log import requires a stored ID")
 			}
+			logs[i].ID = idgen.NextUint64ID()
+		}
+	}
+	events, err := bindRequestEvents(logs)
+	if err != nil {
+		return err
+	}
+	// Write children first. A failed child write cannot create an apparently
+	// complete request or feed the hourly counter. An uncertain result still
+	// requires reconciliation before retry; the tables are not transactional.
+	if err := s.insertRequestEvents(ctx, events); err != nil {
+		if errors.Is(err, ErrMigrating) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrRequestCommitUnknown, err)
+	}
+	err = s.insertRequestRows(ctx, logs, imported)
+	if err != nil && len(events) > 0 {
+		return fmt.Errorf("%w: %w", ErrRequestCommitUnknown, err)
+	}
+	return err
+}
+
+func (s *clickhouseLogStore) insertRequestRows(ctx context.Context, logs []analyticsmodel.NodeAccessLog, imported bool) error {
+	query := analyticsmodel.NodeAccessLog{}.BatchInsertSQL()
+	if imported {
+		query = strings.TrimSuffix(query, ")") + ",rollup_input)"
+	}
+	return chBatchInsert(ctx, s, query, len(logs), func(batch driver.Batch, now time.Time) error {
+		// Append consumes the arguments synchronously, so only the current row needs storage.
+		const rowCapacity = 30 // 29 request fields plus rollup_input on import
+		row := make([]any, 0, rowCapacity)
+		for i := range logs {
+			logItem := &logs[i]
 			createdAt := logItem.CreatedAt
 			if createdAt.IsZero() {
 				createdAt = now
 			}
-			if err := batch.Append(
-				id,
+			row = append(row[:0],
+				logItem.ID,
 				logItem.NodeID,
-				logItem.LoggedAt.UTC(),
+				logTimestamp(logItem.LoggedAt),
 				strings.TrimSpace(logItem.RemoteAddr),
 				logItem.Region,
 				logItem.Host,
@@ -46,12 +82,27 @@ func (s *clickhouseLogStore) BatchInsertNodeAccessLogs(ctx context.Context, logs
 				logItem.BytesSent,
 				logItem.RequestLength,
 				logItem.RequestTimeMs,
-				createdAt.UTC(),
+				logTimestamp(createdAt),
 				logItem.WAFAction,
 				logItem.WAFAudit,
 				logItem.ClientASN,
 				logItem.TCPRTTUs,
-			); err != nil {
+				logItem.RequestID,
+				logItem.StartedAtUnixUs,
+				logItem.PeerAddr,
+				logItem.ClientIPSource,
+				logItem.SiteRouteID,
+				logItem.SiteReleaseSequence,
+				logItem.SitePayloadChecksum,
+				logItem.DetectionCount,
+				logItem.DetectionsTruncated,
+				logItem.DetailState,
+				logItem.HTTPMethod,
+			)
+			if imported {
+				row = append(row, uint8(0))
+			}
+			if err := batch.Append(row...); err != nil {
 				return fmt.Errorf("append node access log to batch: %w", err)
 			}
 		}

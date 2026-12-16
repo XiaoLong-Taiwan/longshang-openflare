@@ -31,6 +31,14 @@ OpenFlare 适用于需要集中管理多台 OpenFlare Edge 代理节点与 OpenF
 | **观测与日志存储** | 访问日志为业务流量唯一真相，可观测数据经 `logstore` 落盘（PostgreSQL / SQLite / ClickHouse） | [边缘可观测性与流量统计架构](./observability-design.md) / [日志存储解耦](./logstore.md) |
 | **运行语言与国际化** | 前端支持 `zh-CN` / `en` / `ru`（`NEXT_LOCALE` 优先），后端运维日志固定英文 | [运行时语言与国际化](./log-language.md) |
 
+## 其他设计文档
+
+上表未覆盖的实现细节文档：
+
+* **核心架构**：[系统架构](./architecture.md) · [控制面架构设计](./control-plane-architecture-design.md) · [边缘计算调度与接入设计](./edge-compute-placement-design.md) · [边缘运行时与资源分发设计](./edge-runtime-design.md)
+* **安全与分发补充**：[WAF 风险评分系统技术设计](./waf-scoring-design.md) · [登录验证码设计](./login-captcha.md) · [Pages 静态托管设计](./pages-design.md) · [Pages 与边缘计算资源按需分发设计](./edge-artifact-cache-design.md) · [OFC 通用与分布式缓存设计](./edge-artifact-cache-framework.md)
+* **观测与集成**：[OpenFlare Edge 上报协议与观测数据模型](./observability-data-model.md) · [Uptime Kuma 监控同步设计](./kuma-design.md)
+
 ## 核心产品边界与约束
 
 开发与贡献代码时须遵守以下业务边界与技术约束：

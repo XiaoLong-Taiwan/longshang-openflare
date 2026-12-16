@@ -16,8 +16,6 @@ import (
 )
 
 const observabilityTrendBuckets = 24
-const unknownTrendNodeKey = "__unknown__"
-
 const (
 	healthEventStatusActive   = "active"
 	healthEventStatusResolved = "resolved"
@@ -42,32 +40,32 @@ type TrafficDistributions struct {
 
 // NodeMetricSnapshotView is a Komari-aligned metric snapshot enriched with latest edge connections.
 type NodeMetricSnapshotView struct {
-	ID                   uint      `json:"id,omitempty"`
-	NodeID               string    `json:"node_id,omitempty"`
-	CapturedAt           time.Time `json:"captured_at"`
-	CPUUsagePercent      float64   `json:"cpu_usage_percent"`
-	GPUUsagePercent      float64   `json:"gpu_usage_percent"`
-	MemoryUsedBytes      int64     `json:"memory_used_bytes"`
-	MemoryTotalBytes     int64     `json:"memory_total_bytes"`
-	SwapUsedBytes        int64     `json:"swap_used_bytes"`
-	SwapTotalBytes       int64     `json:"swap_total_bytes"`
-	Load1                float64   `json:"load1"`
-	Load5                float64   `json:"load5"`
-	Load15               float64   `json:"load15"`
-	Temp                 float64   `json:"temp"`
-	StorageUsedBytes     int64     `json:"storage_used_bytes"`
-	StorageTotalBytes    int64     `json:"storage_total_bytes"`
-	DiskReadBytes        int64     `json:"disk_read_bytes"`
-	DiskWriteBytes       int64     `json:"disk_write_bytes"`
-	NetIn                int64     `json:"net_in"`
-	NetOut               int64     `json:"net_out"`
-	NetTotalUp           int64     `json:"net_total_up"`
-	NetTotalDown         int64     `json:"net_total_down"`
-	ProcessCount         int       `json:"process_count"`
-	TCPConnections       int       `json:"tcp_connections"`
-	UDPConnections       int       `json:"udp_connections"`
-	UptimeSeconds        int64     `json:"uptime_seconds"`
-	OpenrestyConnections int64     `json:"openresty_connections"`
+	ID                uint      `json:"id,omitempty"`
+	NodeID            string    `json:"node_id,omitempty"`
+	CapturedAt        time.Time `json:"captured_at"`
+	CPUUsagePercent   float64   `json:"cpu_usage_percent"`
+	GPUUsagePercent   float64   `json:"gpu_usage_percent"`
+	MemoryUsedBytes   int64     `json:"memory_used_bytes"`
+	MemoryTotalBytes  int64     `json:"memory_total_bytes"`
+	SwapUsedBytes     int64     `json:"swap_used_bytes"`
+	SwapTotalBytes    int64     `json:"swap_total_bytes"`
+	Load1             float64   `json:"load1"`
+	Load5             float64   `json:"load5"`
+	Load15            float64   `json:"load15"`
+	Temp              float64   `json:"temp"`
+	StorageUsedBytes  int64     `json:"storage_used_bytes"`
+	StorageTotalBytes int64     `json:"storage_total_bytes"`
+	DiskReadBytes     int64     `json:"disk_read_bytes"`
+	DiskWriteBytes    int64     `json:"disk_write_bytes"`
+	NetIn             int64     `json:"net_in"`
+	NetOut            int64     `json:"net_out"`
+	NetTotalUp        int64     `json:"net_total_up"`
+	NetTotalDown      int64     `json:"net_total_down"`
+	ProcessCount      int       `json:"process_count"`
+	TCPConnections    int       `json:"tcp_connections"`
+	UDPConnections    int       `json:"udp_connections"`
+	UptimeSeconds     int64     `json:"uptime_seconds"`
+	EdgeConnections   int64     `json:"edge_connections"`
 }
 
 // TrafficWindowSummary summarizes a traffic reporting window.
@@ -131,24 +129,6 @@ type DiskIOTrendPoint struct {
 
 type distributionAccumulator map[string]int64
 
-type capacityTrendAccumulator struct {
-	cpuSum   float64
-	cpuCount int
-	memSum   float64
-	memCount int
-	nodes    map[string]struct{}
-}
-
-type snapshotTrendAccumulator struct {
-	nodes map[string]struct{}
-}
-
-type diskCounterState struct {
-	read  int64
-	write int64
-	seen  bool
-}
-
 func buildTrafficWindowSummaryFromAccessLogs(
 	ctx context.Context,
 	nodeID string,
@@ -178,10 +158,10 @@ func buildTrafficWindowSummaryFromAccessLogs(
 	return summary
 }
 
-// BuildMetricSnapshotViews converts metric snapshots for API responses and attaches openrestyConnections to the latest snapshot.
+// BuildMetricSnapshotViews converts metric snapshots for API responses and attaches edgeConnections to the latest snapshot.
 func BuildMetricSnapshotViews(
 	snapshots []*model.OpenFlareMetricSnapshot,
-	openrestyConnections int64,
+	edgeConnections int64,
 ) []*NodeMetricSnapshotView {
 	if len(snapshots) == 0 {
 		return []*NodeMetricSnapshotView{}
@@ -226,8 +206,8 @@ func BuildMetricSnapshotViews(
 		}
 		views = append(views, view)
 	}
-	if latestIdx >= 0 && openrestyConnections > 0 {
-		views[latestIdx].OpenrestyConnections = openrestyConnections
+	if latestIdx >= 0 && edgeConnections > 0 {
+		views[latestIdx].EdgeConnections = edgeConnections
 	}
 	return views
 }
@@ -313,39 +293,39 @@ func buildHealthSummary(
 
 // BuildNodeTrends builds 24h trend series.
 // Business traffic (requests/errors and provided/received bytes) comes from access logs.
-// Host capacity/disk come from metric snapshots (hourly when available). Host NIC is not tracked.
-func BuildNodeTrends(
-	ctx context.Context,
-	now time.Time,
-	nodeID string,
-	snapshots []*model.OpenFlareMetricSnapshot,
-) NodeTrends {
-	trendSince := now.Add(-24 * time.Hour)
-
-	trafficTrend, networkTrend := buildAccessLogTrends(ctx, now, nodeID, trendSince)
-	capacityTrend := BuildCapacityTrendPoints(now, snapshots)
-	diskIOTrend := BuildDiskIOTrendPoints(now, snapshots)
-
-	metricHourly, metricErr := cpobs.ListMetricHourlySince(ctx, nodeID, trendSince)
-	if metricErr == nil && len(metricHourly) > 0 {
-		capacityTrend = BuildCapacityTrendPointsFromHourly(now, metricHourly)
-		diskIOTrend = BuildDiskIOTrendPointsFromHourly(now, metricHourly)
-	}
-
-	return NodeTrends{
-		Traffic24h:  trafficTrend,
-		Capacity24h: capacityTrend,
-		Network24h:  networkTrend,
-		DiskIO24h:   diskIOTrend,
-	}
+// Host capacity and disk trends use the durable hourly report; latest node health still reads raw snapshots.
+func BuildNodeTrends(ctx context.Context, now time.Time, nodeID string) (NodeTrends, error) {
+	return BuildNodeTrendsForHours(ctx, now, nodeID, observabilityTrendBuckets)
 }
 
-// buildAccessLogTrends shares one raw bucket query across request counts and
-// fallback network totals. Prefer the hourly rollup for network bytes.
+// BuildNodeTrendsForHours builds hourly trend series across the requested window.
+func BuildNodeTrendsForHours(ctx context.Context, now time.Time, nodeID string, hours int) (NodeTrends, error) {
+	bucketCount := normalizeTrendBuckets(hours)
+	since := trendWindowStartForHours(now, bucketCount)
+	hourly, err := cpobs.ListMetricHourlySince(ctx, nodeID, since)
+	if err != nil {
+		return NodeTrends{}, err
+	}
+	traffic, network := buildAccessLogTrendsForHours(ctx, now, nodeID, since, bucketCount)
+	return NodeTrends{
+		Traffic24h:  traffic,
+		Network24h:  network,
+		Capacity24h: buildCapacityTrendPointsFromHourlyForHours(now, hourly, bucketCount),
+		DiskIO24h:   buildDiskIOTrendPointsFromHourlyForHours(now, hourly, bucketCount),
+	}, nil
+}
+
 func buildAccessLogTrends(ctx context.Context, now time.Time, nodeID string, since time.Time) ([]TrafficTrendPoint, []NetworkTrendPoint) {
-	start := trendWindowStart(now)
-	traffic := make([]TrafficTrendPoint, observabilityTrendBuckets)
-	network := make([]NetworkTrendPoint, observabilityTrendBuckets)
+	return buildAccessLogTrendsForHours(ctx, now, nodeID, since, observabilityTrendBuckets)
+}
+
+// buildAccessLogTrendsForHours shares one raw bucket query across request counts and
+// fallback network totals. Prefer the hourly rollup for network bytes.
+func buildAccessLogTrendsForHours(ctx context.Context, now time.Time, nodeID string, since time.Time, hours int) ([]TrafficTrendPoint, []NetworkTrendPoint) {
+	bucketCount := normalizeTrendBuckets(hours)
+	start := trendWindowStartForHours(now, bucketCount)
+	traffic := make([]TrafficTrendPoint, bucketCount)
+	network := make([]NetworkTrendPoint, bucketCount)
 	buckets, err := cpobs.ListAccessLogBuckets(ctx, model.OpenFlareAccessLogBucketQuery{
 		NodeID:      nodeID,
 		Since:       since,
@@ -385,6 +365,8 @@ func buildAccessLogTrends(ctx context.Context, now time.Time, nodeID string, sin
 			}
 		}
 		if totals, ok := hourly[epoch]; ok {
+			traffic[index].RequestCount = totals.requests
+			traffic[index].ErrorCount = totals.errors
 			network[index].BytesProvided = totals.provided
 			network[index].BytesReceived = totals.received
 		}
@@ -393,8 +375,9 @@ func buildAccessLogTrends(ctx context.Context, now time.Time, nodeID string, sin
 }
 
 type accessLogHourBytes struct {
-	provided int64
-	received int64
+	requests, errors int64
+	provided         int64
+	received         int64
 }
 
 func analyticsListAccessLogHourlyBytes(ctx context.Context, nodeID string, since time.Time) (map[int64]accessLogHourBytes, error) {
@@ -409,6 +392,8 @@ func analyticsListAccessLogHourlyBytes(ctx context.Context, nodeID string, since
 		}
 		key := row.Hour.UTC().Truncate(time.Hour).Unix()
 		cur := out[key]
+		cur.requests += row.RequestCount
+		cur.errors += row.ErrorCount
 		cur.provided += row.BytesSent
 		cur.received += row.RequestLength
 		out[key] = cur
@@ -438,48 +423,15 @@ func BuildTrafficTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlareT
 	return points
 }
 
-// BuildCapacityTrendPoints builds 24h capacity trend buckets.
-func BuildCapacityTrendPoints(now time.Time, snapshots []*model.OpenFlareMetricSnapshot) []CapacityTrendPoint {
-	start := trendWindowStart(now)
-	points := make([]CapacityTrendPoint, observabilityTrendBuckets)
-	accumulators := make([]capacityTrendAccumulator, observabilityTrendBuckets)
-	for index := range points {
-		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
-		accumulators[index].nodes = make(map[string]struct{})
-	}
-	for _, snapshot := range snapshots {
-		index, ok := trendBucketIndex(snapshot.CapturedAt, start)
-		if !ok {
-			continue
-		}
-		if snapshot.CPUUsagePercent > 0 {
-			accumulators[index].cpuSum += snapshot.CPUUsagePercent
-			accumulators[index].cpuCount++
-		}
-		if memoryUsage := Percentage(snapshot.MemoryUsedBytes, snapshot.MemoryTotalBytes); memoryUsage > 0 {
-			accumulators[index].memSum += memoryUsage
-			accumulators[index].memCount++
-		}
-		if snapshot.NodeID != "" {
-			accumulators[index].nodes[snapshot.NodeID] = struct{}{}
-		}
-	}
-	for index := range points {
-		if accumulators[index].cpuCount > 0 {
-			points[index].AverageCPUUsagePercent = accumulators[index].cpuSum / float64(accumulators[index].cpuCount)
-		}
-		if accumulators[index].memCount > 0 {
-			points[index].AverageMemoryUsagePercent = accumulators[index].memSum / float64(accumulators[index].memCount)
-		}
-		points[index].ReportedNodes = len(accumulators[index].nodes)
-	}
-	return points
-}
-
 // BuildCapacityTrendPointsFromHourly builds 24h capacity trend buckets from hourly aggregates.
 func BuildCapacityTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlareMetricHourly) []CapacityTrendPoint {
-	start := trendWindowStart(now)
-	points := make([]CapacityTrendPoint, observabilityTrendBuckets)
+	return buildCapacityTrendPointsFromHourlyForHours(now, hourly, observabilityTrendBuckets)
+}
+
+func buildCapacityTrendPointsFromHourlyForHours(now time.Time, hourly []*model.OpenFlareMetricHourly, hours int) []CapacityTrendPoint {
+	bucketCount := normalizeTrendBuckets(hours)
+	start := trendWindowStartForHours(now, bucketCount)
+	points := make([]CapacityTrendPoint, bucketCount)
 	for index := range points {
 		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
 	}
@@ -487,7 +439,7 @@ func BuildCapacityTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlare
 		if row == nil {
 			continue
 		}
-		index, ok := trendBucketIndex(row.Hour, start)
+		index, ok := trendBucketIndexForHours(row.Hour, start, bucketCount)
 		if !ok {
 			continue
 		}
@@ -498,56 +450,15 @@ func BuildCapacityTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlare
 	return points
 }
 
-// BuildDiskIOTrendPoints builds 24h disk IO trend buckets.
-func BuildDiskIOTrendPoints(now time.Time, snapshots []*model.OpenFlareMetricSnapshot) []DiskIOTrendPoint {
-	start := trendWindowStart(now)
-	points := make([]DiskIOTrendPoint, observabilityTrendBuckets)
-	accumulators := make([]snapshotTrendAccumulator, observabilityTrendBuckets)
-	for index := range points {
-		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
-		accumulators[index].nodes = make(map[string]struct{})
-	}
-	sort.Slice(snapshots, func(i int, j int) bool {
-		if snapshots[i].CapturedAt.Equal(snapshots[j].CapturedAt) {
-			return snapshots[i].NodeID < snapshots[j].NodeID
-		}
-		return snapshots[i].CapturedAt.Before(snapshots[j].CapturedAt)
-	})
-	previousByNode := make(map[string]diskCounterState, len(snapshots))
-	for _, snapshot := range snapshots {
-		nodeKey := snapshot.NodeID
-		if nodeKey == "" {
-			nodeKey = unknownTrendNodeKey
-		}
-		previous := previousByNode[nodeKey]
-		previousByNode[nodeKey] = diskCounterState{
-			read:  snapshot.DiskReadBytes,
-			write: snapshot.DiskWriteBytes,
-			seen:  true,
-		}
-		if !previous.seen {
-			continue
-		}
-		index, ok := trendBucketIndex(snapshot.CapturedAt, start)
-		if !ok {
-			continue
-		}
-		points[index].DiskReadBytes += nonNegativeDelta(snapshot.DiskReadBytes, previous.read)
-		points[index].DiskWriteBytes += nonNegativeDelta(snapshot.DiskWriteBytes, previous.write)
-		if snapshot.NodeID != "" {
-			accumulators[index].nodes[snapshot.NodeID] = struct{}{}
-		}
-	}
-	for index := range points {
-		points[index].ReportedNodes = len(accumulators[index].nodes)
-	}
-	return points
-}
-
 // BuildDiskIOTrendPointsFromHourly builds 24h disk IO trend buckets from hourly aggregates.
 func BuildDiskIOTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlareMetricHourly) []DiskIOTrendPoint {
-	start := trendWindowStart(now)
-	points := make([]DiskIOTrendPoint, observabilityTrendBuckets)
+	return buildDiskIOTrendPointsFromHourlyForHours(now, hourly, observabilityTrendBuckets)
+}
+
+func buildDiskIOTrendPointsFromHourlyForHours(now time.Time, hourly []*model.OpenFlareMetricHourly, hours int) []DiskIOTrendPoint {
+	bucketCount := normalizeTrendBuckets(hours)
+	start := trendWindowStartForHours(now, bucketCount)
+	points := make([]DiskIOTrendPoint, bucketCount)
 	for index := range points {
 		points[index].BucketStartedAt = start.Add(time.Duration(index) * time.Hour)
 	}
@@ -555,7 +466,7 @@ func BuildDiskIOTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlareMe
 		if row == nil {
 			continue
 		}
-		index, ok := trendBucketIndex(row.Hour, start)
+		index, ok := trendBucketIndexForHours(row.Hour, start, bucketCount)
 		if !ok {
 			continue
 		}
@@ -564,14 +475,6 @@ func BuildDiskIOTrendPointsFromHourly(now time.Time, hourly []*model.OpenFlareMe
 		points[index].ReportedNodes = row.ReportedNodes
 	}
 	return points
-}
-
-func nonNegativeDelta(current int64, previous int64) int64 {
-	delta := current - previous
-	if delta < 0 {
-		return 0
-	}
-	return delta
 }
 
 func latestMetricSnapshot(snapshots []*model.OpenFlareMetricSnapshot) *model.OpenFlareMetricSnapshot {
@@ -614,6 +517,12 @@ func ActiveHealthEventsByNode(events []*model.OpenFlareHealthEvent) map[string][
 	return result
 }
 
+// MemoryUsageSample reports the ratio and whether the snapshot supplied its denominator.
+// Stored node metrics use this positive-total predicate; zero used bytes is a real sample.
+func MemoryUsageSample(snapshot *model.OpenFlareMetricSnapshot) (float64, bool) {
+	return Percentage(snapshot.MemoryUsedBytes, snapshot.MemoryTotalBytes), snapshot.MemoryTotalBytes > 0
+}
+
 // Percentage returns used/total as a percentage.
 func Percentage(used int64, total int64) float64 {
 	if used <= 0 || total <= 0 {
@@ -645,17 +554,33 @@ func toDistributionItems(values distributionAccumulator, limit int) []Distributi
 	return items
 }
 
+func normalizeTrendBuckets(hours int) int {
+	if hours <= 0 {
+		return observabilityTrendBuckets
+	}
+	return hours
+}
+
 func trendWindowStart(now time.Time) time.Time {
-	return now.Truncate(time.Hour).Add(-(observabilityTrendBuckets - 1) * time.Hour)
+	return trendWindowStartForHours(now, observabilityTrendBuckets)
+}
+
+func trendWindowStartForHours(now time.Time, hours int) time.Time {
+	bucketCount := normalizeTrendBuckets(hours)
+	return now.Truncate(time.Hour).Add(-time.Duration(bucketCount-1) * time.Hour)
 }
 
 func trendBucketIndex(timestamp time.Time, start time.Time) (int, bool) {
+	return trendBucketIndexForHours(timestamp, start, observabilityTrendBuckets)
+}
+
+func trendBucketIndexForHours(timestamp time.Time, start time.Time, hours int) (int, bool) {
 	if timestamp.Before(start) {
 		return 0, false
 	}
 	delta := timestamp.Sub(start)
 	index := int(delta / time.Hour)
-	if index < 0 || index >= observabilityTrendBuckets {
+	if index < 0 || index >= normalizeTrendBuckets(hours) {
 		return 0, false
 	}
 	return index, true

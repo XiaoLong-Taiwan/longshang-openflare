@@ -353,7 +353,7 @@
   "for_example_100123456789_or_channel_name_8e18bf43": "例如 -100123456789 或 @channel_name",
   "found_d_uploads_to_clean_up_in_this_a86fa63c": "本批次找到 %d 个需要清理的上传文件",
   "geoip_lookup_is_disabled_ed78d892": "GeoIP 查询已禁用",
-  "geolocation_provider_must_be_disabled_mmdb_ip_api_08bc0f62": "归属方式仅支持 disabled、mmdb、ip-api、geojs、ipinfo、internetdata",
+  "geolocation_provider_must_be_disabled_mmdb_ip_api_08bc0f62": "归属方式仅支持 disabled、mmdb、ip-api、geojs、ipinfo、internetdata、ip2location",
   "github_latest_check_interval_must_be_between_5_2470787a": "GitHub latest 检查间隔必须在 5 到 1440 分钟之间",
   "github_release_asset_digest_is_invalid_or_verification_7baba33c": "GitHub Release asset digest 无效或校验失败",
   "github_release_asset_digest_verification_failed_98f540bd": "GitHub Release 资源摘要校验失败",
@@ -603,9 +603,6 @@
   "openflare_single_certificate_ssl_renewal_a531316e": "OpenFlare 单证书 SSL 续期",
   "openflare_uptime_kuma_synchronization_b2168d61": "OpenFlare Uptime Kuma 同步",
   "openflare_waf_ip_group_synchronization_f7213a53": "OpenFlare WAF IP 组同步",
-  "openresty_observability_port_must_be_between_1_and_69074f9c": "openresty_observability_port 必须在 1-65535 之间",
-  "openrestymainconfigtemplate_must_not_be_empty_3ac2d43c": "OpenRestyMainConfigTemplate 不能为空",
-  "openrestymainconfigtemplate_must_retain_placeholder_s_cfc00d9c": "OpenRestyMainConfigTemplate 必须保留占位符 %s",
   "operation_not_authorized_invalid_agent_token_307a5b9a": "无权进行此操作，Agent Token 无效",
   "operation_not_authorized_invalid_registration_token_a1264630": "无权进行此操作，注册 Token 无效",
   "operation_not_authorized_invalid_tunnel_token_641a1499": "无权进行此操作，Tunnel Token 无效",
@@ -747,7 +744,7 @@
   "s_must_be_an_integer_greater_than_0_9553dcdf": "%s 必须为大于 0 的整数",
   "s_must_be_an_integer_or_a_size_2e9fba45": "%s 格式必须为整数或带 k/m/g 单位的大小值",
   "s_must_be_between_100_and_999_6b9e594f": "%s 必须在 100 到 999 之间",
-  "s_must_be_disabled_mmdb_ip_api_geojs_deba53da": "%s 仅支持 disabled、mmdb、ip-api、geojs、ipinfo、internetdata",
+  "s_must_be_disabled_mmdb_ip_api_geojs_deba53da": "%s 仅支持 disabled、mmdb、ip-api、geojs、ipinfo、internetdata、ip2location",
   "s_must_be_epoll_kqueue_poll_select_rtsig_3177cbf8": "%s 仅支持 epoll、kqueue、poll、select、rtsig、/dev/poll、eventport 或留空",
   "s_must_be_true_or_false_3a8153ff": "%s 必须为 true 或 false",
   "s_must_contain_at_least_one_status_code_15395d65": "%s 至少包含一个状态码标签",
@@ -997,5 +994,6 @@
   "public_error_a37526e5d726": "自动注册重试凭证无效",
   "public_error_452209a49676": "自动注册凭证已更换，请使用分配的 Agent Token",
   "public_error_da739b170c48": "节点列表查询参数无效",
-  "public_error_79e7e0ad56c0": "无法加载节点"
+  "public_error_79e7e0ad56c0": "无法加载节点",
+  "public_error_demo_mode_readonly": "当前为只读演示模式，该操作已禁用"
 }

@@ -13,10 +13,11 @@ import (
 )
 
 var gormNodeAccessLogFilterDialect = nodeAccessLogFilterDialect{
+	// SQLite 和 PostgreSQL 通用计划无法从绑定参数推断非空，需显式匹配部分索引条件。
+	requestIDExpr: "request_id <> '' AND request_id = ?",
 	lowerHostExpr: "lower(trim(host))",
 	likeOp:        `LIKE ? ESCAPE '\'`,
 	inSliceArg:    true,
-	utcTimes:      false,
 	emptyClause:   "",
 }
 
@@ -57,13 +58,21 @@ func nodeAccessLogValueColumn(column string) (string, bool) {
 }
 
 // buildNodeAccessLogFilterParts 拼装 GORM 节点访问日志过滤条件（无任何条件时返回空串与 nil）。
-func buildNodeAccessLogFilterParts(f analyticsmodel.NodeAccessLogFilter) (string, []any) {
-	return buildNodeAccessLogFilterWithDialect(f, gormNodeAccessLogFilterDialect)
+func buildNodeAccessLogFilterParts(db *gorm.DB, f analyticsmodel.NodeAccessLogFilter) (string, []any) {
+	d := gormNodeAccessLogFilterDialect
+	if f.RemoteAddrRange != nil {
+		d.database = db.Name()
+	}
+	return buildNodeAccessLogFilterWithDialect(f, d)
 }
 
 // applyNodeAccessLogFilter 应用 GORM 节点访问日志过滤条件（与 CH 语义对齐）。
 func applyNodeAccessLogFilter(q *gorm.DB, f analyticsmodel.NodeAccessLogFilter) *gorm.DB {
-	cond, args := buildNodeAccessLogFilterParts(f)
+	if isPostgresDialect(q) {
+		f.Since = ceilLogMicrosecond(f.Since)
+		f.Until = ceilLogMicrosecond(f.Until)
+	}
+	cond, args := buildNodeAccessLogFilterParts(q, f)
 	if cond == "" {
 		return q
 	}
