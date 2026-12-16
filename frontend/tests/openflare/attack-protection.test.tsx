@@ -40,6 +40,40 @@ function fixture(client: QueryClient, page: ReactNode) {
   );
 }
 
+it('searches the rule catalog by rule ID and displays supplemental rules', async () => {
+  vi.spyOn(WafService, 'listAttackGroups').mockResolvedValue([]);
+  vi.spyOn(WafService, 'listRequestWhitelist').mockResolvedValue([]);
+  const user = userEvent.setup();
+  render(fixture(new QueryClient(), <AttackProtectionPage />));
+
+  await user.click(screen.getByTestId('attack-protection-catalog-trigger'));
+  const dialog = within(screen.getByTestId('attack-catalog-dialog'));
+  const searchInput = dialog.getByTestId('attack-catalog-search');
+  await user.click(searchInput);
+  await user.paste('934110');
+  const rule934110 = dialog.getByTestId('attack-catalog-rule-934110');
+  expect(rule934110).toBeVisible();
+  expect(rule934110).toHaveTextContent('934110');
+  expect(rule934110).toHaveTextContent(messages.attackLogs.rules['934110']);
+  expect(rule934110).toHaveTextContent(
+    messages.attackProtection.categories.ssrf,
+  );
+  await user.clear(searchInput);
+  await user.paste('11071');
+  const rule11071 = dialog.getByTestId('attack-catalog-rule-11071');
+  expect(rule11071).toBeVisible();
+  expect(rule11071).toHaveTextContent('11071');
+  expect(rule11071).toHaveTextContent(
+    messages.attackProtection.catalog.supplemental,
+  );
+  expect(rule11071).not.toHaveTextContent('PLnull');
+  expect(rule11071).toHaveTextContent(/\+80/);
+  expect(
+    dialog.queryByTestId('attack-rule-action-934110'),
+  ).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
+}, 10_000);
+
 it('lets editors override individual rules and save them with the category levels', async () => {
   const stored = {
     id: 42,
@@ -65,33 +99,6 @@ it('lets editors override individual rules and save them with the category level
   const user = userEvent.setup();
   const { rerender } = render(fixture(client, <AttackProtectionPage />));
 
-  await user.click(screen.getByTestId('attack-protection-catalog-trigger'));
-  let dialog = within(screen.getByTestId('attack-catalog-dialog'));
-  const searchInput = dialog.getByTestId('attack-catalog-search');
-  await user.click(searchInput);
-  await user.paste('934110');
-  const rule934110 = dialog.getByTestId('attack-catalog-rule-934110');
-  expect(rule934110).toBeVisible();
-  expect(rule934110).toHaveTextContent('934110');
-  expect(rule934110).toHaveTextContent(messages.attackLogs.rules['934110']);
-  expect(rule934110).toHaveTextContent(
-    messages.attackProtection.categories.ssrf,
-  );
-  await user.clear(searchInput);
-  await user.paste('11071');
-  const rule11071 = dialog.getByTestId('attack-catalog-rule-11071');
-  expect(rule11071).toBeVisible();
-  expect(rule11071).toHaveTextContent('11071');
-  expect(rule11071).toHaveTextContent(
-    messages.attackProtection.catalog.supplemental,
-  );
-  expect(rule11071).not.toHaveTextContent('PLnull');
-  expect(rule11071).toHaveTextContent(/\+80/);
-  expect(
-    dialog.queryByTestId('attack-rule-action-934110'),
-  ).not.toBeInTheDocument();
-  await user.keyboard('{Escape}');
-
   expect(screen.getByTestId('attack-protection-create-link')).toHaveAttribute(
     'href',
     '/attack-protection/editor',
@@ -109,7 +116,7 @@ it('lets editors override individual rules and save them with the category level
   );
   expect(categoryRulesTrigger).toHaveTextContent('5');
   await user.click(categoryRulesTrigger);
-  dialog = within(screen.getByTestId('attack-catalog-dialog'));
+  let dialog = within(screen.getByTestId('attack-catalog-dialog'));
   const base = dialog.getByTestId('attack-rule-action-934100');
   const extended = dialog.getByTestId('attack-rule-action-934101');
   expect(base).toHaveTextContent(messages.attackProtection.ruleActions.observe);
