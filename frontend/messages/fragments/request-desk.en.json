@@ -1,0 +1,165 @@
+{
+  "requestDesk": {
+    "title": "Request logs",
+    "subtitle": "Inspect traffic and security hits by request.",
+    "analytics": "Legacy view",
+    "columns": "Columns",
+    "refresh": "Refresh",
+    "copyFailed": "Copy failed",
+    "copy": "Copy identifier",
+    "copied": "Copied",
+    "fields": "Filter fields",
+    "find": "Find a field",
+    "exact_host": "Exact host",
+    "site_route_id": "Site route ID",
+    "domain": "Host",
+    "host": "Host prefix",
+    "http_method": "HTTP method",
+    "path": "Path prefix",
+    "remote_addr": "Source IP",
+    "status_code": "Status",
+    "waf_action": "Action",
+    "rule_id": "Rule ID",
+    "node_id": "Edge node",
+    "detail_state": "Capture state",
+    "request_id": "Request ID",
+    "event_id": "Detection ID",
+    "all": "Any security hit",
+    "none": "Passed",
+    "blocked": "Blocked",
+    "observed": "Observed",
+    "available": "With details",
+    "collected": "Captured, availability unverified",
+    "not_observed": "Not observed",
+    "disabled": "Capture off",
+    "over_limit": "Capture limit exceeded",
+    "historic": "Legacy record, capture unknown",
+    "noMatches": "No matching requests or fields",
+    "invalid": "Check the field, value and time range. Join fields with AND. Quote values containing spaces.",
+    "remove": "Remove filter",
+    "apply": "Apply filters",
+    "query": "Request filter expression",
+    "hint": "Example: host:example.org AND status_code:200",
+    "time": "Time",
+    "retained": "ID lookup across retained records",
+    "fixed": "Fixed interval",
+    "hours": "Last {n, plural, one {# hour} other {# hours}}",
+    "days": "Last {n, plural, one {# day} other {# days}}",
+    "add": "Add filter",
+    "score": "Request protection score",
+    "incomplete": "Partial scoring signals",
+    "raw": "Raw units / block threshold",
+    "actual": "Applied decision",
+    "site": "Site route ID",
+    "source": "IP source",
+    "peer": "Peer address",
+    "duration": "Duration (ms)",
+    "volume": "Request / response bytes",
+    "agent": "User agent",
+    "detections": "Detections: {n}",
+    "truncated": "Only part of the record was retained",
+    "noEvidence": "No detection records available",
+    "reason": "Reason",
+    "flow": "Policy flow / node",
+    "group": "Protection group ID",
+    "loading": "Loading records",
+    "expired": "Details expired",
+    "missing": "Captured, no stored details found",
+    "unavailable": "Details unavailable. Check access or retry later.",
+    "absent": "No content",
+    "withheld": "Value withheld",
+    "projected": "Full raw content preserved",
+    "audit": "Detail access is audited. Stored encrypted in a separate table with full raw request content.",
+    "queryString": "Query string",
+    "bodyTruncated": "Body exceeded limit; showing retained prefix",
+    "rawBase64": "Raw Base64",
+    "decodedText": "Text preview",
+    "inspector": "Request details",
+    "summary": "Overview",
+    "headers": "Headers",
+    "body": "Body",
+    "evidence": "Security",
+    "loadFailed": "Could not load request records",
+    "allRequests": "All requests",
+    "hits": "Security hits",
+    "methodPath": "Method / path",
+    "prev": "Previous",
+    "next": "Next",
+    "empty": "No requests in this period",
+    "country": "Source country/region",
+    "payload": "Request",
+    "loadedTotals": "{n} requests · {ips} IPs · {loaded} loaded",
+    "loadMore": "Load more",
+    "cache": "Cache",
+    "event": "Event {number}",
+    "actions": {
+      "block": "Block request",
+      "pass": "Allow request"
+    },
+    "families": {
+      "bg": {
+        "protocol": {
+          "range_noise": "Atypical range requests (weak signal)"
+        }
+      },
+      "csrf": {
+        "origin_validation": "Cross-site request origin validation"
+      },
+      "file": {
+        "lfi": "Local file inclusion",
+        "rfi": "Remote file inclusion"
+      },
+      "http": {
+        "crlf_injection": "HTTP CRLF injection",
+        "protocol": {
+          "encoding": "HTTP encoding anomalies",
+          "framing": "HTTP message framing anomalies",
+          "headers": "HTTP header anomalies",
+          "range": "HTTP range anomalies",
+          "smuggling": "HTTP request smuggling"
+        }
+      },
+      "java": {
+        "deserialization": "Java deserialization",
+        "execution": "Java code execution"
+      },
+      "path": {
+        "traversal": "Path traversal"
+      },
+      "php": {
+        "deserialization": "PHP deserialization",
+        "execution": "PHP code execution"
+      },
+      "rce": {
+        "mail_protocol": "Mail protocol command injection",
+        "shell_execution": "Shell command execution",
+        "windows": "Windows command execution"
+      },
+      "runtime": {
+        "generic_injection": "Generic injection patterns"
+      },
+      "sqli": {
+        "char_anomaly": "SQL character anomalies",
+        "evasion": "SQL injection evasion patterns",
+        "syntax": "SQL injection syntax"
+      },
+      "ssrf": {
+        "network_target": "Server-side request forgery targets"
+      },
+      "ssti": {
+        "template": "Server-side template injection"
+      },
+      "upload": {
+        "executable_artifact": "Executable file upload",
+        "multipart_evasion": "Multipart upload evasion patterns"
+      },
+      "xml": {
+        "xxe": "XML external entities"
+      },
+      "xss": {
+        "filter_heuristics": "Cross-site scripting filter heuristics",
+        "syntax": "Cross-site scripting syntax"
+      }
+    }
+  }
+}
