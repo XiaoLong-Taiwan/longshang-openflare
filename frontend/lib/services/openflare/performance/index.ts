@@ -1,6 +1,13 @@
-export { PerformanceService } from './performance.service';
+export {
+  PerformanceService,
+  SitePerformanceService,
+  sitePerformanceQueryKey,
+} from './performance.service';
 export type {
+  PerformanceRule,
   PerformanceNode,
+  PerformanceSite,
+  SitePerformancePolicies,
   PerformanceParameter,
   PerformancePolicies,
   PerformancePolicy,

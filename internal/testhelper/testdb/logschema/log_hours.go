@@ -15,30 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// InstallHourSchema adds the real hourly tables to isolated tests that only
-// create the raw log models. Migrated databases already have these tables.
-func InstallHourSchema(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	require.True(t, ok)
-	dir := filepath.Join(filepath.Dir(file), "../../../infra/persistence/migrator/goose", db.Name())
-	files := missingHourMigrations(db)
-	for _, name := range files {
-		body, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- fixed migration names from this package
-		require.NoError(t, err)
-		up, _, found := strings.Cut(string(body), "-- +goose Down")
-		require.True(t, found)
-		if strings.Contains(name, "capacity") && db.Migrator().HasColumn("of_node_metric_snapshots", "capacity_natural_identity") {
-			_, up, found = strings.Cut(up, "ALTER TABLE of_node_metric_snapshots ")
-			require.True(t, found)
-			_, up, found = strings.Cut(up, ";")
-			require.True(t, found)
-		}
-		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(up).Error }))
-	}
-}
-
-func missingHourMigrations(db *gorm.DB) []string {
+func requiredHourMigrations(db *gorm.DB) []string {
 	var files []string
 	if db.Migrator().HasTable("of_node_access_logs") && !db.Migrator().HasTable("of_temporal_evidence") {
 		files = append(files, "202612120043_temporal_evidence.sql")
@@ -53,4 +30,26 @@ func missingHourMigrations(db *gorm.DB) []string {
 		files = append(files, "202612120020_create_node_capacity_hours.sql")
 	}
 	return files
+}
+
+// InstallHourSchema adds the real hourly tables to isolated tests that only
+// create the raw log models. Migrated databases already have these tables.
+func InstallHourSchema(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	dir := filepath.Join(filepath.Dir(file), "../../../infra/persistence/migrator/goose", db.Name())
+	for _, name := range requiredHourMigrations(db) {
+		body, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- fixed migration names from this package
+		require.NoError(t, err)
+		up, _, found := strings.Cut(string(body), "-- +goose Down")
+		require.True(t, found)
+		if strings.Contains(name, "capacity") && db.Migrator().HasColumn("of_node_metric_snapshots", "capacity_natural_identity") {
+			_, up, found = strings.Cut(up, "ALTER TABLE of_node_metric_snapshots ")
+			require.True(t, found)
+			_, up, found = strings.Cut(up, ";")
+			require.True(t, found)
+		}
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return tx.Exec(up).Error }))
+	}
 }

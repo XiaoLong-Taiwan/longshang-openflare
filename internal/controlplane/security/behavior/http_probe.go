@@ -21,9 +21,9 @@ var probingScenarios string
 const (
 	// HTTPProbe is the pinned Hub scenario for multi-path HTTP probing.
 	HTTPProbe = "crowdsecurity/http-probing"
-	// UnroutedProbing identifies probing requests that match no route.
+	// UnroutedProbing identifies repeated probing against unrouted hosts.
 	UnroutedProbing = "openflare/unrouted-probing"
-	// ClientErrorBurst identifies repeated client-error responses.
+	// ClientErrorBurst identifies repeated HTTP 401 client errors on a single target.
 	ClientErrorBurst = "openflare/client-error-burst"
 	probeVersion     = "0.5"
 )

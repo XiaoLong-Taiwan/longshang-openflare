@@ -28,7 +28,6 @@ import (
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/infra/settings"
 	"github.com/Rain-kl/OpenFlare/internal/model"
-	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 	"github.com/Rain-kl/OpenFlare/pkg/logger"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -168,12 +167,16 @@ const (
 	paramGroupID       = "group_id"
 )
 
-func parseBodyID(value, key string) (uint, error) {
-	parsed, err := httpx.ParseUint(value)
-	if err != nil || parsed == 0 || uint64(parsed) > math.MaxInt64 {
-		return 0, errors.New(key + " must be a positive decimal record ID")
+func parseUintID(value, errMsg string, allowZero bool) (uint, error) {
+	parsed, err := strconv.ParseUint(value, 10, strconv.IntSize)
+	if err != nil || parsed > math.MaxInt || (!allowZero && parsed == 0) {
+		return 0, errors.New(errMsg)
 	}
-	return parsed, nil
+	return uint(parsed), nil
+}
+
+func parseBodyID(value, key string) (uint, error) {
+	return parseUintID(value, key+" must be a positive decimal record ID", false)
 }
 
 func recordID(input map[string]string, key string) (uint, error) {
@@ -183,11 +186,11 @@ func recordID(input map[string]string, key string) (uint, error) {
 func parseRecordIDList(rawIDs []string, errMsg string) ([]uint, error) {
 	ids := make([]uint, 0, len(rawIDs))
 	for _, value := range rawIDs {
-		parsed, err := httpx.ParseUint(value)
-		if err != nil || parsed == 0 || uint64(parsed) > math.MaxInt64 || strconv.FormatUint(uint64(parsed), 10) != value {
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || parsed == 0 || parsed > math.MaxInt || strconv.FormatUint(parsed, 10) != value {
 			return nil, errors.New(errMsg)
 		}
-		ids = append(ids, parsed)
+		ids = append(ids, uint(parsed))
 	}
 	return ids, nil
 }

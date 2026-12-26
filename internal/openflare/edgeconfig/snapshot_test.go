@@ -38,3 +38,39 @@ func TestPublishedSnapshotPreservesRawFieldsAndLimitsKeyScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[uint]string{2: CertificatePEMDigest("two")}, allowed)
 }
+
+func TestEncodeAddsSitePerformanceCapabilityForOverrides(t *testing.T) {
+	const withoutOverride = `{"routes":[{"id":1,"enabled":true}]}`
+	body, err := Encode(withoutOverride, `[]`)
+	require.NoError(t, err)
+	var env Envelope
+	require.NoError(t, json.Unmarshal([]byte(body), &env))
+	require.NotContains(t, env.RequiredCapabilities, "site-performance-v1")
+	require.NotContains(t, env.RequiredCapabilities, "site-performance-v2")
+
+	const withOverride = `{"routes":[{"id":1,"enabled":true,"performance":{"max_retries":2,"read_timeout":0,"gzip_enabled":false}},{"id":2,"enabled":true}]}`
+	body, err = Encode(withOverride, `[]`)
+	require.NoError(t, err)
+	env = Envelope{}
+	require.NoError(t, json.Unmarshal([]byte(body), &env))
+	require.Contains(t, env.RequiredCapabilities, "site-performance-v1")
+	require.NotContains(t, env.RequiredCapabilities, "site-performance-v2")
+	require.Equal(t, withOverride, string(env.Snapshot))
+
+	const withEmptyRules = `{"routes":[{"id":1,"enabled":true,"performance":{"max_retries":2,"rules":[]}}]}`
+	body, err = Encode(withEmptyRules, `[]`)
+	require.NoError(t, err)
+	env = Envelope{}
+	require.NoError(t, json.Unmarshal([]byte(body), &env))
+	require.Contains(t, env.RequiredCapabilities, "site-performance-v1")
+	require.NotContains(t, env.RequiredCapabilities, "site-performance-v2")
+
+	const withRules = `{"routes":[{"id":1,"enabled":true,"performance":{"max_retries":2}},{"id":2,"enabled":true,"performance":{"rules":[{"phase":"response","match":{"content_type":"text/event-stream"},"settings":{"gzip_enabled":false,"cache_no_store":true,"flush_immediately":true,"response_body_timeout":90}}]}}]}`
+	body, err = Encode(withRules, `[]`)
+	require.NoError(t, err)
+	env = Envelope{}
+	require.NoError(t, json.Unmarshal([]byte(body), &env))
+	require.Contains(t, env.RequiredCapabilities, "site-performance-v1")
+	require.Contains(t, env.RequiredCapabilities, "site-performance-v2")
+	require.Equal(t, withRules, string(env.Snapshot))
+}
