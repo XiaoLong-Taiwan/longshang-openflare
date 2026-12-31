@@ -15924,6 +15924,12 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
+                        "description": "时间排序游标，首屏传 start，后续传 next_cursor。游标模式跳过精确计数",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "排序字段",
                         "name": "sort_by",
                         "in": "query"
@@ -17370,6 +17376,12 @@ const docTemplate = `{
                         "type": "integer",
                         "description": "每页最多 200",
                         "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "时间排序游标，首屏传 start，后续传 next_cursor。统计和趋势只在首屏返回",
+                        "name": "cursor",
                         "in": "query"
                     }
                 ],
@@ -45386,6 +45398,9 @@ const docTemplate = `{
                         "$ref": "#/definitions/apps_openflare_observability.AccessLogView"
                     }
                 },
+                "next_cursor": {
+                    "type": "string"
+                },
                 "page": {
                     "type": "integer"
                 },
@@ -46101,6 +46116,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/apps_openflare_observability.requestView"
                     }
+                },
+                "next_cursor": {
+                    "type": "string"
                 },
                 "page": {
                     "type": "integer"
@@ -51701,6 +51719,9 @@ const docTemplate = `{
                         "$ref": "#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogView"
                     }
                 },
+                "next_cursor": {
+                    "type": "string"
+                },
                 "page": {
                     "type": "integer"
                 },
@@ -54960,6 +54981,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "logged_at_unix_us": {
+                    "type": "integer"
+                },
+                "origin_tcp_rtt_us": {
                     "type": "integer"
                 },
                 "path": {

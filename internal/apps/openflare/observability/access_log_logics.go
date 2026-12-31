@@ -816,7 +816,7 @@ func parseAccessLogCursor(raw, sortBy string) (*model.AccessLogCursor, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	if sortBy != "logged_at" {
+	if sortBy != defaultAccessLogSortBy {
 		return nil, newValidationError("cursor requires logged_at sort")
 	}
 	if raw == "start" {

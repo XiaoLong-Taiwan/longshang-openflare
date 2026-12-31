@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { NextIntlClientProvider } from 'next-intl';
@@ -671,16 +677,23 @@ describe('Site performance policies and route assignment', () => {
     await user.click(await screen.findByTestId('rule-0-method-GET'));
 
     await user.click(screen.getByTestId('rule-0-path-mode-path'));
-    await user.type(screen.getByTestId('rule-0-path'), '/api/chat');
+    fireEvent.change(screen.getByTestId('rule-0-path'), {
+      target: { value: '/api/chat' },
+    });
     expect(screen.queryByTestId('rule-0-path_prefix')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('rule-0-path-mode-path_prefix'));
     expect(screen.getByTestId('rule-0-path_prefix')).toHaveValue('/api/chat');
-    await user.clear(screen.getByTestId('rule-0-path_prefix'));
-    await user.type(screen.getByTestId('rule-0-path_prefix'), '/api/');
+    fireEvent.change(screen.getByTestId('rule-0-path_prefix'), {
+      target: { value: '/api/' },
+    });
     expect(screen.queryByTestId('rule-0-path')).not.toBeInTheDocument();
 
-    await user.type(screen.getByTestId('rule-0-header_name'), 'X-Stream');
-    await user.type(screen.getByTestId('rule-0-header_value'), '1');
+    fireEvent.change(screen.getByTestId('rule-0-header_name'), {
+      target: { value: 'X-Stream' },
+    });
+    fireEvent.change(screen.getByTestId('rule-0-header_value'), {
+      target: { value: '1' },
+    });
 
     await user.click(screen.getByTestId('rule-0-add-field'));
     expect(
@@ -721,8 +734,12 @@ describe('Site performance policies and route assignment', () => {
     await user.click(addFlush);
     await user.click(screen.getByTestId('rule-1-flush_immediately-true'));
 
-    await user.type(screen.getByTestId('rule-1-content_type'), 'text/*');
-    await user.type(screen.getByTestId('rule-1-status'), '200');
+    fireEvent.change(screen.getByTestId('rule-1-content_type'), {
+      target: { value: 'text/*' },
+    });
+    fireEvent.change(screen.getByTestId('rule-1-status'), {
+      target: { value: '200' },
+    });
 
     // Single rule in each phase cannot reorder across phases.
     expect(screen.getByTestId('rule-0-up')).toBeDisabled();
@@ -737,7 +754,9 @@ describe('Site performance policies and route assignment', () => {
     // Adding a second request rule enables phase-local sorting only.
     await user.click(screen.getByTestId('add-request'));
     await user.click(screen.getByTestId('rule-2-path-mode-path_prefix'));
-    await user.type(screen.getByTestId('rule-2-path_prefix'), '/priority/');
+    fireEvent.change(screen.getByTestId('rule-2-path_prefix'), {
+      target: { value: '/priority/' },
+    });
     await user.click(screen.getByTestId('rule-2-add-field'));
     await user.click(await screen.findByTestId('rule-2-add-cache_no_store'));
     await user.click(screen.getByTestId('rule-2-cache_no_store-true'));
@@ -754,7 +773,9 @@ describe('Site performance policies and route assignment', () => {
     await user.click(screen.getByTestId('rule-1-toggle'));
     expect(screen.getByTestId('rule-1-content_type')).toHaveValue('text/*');
 
-    await user.type(screen.getByTestId('performance-name'), 'Ordered Rules');
+    fireEvent.change(screen.getByTestId('performance-name'), {
+      target: { value: 'Ordered Rules' },
+    });
     await user.click(screen.getByTestId('performance-save'));
 
     await waitFor(() =>
@@ -915,10 +936,9 @@ describe('Site performance policies and route assignment', () => {
     searchParamsMock.current = new URLSearchParams('scope=site');
     renderWithProviders(<PolicyEditorPageClient />);
 
-    await user.type(
-      await screen.findByTestId('performance-name'),
-      'Validation Test',
-    );
+    fireEvent.change(await screen.findByTestId('performance-name'), {
+      target: { value: 'Validation Test' },
+    });
     await user.click(screen.getByTestId('add-request'));
     await user.click(screen.getByTestId('performance-save'));
 
@@ -928,8 +948,12 @@ describe('Site performance policies and route assignment', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByTestId('rule-0-path-mode-path'));
-    await user.type(screen.getByTestId('rule-0-path'), 'api/v1?x=1');
-    await user.type(screen.getByTestId('rule-0-header_name'), 'X-Api');
+    fireEvent.change(screen.getByTestId('rule-0-path'), {
+      target: { value: 'api/v1?x=1' },
+    });
+    fireEvent.change(screen.getByTestId('rule-0-header_name'), {
+      target: { value: 'X-Api' },
+    });
     await user.click(screen.getByTestId('rule-0-add-field'));
     await user.click(await screen.findByTestId('rule-0-add-cache_bypass'));
     await user.click(screen.getByTestId('performance-save'));
@@ -942,28 +966,32 @@ describe('Site performance policies and route assignment', () => {
       screen.getByText('请求头名称与值必须成对填写。'),
     ).toBeInTheDocument();
 
-    await user.clear(screen.getByTestId('rule-0-path'));
-    await user.type(screen.getByTestId('rule-0-path'), '/api/v1');
-    await user.type(screen.getByTestId('rule-0-header_value'), 'secret');
+    fireEvent.change(screen.getByTestId('rule-0-path'), {
+      target: { value: '/api/v1' },
+    });
+    fireEvent.change(screen.getByTestId('rule-0-header_value'), {
+      target: { value: 'secret' },
+    });
 
     await user.click(screen.getByTestId('add-response'));
-    await user.type(screen.getByTestId('rule-1-content_type'), '*/*');
+    fireEvent.change(screen.getByTestId('rule-1-content_type'), {
+      target: { value: '*/*' },
+    });
     expect(
       screen.getByText('须为 type/subtype 或 type/*，禁止 */* 或局部通配。'),
     ).toBeInTheDocument();
-    await user.clear(screen.getByTestId('rule-1-content_type'));
-    await user.type(
-      screen.getByTestId('rule-1-content_type'),
-      'text/event-stream',
-    );
-    await user.type(screen.getByTestId('rule-1-status'), '600');
+    fireEvent.change(screen.getByTestId('rule-1-content_type'), {
+      target: { value: 'text/event-stream' },
+    });
+    fireEvent.change(screen.getByTestId('rule-1-status'), {
+      target: { value: '600' },
+    });
     await user.click(screen.getByTestId('rule-1-add-field'));
     await user.click(
       await screen.findByTestId('rule-1-add-response_body_timeout'),
     );
     const timeoutInput = screen.getByTestId('rule-1-response_body_timeout');
-    await user.clear(timeoutInput);
-    await user.type(timeoutInput, '86401');
+    fireEvent.change(timeoutInput, { target: { value: '86401' } });
 
     await user.click(screen.getByTestId('rule-1-toggle'));
     expect(screen.queryByTestId('rule-1-status')).not.toBeInTheDocument();
@@ -975,10 +1003,12 @@ describe('Site performance policies and route assignment', () => {
       screen.getByText('响应状态码须为 200 至 599 的整数。'),
     ).toBeInTheDocument();
 
-    await user.clear(screen.getByTestId('rule-1-status'));
-    await user.type(screen.getByTestId('rule-1-status'), '200');
-    await user.clear(screen.getByTestId('rule-1-response_body_timeout'));
-    await user.type(screen.getByTestId('rule-1-response_body_timeout'), '90');
+    fireEvent.change(screen.getByTestId('rule-1-status'), {
+      target: { value: '200' },
+    });
+    fireEvent.change(screen.getByTestId('rule-1-response_body_timeout'), {
+      target: { value: '90' },
+    });
     await user.click(screen.getByTestId('performance-save'));
 
     await waitFor(() =>

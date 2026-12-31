@@ -3705,6 +3705,9 @@
           },
           "type": "array"
         },
+        "next_cursor": {
+          "type": "string"
+        },
         "page": {
           "type": "integer"
         },

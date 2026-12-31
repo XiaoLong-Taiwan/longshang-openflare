@@ -38,8 +38,6 @@ export function AppIntlProvider({
 
   useLayoutEffect(() => {
     const resolved = resolveClientLocale();
-    // Formatting utilities run during the context update's render. Publish
-    // its locale first, while the prepaint gate still hides stale markup.
     const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     document.documentElement.dataset.timeZone = browserTimeZone;
     setTimeZone(browserTimeZone);
@@ -48,7 +46,10 @@ export function AppIntlProvider({
     let active = true;
     void localeLoaders[resolved]().then(
       ({ default: messages }) => {
-        if (active) setClientLocale({ locale: resolved, messages });
+        if (!active) return;
+        // Formatting helpers read the document locale during the render.
+        document.documentElement.lang = resolved;
+        setClientLocale({ locale: resolved, messages });
       },
       () => {
         // The bootstrap script presents a localized retry if loading fails.

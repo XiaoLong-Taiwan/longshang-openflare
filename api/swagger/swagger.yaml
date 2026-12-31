@@ -5996,6 +5996,8 @@ definitions:
         items:
           $ref: '#/definitions/apps_openflare_observability.AccessLogView'
         type: array
+      next_cursor:
+        type: string
       page:
         type: integer
       page_size:
@@ -6471,6 +6473,8 @@ definitions:
         items:
           $ref: '#/definitions/apps_openflare_observability.requestView'
         type: array
+      next_cursor:
+        type: string
       page:
         type: integer
       page_size:
@@ -10172,6 +10176,8 @@ definitions:
         items:
           $ref: '#/definitions/github_com_Rain-kl_OpenFlare_internal_apps_openflare_observability.AccessLogView'
         type: array
+      next_cursor:
+        type: string
       page:
         type: integer
       page_size:
@@ -12334,6 +12340,8 @@ definitions:
       logged_at_unix:
         type: integer
       logged_at_unix_us:
+        type: integer
+      origin_tcp_rtt_us:
         type: integer
       path:
         type: string
@@ -24243,6 +24251,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 时间排序游标，首屏传 start，后续传 next_cursor。游标模式跳过精确计数
+        in: query
+        name: cursor
+        type: string
       - description: 排序字段
         in: query
         name: sort_by
@@ -25188,6 +25200,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 时间排序游标，首屏传 start，后续传 next_cursor。统计和趋势只在首屏返回
+        in: query
+        name: cursor
+        type: string
       produces:
       - application/json
       responses:
