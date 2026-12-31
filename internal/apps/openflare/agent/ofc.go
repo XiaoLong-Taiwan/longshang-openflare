@@ -4,14 +4,12 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"hash/fnv"
 	"maps"
-	"math"
 	"net"
 	"slices"
 	"strconv"
@@ -26,7 +24,6 @@ import (
 )
 
 const (
-	maxOFCVersionLength     = 16
 	ofcNeighborsKey         = "ofc-neighbors.v1"
 	ofcPeerLifetime         = 30 * time.Second
 	maxOFCReports           = 32
@@ -38,6 +35,7 @@ const (
 	discoveryRotationPeriod = 2 * time.Minute
 	lsdbCacheTTL            = 3 * time.Second
 	maxMeshNodeFetch        = 512
+	ofcLSDBVersionLen       = 16
 )
 
 type meshSnapshotEntry struct {
@@ -172,8 +170,8 @@ func getOrBuildMeshSnapshot(ctx context.Context, node *cpnode.OpenFlareNode) (me
 		edges := buildQuantizedLSDBEdges(publicNodes, buildNow)
 		edgesBody, _ := json.Marshal(edges)
 		version := resourceDigest(string(edgesBody))
-		if len(version) > maxOFCVersionLength {
-			version = version[:maxOFCVersionLength]
+		if len(version) > ofcLSDBVersionLen {
+			version = version[:ofcLSDBVersionLen]
 		}
 		lsdb := protocol.MeshLSDB{
 			Version: "spf-" + version,
@@ -269,7 +267,20 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 	for i := range adj {
 		adj[i] = make(map[int]struct{}, maxMeshPeers)
 	}
-	addEdge := meshAdjacency(adj).addEdge
+	addEdge := func(u, v int) bool {
+		if u == v {
+			return false
+		}
+		if _, exists := adj[u][v]; exists {
+			return true
+		}
+		if len(adj[u]) >= maxMeshPeers || len(adj[v]) >= maxMeshPeers {
+			return false
+		}
+		adj[u][v] = struct{}{}
+		adj[v][u] = struct{}{}
+		return true
+	}
 
 	// 1. Symmetric k=12 local ring (6 predecessors + 6 successors).
 	for i := range n {
@@ -279,32 +290,51 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 	}
 
 	// 2. Lowest-RTT observed edges (prioritizing nearby neighbors up to nearestPeerQuota).
+	addNearestObservedEdges(topology.byID, edges, n, addEdge)
+
+	// 3-5. Symmetric long-range chords, rotation, and FNV degree fill.
+	addLongRangeMeshEdges(nodes, n, now, addEdge)
+
+	topology.adj = adj
+	return topology
+}
+
+func addNearestObservedEdges(byID map[string]int, edges []protocol.OFCGraphEdge, n int, addEdge func(u, v int) bool) {
 	type weightedPair struct {
 		u, v int
 		rtt  uint64
 	}
 	sortedEdges := make([]weightedPair, 0, len(edges))
 	for _, e := range edges {
-		u, okA := topology.byID[e.A]
-		v, okB := topology.byID[e.B]
+		u, okA := byID[e.A]
+		v, okB := byID[e.B]
 		if okA && okB && u != v {
 			sortedEdges = append(sortedEdges, weightedPair{u: u, v: v, rtt: e.RTTMicros})
 		}
 	}
 	slices.SortFunc(sortedEdges, func(a, b weightedPair) int {
-		return cmp.Or(cmp.Compare(a.rtt, b.rtt), cmp.Compare(a.u, b.u), cmp.Compare(a.v, b.v))
+		if a.rtt != b.rtt {
+			if a.rtt < b.rtt {
+				return -1
+			}
+			return 1
+		}
+		if a.u != b.u {
+			return a.u - b.u
+		}
+		return a.v - b.v
 	})
 	nearestUsed := make([]int, n)
 	for _, wp := range sortedEdges {
-		if nearestUsed[wp.u] < nearestPeerQuota && nearestUsed[wp.v] < nearestPeerQuota {
-			if addEdge(wp.u, wp.v) {
-				nearestUsed[wp.u]++
-				nearestUsed[wp.v]++
-			}
+		if nearestUsed[wp.u] < nearestPeerQuota && nearestUsed[wp.v] < nearestPeerQuota && addEdge(wp.u, wp.v) {
+			nearestUsed[wp.u]++
+			nearestUsed[wp.v]++
 		}
 	}
+}
 
-	// 3. Symmetric long-range chords keeping diameter <= 3 hops without exceeding maxMeshPeers.
+func addLongRangeMeshEdges(nodes []cpnode.OpenFlareNode, n int, now time.Time, addEdge func(u, v int) bool) {
+	// Symmetric long-range chords keeping diameter <= 3 hops without exceeding maxMeshPeers.
 	for i := range n {
 		for _, frac := range []int{n / 4, n / 2} {
 			if frac > ringSideQuota {
@@ -313,8 +343,12 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 		}
 	}
 
-	// 4. Periodic symmetric discovery rotation so >25-node clusters probe unobserved peers over time.
 	span := n - ringSideQuota*2 - 1
+	if span <= 0 {
+		return
+	}
+
+	// Periodic symmetric discovery rotation so >25-node clusters probe unobserved peers over time.
 	epoch := now.Unix() / int64(discoveryRotationPeriod.Seconds())
 	offset := int(((epoch % int64(span)) + int64(span)) % int64(span))
 	discoveryStride := ringSideQuota + 1 + offset
@@ -322,20 +356,13 @@ func buildMeshTopology(nodes []cpnode.OpenFlareNode, edges []protocol.OFCGraphEd
 		addEdge(i, (i+discoveryStride)%n)
 	}
 
-	// 5. Symmetric FNV long-range chords filling any remaining degree headroom up to maxMeshPeers.
+	// Symmetric FNV long-range chords filling any remaining degree headroom up to maxMeshPeers.
 	for i := range n {
 		h := fnv.New32a()
 		_, _ = h.Write([]byte(nodes[i].NodeID))
-		hashOffset := uint64(h.Sum32()) % uint64(span)
-		if hashOffset > uint64(math.MaxInt) {
-			continue
-		}
-		stride := ringSideQuota + 1 + int(hashOffset)
+		stride := ringSideQuota + 1 + int(h.Sum32()%uint32(span)) //nolint:gosec // span > 0 and bounded by maxMeshNodeFetch (512)
 		addEdge(i, (i+stride)%n)
 	}
-
-	topology.adj = adj
-	return topology
 }
 
 func ofcNeighbor(peer cpnode.OpenFlareNode) protocol.OFCNeighbor {
@@ -344,21 +371,4 @@ func ofcNeighbor(peer cpnode.OpenFlareNode) protocol.OFCNeighbor {
 		Address:     net.JoinHostPort(peer.IP, strconv.Itoa(int(peer.OFCPeerPort))),
 		Certificate: peer.OFCPeerCertificate,
 	}
-}
-
-type meshAdjacency []map[int]struct{}
-
-func (adj meshAdjacency) addEdge(u, v int) bool {
-	if u == v {
-		return false
-	}
-	if _, exists := adj[u][v]; exists {
-		return true
-	}
-	if len(adj[u]) >= maxMeshPeers || len(adj[v]) >= maxMeshPeers {
-		return false
-	}
-	adj[u][v] = struct{}{}
-	adj[v][u] = struct{}{}
-	return true
 }

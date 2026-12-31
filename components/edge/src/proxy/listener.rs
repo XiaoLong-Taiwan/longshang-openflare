@@ -173,6 +173,7 @@ pub fn run_server(
         &Arc::clone(&server.configuration),
         ProxyService {
             cache,
+            origin_resolver: Default::default(),
             state: shared.clone(),
             rate_limiter: Default::default(),
             login_limiter: Default::default(),

@@ -175,8 +175,8 @@ func mapNodeWriteInput(actor identity, body NodeWriteBody) (node.Input, error) {
 		binding := node.TagBindingInput{Slug: item.Slug}
 		if item.TagID != "" {
 			parsed, err := parseBodyID(item.TagID, "tag_id")
-			if err != nil || parsed == 0 {
-				return out, errors.New("tag_id must be a positive decimal record ID")
+			if err != nil {
+				return out, err
 			}
 			binding.TagID = parsed
 		}

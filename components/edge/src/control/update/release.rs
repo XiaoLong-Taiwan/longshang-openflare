@@ -1,5 +1,5 @@
-use crate::{edge_user_agent, EDGE_VERSION};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{EDGE_VERSION, edge_user_agent};
+use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
 use reqwest::Client;
 use semver::{Prerelease, Version};
@@ -105,7 +105,7 @@ pub(super) async fn download(
             .context("Edge release package is unavailable for this architecture")?;
         Some(ReleasePackage::new(tag, &version, asset))
     } else {
-        find_stable_update(client, url).await?
+        find_update(client, url, plan.preview()).await?
     };
     let Some(release_package) = selection else {
         return Ok(None);
@@ -156,7 +156,11 @@ pub(super) async fn download(
     Ok(Some(candidate))
 }
 
-async fn find_stable_update(client: &Client, mut base: Url) -> Result<Option<ReleasePackage>> {
+async fn find_update(
+    client: &Client,
+    mut base: Url,
+    preview: bool,
+) -> Result<Option<ReleasePackage>> {
     base.query_pairs_mut()
         .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string());
     for page in 1_u64.. {
@@ -165,7 +169,9 @@ async fn find_stable_update(client: &Client, mut base: Url) -> Result<Option<Rel
             url.query_pairs_mut().append_pair("page", &page.to_string());
         }
         let releases: Vec<Release> = metadata(client, url).await?;
-        if let Some((tag, version, asset)) = latest_stable(&releases, std::env::consts::ARCH) {
+        if let Some((tag, version, asset)) =
+            latest_release(&releases, std::env::consts::ARCH, preview)
+        {
             return Ok(
                 is_newer(&version, EDGE_VERSION).then(|| ReleasePackage::new(tag, &version, asset))
             );
@@ -256,7 +262,10 @@ fn parse_tag(tag: &str) -> Option<ReleaseVersion<'_>> {
     if tag.len() > 64 || tag.contains('+') {
         return None;
     }
-    ReleaseVersion::parse(tag.strip_prefix("edge-v").or_else(|| tag.strip_prefix('v'))?)
+    ReleaseVersion::parse(
+        tag.strip_prefix("edge-v")
+            .or_else(|| tag.strip_prefix('v'))?,
+    )
 }
 
 fn is_newer(target: &ReleaseVersion<'_>, current: &str) -> bool {
@@ -279,19 +288,24 @@ fn asset_for<'a>(release: &'a Release, arch: &str) -> Option<&'a Asset> {
     release.assets.iter().find(|asset| asset.name == expected)
 }
 
-fn latest_stable<'a>(
+fn latest_release<'a>(
     releases: &'a [Release],
     arch: &str,
+    preview: bool,
 ) -> Option<(&'a str, ReleaseVersion<'a>, &'a Asset)> {
     releases
         .iter()
-        .filter(|release| !release.draft && !release.prerelease)
+        .filter(|release| !release.draft && release.prerelease == preview)
         .filter_map(|release| {
             let version = parse_tag(&release.tag_name)?;
-            if !version.pre.is_empty() {
+            if version.pre.is_empty() == preview {
                 return None;
             }
-            Some((release.tag_name.as_str(), version, asset_for(release, arch)?))
+            Some((
+                release.tag_name.as_str(),
+                version,
+                asset_for(release, arch)?,
+            ))
         })
         .max_by(|(left_tag, left, _), (right_tag, right, _)| {
             left.cmp_precedence(right)
@@ -386,7 +400,7 @@ async fn validate_executable(path: &Path, version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::{write::GzEncoder, Compression};
+    use flate2::{Compression, write::GzEncoder};
 
     fn asset(name: impl Into<String>) -> Asset {
         Asset {
@@ -459,21 +473,26 @@ mod tests {
             release("v4.2.2.2", false),
             release("v4.2.3-canary", false),
             release("v4.2.3", true),
+            release("v4.2.3.1-canary.9", true),
+            release("v4.2.3.1-canary.10", true),
             release("tunnel-v6.0.0", false),
             other_assets,
             draft,
         ];
-        let (tag, version, asset) = latest_stable(&releases, "x86_64").unwrap();
+        let (tag, version, asset) = latest_release(&releases, "x86_64", false).unwrap();
         let package = ReleasePackage::new(tag, &version, asset);
         assert_eq!(package.bare_version, "4.2.2.10");
         assert_eq!(
             package.download_url("owner/repo"),
             "https://github.com/owner/repo/releases/download/v4.2.2.10/openflare-edge_v4.2.2.10_linux_amd64.tar.gz"
         );
-        let (tag, version, asset) = latest_stable(&releases[..1], "x86_64").unwrap();
+        let (tag, version, asset) = latest_release(&releases[..1], "x86_64", false).unwrap();
         let package = ReleasePackage::new(tag, &version, asset);
         assert_eq!(package.tag, "edge-v4.2.2");
         assert_eq!(package.bare_version, "4.2.2");
+        let (_, preview, _) = latest_release(&releases, "x86_64", true).unwrap();
+        assert_eq!(preview.bare, "4.2.3.1-canary.10");
+        assert!(is_newer(&preview, "4.2.3.1-canary.9"));
     }
 
     #[test]
@@ -508,10 +527,12 @@ mod tests {
                     0o700
                 );
             } else {
-                assert!(result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("checksum mismatch"));
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("checksum mismatch")
+                );
             }
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);

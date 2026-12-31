@@ -74,6 +74,7 @@ func GetAccessLogOverviewHandler(c *gin.Context) {
 // @Param until query string false "结束时间（RFC3339，需与 since 成对提供）"
 // @Param p query int false "页码"
 // @Param page_size query int false "每页条数"
+// @Param cursor query string false "时间排序游标，首屏传 start，后续传 next_cursor。游标模式跳过精确计数"
 // @Param sort_by query string false "排序字段"
 // @Param sort_order query string false "排序方向"
 // @Success 200 {object} response.Any{data=observability.AccessLogList} "访问日志列表"
@@ -298,6 +299,7 @@ func CleanupAccessLogsHandler(c *gin.Context) {
 
 func readAccessLogQuery(c *gin.Context) (AccessLogQuery, error) {
 	query := AccessLogQuery{
+		Cursor:     c.Query("cursor"),
 		NodeID:     c.Query("node_id"),
 		RemoteAddr: c.Query("remote_addr"),
 		Host:       c.Query("host"),

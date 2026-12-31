@@ -14,7 +14,10 @@ import (
 type Settings map[string]any
 
 // OFCPeerPortKey is the existing Edge wire key for the node-level UDP setting.
-const OFCPeerPortKey = "ofc_peer_port"
+const (
+	OFCPeerPortKey    = "ofc_peer_port"
+	paramUpstreamALPN = "upstream_alpn"
+)
 
 // NodePolicy is sent only to Pingora nodes that support performance policies.
 // Null settings restore the runtime defaults.
@@ -63,7 +66,7 @@ var Parameters = []Parameter{
 	integer("upstream", "upstream_tcp_recv_buf", 0, 0, 16777216),
 	toggle("upstream", "verify_cert", false),
 	toggle("upstream", "verify_hostname", false),
-	{Key: "upstream_alpn", Group: "http2", Default: "h1", Choices: []string{"h1", "h2h1", "h2"}},
+	{Key: paramUpstreamALPN, Group: "http2", Default: "h1", Choices: []string{"h1", "h2h1", "h2"}},
 	integer("http2", "max_h2_streams", 16, 1, 1024),
 	integer("http2", "h2_ping_interval", 0, 0, 86400),
 	integer("http2", "h2_stream_window_size", 8388608, 1, 2147483647),
@@ -90,6 +93,9 @@ var Parameters = []Parameter{
 	integer("listener", "tcp_recv_buf", 0, 0, 16777216),
 	toggle("listener", "ipv6_only", false),
 	integer("listener", "dscp", 0, 0, 63),
+	toggle("compression", "gzip_enabled", true),
+	integer("compression", "gzip_level", 5, 1, 9),
+	integer("compression", "gzip_min_length", 1024, 0, 16777216),
 	toggle("cache", "cache_enabled", true),
 	toggle("cache", "cache_distributed_enabled", true),
 	integer("cache", "cache_max_object_mib", 16, 1, 1024),
@@ -100,19 +106,44 @@ var Parameters = []Parameter{
 	integer("cache", "ofc_disk_reserve_mib", 128, 0, 1048576),
 }
 
+// SiteParameters limits overrides to request-scoped settings.
+var SiteParameters = func() []Parameter {
+	var fields []Parameter
+	for _, p := range Parameters {
+		switch p.Key {
+		case "max_retries", "connection_timeout", "total_connection_timeout", "read_timeout", "write_timeout", "idle_timeout",
+			"verify_cert", "verify_hostname", paramUpstreamALPN, "cache_distributed_enabled", "cache_max_object_mib",
+			"cache_lock_wait_timeout", "cache_max_lock_retries", "gzip_enabled", "gzip_level", "gzip_min_length":
+			if p.Key == "max_retries" || p.Key == paramUpstreamALPN {
+				p.Group = "upstream"
+			}
+			fields = append(fields, p)
+		}
+	}
+	return fields
+}()
+
 var legacyIgnoredParameters = map[string]struct{}{
 	"ofc_archive_capacity_mib": {},
 }
 
 // Normalize fills omitted parameters and rejects values the runtime cannot use.
 func Normalize(input map[string]json.RawMessage) (Settings, error) {
-	settings := make(Settings, len(Parameters))
+	return normalize(input, Parameters, true)
+}
+
+func normalize(input map[string]json.RawMessage, fields []Parameter, node bool) (Settings, error) {
+	settings := make(Settings, len(fields))
 	unrecognized := maps.Clone(input)
-	for legacy := range legacyIgnoredParameters {
-		delete(unrecognized, legacy)
+	if node {
+		for legacy := range legacyIgnoredParameters {
+			delete(unrecognized, legacy)
+		}
 	}
-	for _, parameter := range Parameters {
-		settings[parameter.Key] = parameter.Default
+	for _, parameter := range fields {
+		if node {
+			settings[parameter.Key] = parameter.Default
+		}
 		raw, ok := input[parameter.Key]
 		if !ok {
 			continue
@@ -133,7 +164,8 @@ func Normalize(input map[string]json.RawMessage) (Settings, error) {
 	if settings["verify_hostname"] == true && settings["verify_cert"] == false {
 		return nil, fmt.Errorf("verify_hostname requires verify_cert")
 	}
-	if total, connect := settings["total_connection_timeout"].(int), settings["connection_timeout"].(int); total > 0 && total < connect {
+	connect, _ := settings["connection_timeout"].(int)
+	if total, _ := settings["total_connection_timeout"].(int); total > 0 && total < connect {
 		return nil, fmt.Errorf("total_connection_timeout must be at least connection_timeout")
 	}
 	return settings, nil

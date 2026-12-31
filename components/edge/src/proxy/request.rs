@@ -12,7 +12,15 @@ use openflare_security::{
 };
 use pingora::{proxy::Session, Error, Result};
 use pingora_error::ErrorType::{ConnectionClosed, HTTPStatus};
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+// Scope a blocked HTTP/2 response writer to its own stream. Pingora 0.9.1
+// already honors downstream H2 write timeouts; no core fork is required.
+const H2_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const MAX_INSPECTED_BODY_BYTES: usize = 64 * 1024;
 const COMPUTE_REQUEST_BYTES: u64 = 1 << 20;
@@ -91,6 +99,11 @@ impl ProxyService {
         if session.get_keepalive().is_some() {
             session.set_keepalive(Some(self.performance.h1_idle_timeout()));
         }
+        if session.as_downstream().is_http2() {
+            session
+                .as_downstream_mut()
+                .set_write_timeout(Some(H2_RESPONSE_WRITE_TIMEOUT));
+        }
         // Drop obsolete private relay headers on all TCP entry points as well;
         // H3 now supplies its identity through the native Custom Session.
         for private in [
@@ -153,6 +166,11 @@ impl ProxyService {
         }
         let matched = ctx.matched.insert(matched);
         let route = matched.route();
+        if !route.is_compute() {
+            if let Some(site) = route.performance.as_deref().filter(|site| site.has_rules()) {
+                ctx.request_policy = Some(Box::new(site.request_settings(session.req_header())));
+            }
+        }
         if route.is_compute() {
             ctx.compute_release = route.compute_project_id.and_then(|project| {
                 self.compute_routes
@@ -325,6 +343,17 @@ impl ProxyService {
                         || session.as_ref().retry_buffer_truncated()
                         || !session.as_downstream_mut().is_body_done();
                     if needs_replay {
+                        // A complete WAF replay is no longer an open upload. The
+                        // wrapper reports pending data until every byte is replayed.
+                        if !prebuffered.truncated
+                            && content_length.is_none()
+                            && session.req_header().version == http::Version::HTTP_3
+                        {
+                            session.req_header_mut().insert_header(
+                                http::header::CONTENT_LENGTH,
+                                prebuffered.total_read,
+                            )?;
+                        }
                         PrebufferedCustomSession::install(
                             session,
                             prebuffered.chunks,
@@ -334,7 +363,7 @@ impl ProxyService {
                 }
             }
             policy::WafDecision::Block { status, body } => {
-                let _ = respond_waf_block(session, status, body).await;
+                respond_waf_block(session, status, body).await?;
                 return Ok(true);
             }
             policy::WafDecision::Takeover(pow) => {

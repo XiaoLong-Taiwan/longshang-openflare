@@ -3,17 +3,20 @@ use crate::control::compute_routing::{
     PATH_KIND_EDGE_INGRESS, PATH_KIND_EDGE_MESH, PATH_KIND_LOCAL_UNIX,
 };
 use crate::protocol::config::OriginTimeouts;
-use crate::runtime::performance::AppliedPolicy;
+use crate::runtime::performance::{AppliedPolicy, SitePerformance};
 use anyhow::Result as AnyhowResult;
 use http::Uri;
+use lru::LruCache;
 use pingora::{protocols::tls::ALPN, proxy::Session, upstreams::peer::HttpPeer, Error, Result};
 use pingora_error::ErrorType::{HTTPStatus, InternalError};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    io,
     net::{IpAddr, SocketAddr},
+    num::NonZeroUsize,
     path::PathBuf,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::{Position, Url};
 
@@ -23,6 +26,98 @@ const PEER_GROUP_VALUE_MASK: u64 = !(WEBSOCKET_PEER_GROUP_BIT | SITE_TIMEOUT_PEE
 const COMPUTE_DEPLOYMENT_HEADER: &str = "x-openflare-compute-deployment";
 const COMPUTE_GRANT_HEADER: &str = "x-openflare-compute-grant";
 const COMPUTE_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
+
+const MAX_ORIGIN_HOSTS: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
+const MAX_ORIGIN_ADDRESSES: usize = 4;
+const ORIGIN_DNS_TTL: Duration = Duration::from_secs(15);
+const ORIGIN_DNS_ERROR_TTL: Duration = Duration::from_secs(1);
+const ORIGIN_DNS_TIMEOUT: Duration = Duration::from_secs(2);
+
+type Resolution = std::result::Result<Arc<[IpAddr]>, Arc<io::Error>>;
+type ResolutionSlot = Arc<tokio::sync::Mutex<Option<(Instant, Resolution)>>>;
+
+pub(super) struct OriginResolver(Mutex<LruCache<String, ResolutionSlot>>);
+
+impl Default for OriginResolver {
+    fn default() -> Self {
+        Self(Mutex::new(LruCache::new(MAX_ORIGIN_HOSTS)))
+    }
+}
+
+impl OriginResolver {
+    async fn resolve(&self, host: &str) -> Resolution {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(Arc::from([ip]));
+        }
+        let slot = {
+            let mut entries = self.0.lock().expect("origin DNS cache");
+            if let Some(slot) = entries.get(host) {
+                slot.clone()
+            } else {
+                let slot = Arc::new(tokio::sync::Mutex::new(None));
+                entries.put(host.to_owned(), slot.clone());
+                slot
+            }
+        };
+        // Only one in-flight lookup per hostname. The LRU lock is released before DNS.
+        let mut cached = slot.lock().await;
+        if let Some((expires, result)) = &*cached {
+            if Instant::now() < *expires {
+                return result.clone();
+            }
+        }
+
+        let result: Resolution = match tokio::time::timeout(
+            ORIGIN_DNS_TIMEOUT,
+            tokio::net::lookup_host((host, 0)),
+        )
+        .await
+        {
+            Ok(Ok(addresses)) => {
+                let mut addresses = addresses.map(|addr| addr.ip());
+                if let Some(first) = addresses.next() {
+                    let mut selected = vec![first];
+                    let mut alternate = None;
+                    for address in addresses {
+                        if address.is_ipv4() != first.is_ipv4() && alternate.is_none() {
+                            alternate = Some(address);
+                        } else if selected.len() < MAX_ORIGIN_ADDRESSES
+                            && !selected.contains(&address)
+                            && alternate != Some(address)
+                        {
+                            selected.push(address);
+                        }
+                        if selected.len() == MAX_ORIGIN_ADDRESSES && alternate.is_some() {
+                            break;
+                        }
+                    }
+                    if let Some(address) = alternate {
+                        selected.insert(1, address);
+                        selected.truncate(MAX_ORIGIN_ADDRESSES);
+                    }
+                    Ok(Arc::from(selected))
+                } else {
+                    Err(Arc::new(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "origin has no addresses",
+                    )))
+                }
+            }
+            Ok(Err(error)) => Err(Arc::new(error)),
+            Err(_) => Err(Arc::new(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "origin DNS lookup timed out",
+            ))),
+        };
+        let ttl = if result.is_ok() {
+            ORIGIN_DNS_TTL
+        } else {
+            ORIGIN_DNS_ERROR_TTL
+        };
+        *cached = Some((Instant::now() + ttl, result.clone()));
+        result
+    }
+}
 
 fn is_websocket_upgrade_header(req: &pingora_http::RequestHeader) -> bool {
     req.version == http::Version::HTTP_11
@@ -35,6 +130,7 @@ fn is_websocket_upgrade_header(req: &pingora_http::RequestHeader) -> bool {
 fn apply_peer_policy(
     peer: &mut HttpPeer,
     performance: &AppliedPolicy,
+    site: Option<&SitePerformance>,
     origin_timeouts: Option<OriginTimeouts>,
     websocket_upgrade: bool,
 ) {
@@ -74,10 +170,34 @@ fn apply_peer_policy(
                 SITE_TIMEOUT_PEER_GROUP_BIT | (hasher.finish() & PEER_GROUP_VALUE_MASK);
         }
     }
+    if let Some(site) = site {
+        site.configure_peer(peer);
+    }
     if websocket_upgrade {
         peer.group_key |= WEBSOCKET_PEER_GROUP_BIT;
         peer.options.alpn = ALPN::H1;
         peer.options.read_timeout = None;
+    }
+}
+
+impl RequestLogContext {
+    fn has_origin_address(&self) -> bool {
+        self.origin_address_index < self.origin_addresses.len()
+    }
+
+    pub(super) fn origin_attempts_exhausted(&self) -> bool {
+        if self.has_origin_address() {
+            return false;
+        }
+        self.request_policy
+            .as_deref()
+            .or_else(|| {
+                self.matched
+                    .as_ref()
+                    .and_then(|m| m.route().performance.as_deref())
+            })
+            .and_then(|site| site.max_retries)
+            .is_some_and(|limit| self.upstream_index >= limit)
     }
 }
 
@@ -95,25 +215,40 @@ impl ProxyService {
         if route.is_compute() {
             return self.select_compute_upstream(session, ctx).await;
         }
-        let origin_timeouts = route.origin_timeouts;
+        let site = ctx
+            .request_policy
+            .as_deref()
+            .or(route.performance.as_deref());
         let pages_target = ctx.pages_api.as_deref();
         let websocket_upgrade = (matched.snapshot().config.websocket || pages_target.is_some())
             && is_websocket_upgrade_header(session.req_header());
         if let Some(tunnel_id) = route.tunnel_id.filter(|_| route.is_tunnel()) {
             return self
-                .select_tunnel_upstream(tunnel_id, origin_timeouts, websocket_upgrade, ctx)
+                .select_tunnel_upstream(tunnel_id, websocket_upgrade, ctx)
                 .await;
         }
+        let performance = ctx
+            .node_policy
+            .get_or_insert_with(|| self.performance.current());
         let upstreams = route.upstreams();
         let count = if pages_target.is_some() {
             1
         } else {
             upstreams.len()
         };
+        let attempts = site
+            .and_then(|s| s.max_retries)
+            .map_or(count, |limit| count.min(limit));
         let mut last_error = None;
-        while ctx.upstream_index < count {
-            let index = ctx.upstream_start.wrapping_add(ctx.upstream_index) % count;
-            ctx.upstream_index += 1;
+        while ctx.upstream_index < attempts || ctx.origin_address_index < ctx.origin_addresses.len()
+        {
+            let resolving = ctx.origin_address_index >= ctx.origin_addresses.len();
+            let attempt = if resolving {
+                ctx.upstream_index
+            } else {
+                ctx.upstream_index - 1
+            };
+            let index = ctx.upstream_start.wrapping_add(attempt) % count;
             let upstream = if let Some(target) = pages_target {
                 target
             } else {
@@ -123,40 +258,50 @@ impl ProxyService {
             };
             let (host, port) = upstream_address(upstream)
                 .map_err(|error| Error::because(InternalError, "invalid upstream", error))?;
-            match tokio::net::lookup_host((host, port)).await {
-                Ok(mut addresses) => {
-                    if let Some(address) = addresses.next() {
-                        let tls = upstream.scheme() == "https";
-                        let sni = if route.is_pages() {
-                            host
-                        } else if !route.origin_host.is_empty() {
-                            route
-                                .origin_host
-                                .split(':')
-                                .next()
-                                .unwrap_or(&route.origin_host)
-                        } else if tls && host.parse::<IpAddr>().is_ok() {
-                            ctx.host.as_str()
-                        } else {
-                            host
-                        };
-                        return Ok(self.configure_peer(
-                            address,
-                            tls,
-                            sni.to_owned(),
-                            origin_timeouts,
-                            websocket_upgrade,
-                        ));
+            if resolving {
+                ctx.upstream_index += 1;
+                match self.origin_resolver.resolve(host).await {
+                    Ok(addresses) => {
+                        ctx.origin_addresses = addresses;
+                        ctx.origin_address_index = 0;
+                    }
+                    Err(error) => {
+                        last_error = Some(error);
+                        continue;
                     }
                 }
-                Err(error) => last_error = Some(error),
+            }
+            let address = SocketAddr::new(ctx.origin_addresses[ctx.origin_address_index], port);
+            ctx.origin_address_index += 1;
+            let tls = upstream.scheme() == "https";
+            let sni = if route.is_pages() {
+                host
+            } else if !route.origin_host.is_empty() {
+                route
+                    .origin_host
+                    .split(':')
+                    .next()
+                    .unwrap_or(&route.origin_host)
+            } else if tls && host.parse::<IpAddr>().is_ok() {
+                ctx.host.as_str()
+            } else {
+                host
             };
+            return Ok(Self::configure_peer(
+                address,
+                tls,
+                sni.to_owned(),
+                performance,
+                site,
+                route.origin_timeouts,
+                websocket_upgrade,
+            ));
         }
         if let Some(error) = last_error {
             return Err(Error::because(
                 HTTPStatus(502),
                 "failed to resolve upstream",
-                error,
+                io::Error::new(error.kind(), error.to_string()),
             ));
         }
         Err(Error::explain(
@@ -361,7 +506,6 @@ impl ProxyService {
     async fn select_tunnel_upstream(
         &self,
         tunnel_id: u64,
-        origin_timeouts: Option<OriginTimeouts>,
         websocket_upgrade: bool,
         ctx: &mut RequestLogContext,
     ) -> Result<Box<HttpPeer>> {
@@ -372,7 +516,20 @@ impl ProxyService {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        while ctx.upstream_index < ctx.tunnel_relays.len() {
+        let site = ctx.request_policy.as_deref().or_else(|| {
+            ctx.matched
+                .as_ref()
+                .and_then(|m| m.route().performance.as_deref())
+        });
+        let origin_timeouts = ctx
+            .matched
+            .as_ref()
+            .and_then(|matched| matched.route().origin_timeouts);
+        let performance = ctx
+            .node_policy
+            .get_or_insert_with(|| self.performance.current());
+        let attempts = site.and_then(|s| s.max_retries).unwrap_or(usize::MAX);
+        while ctx.upstream_index < ctx.tunnel_relays.len().min(attempts) {
             let endpoint = &ctx.tunnel_relays[ctx.upstream_index];
             ctx.upstream_index += 1;
             if endpoint.mesh_target.is_empty() || endpoint.valid_until_unix <= now_unix {
@@ -389,10 +546,12 @@ impl ProxyService {
                 else {
                     continue;
                 };
-                self.configure_peer(
+                Self::configure_peer(
                     address,
                     false,
                     String::new(),
+                    performance,
+                    site,
                     origin_timeouts,
                     websocket_upgrade,
                 )
@@ -402,14 +561,15 @@ impl ProxyService {
                 }) else {
                     continue;
                 };
-                let mut peer = self.configure_peer(
+                let mut peer = Self::configure_peer(
                     SocketAddr::from(([127, 0, 0, 1], 0)),
                     false,
                     String::new(),
+                    performance,
+                    site,
                     origin_timeouts,
                     websocket_upgrade,
                 );
-                // The custom transport is scoped to this tunnel invocation.
                 peer.group_key = rand::random();
                 peer.options.idle_timeout = Some(Duration::ZERO);
                 peer.options.custom_l4 = Some(Arc::new(connector));
@@ -427,16 +587,22 @@ impl ProxyService {
     }
 
     fn configure_peer(
-        &self,
         address: SocketAddr,
         tls: bool,
         sni: String,
+        performance: &AppliedPolicy,
+        site: Option<&SitePerformance>,
         origin_timeouts: Option<OriginTimeouts>,
         websocket_upgrade: bool,
     ) -> Box<HttpPeer> {
         let mut peer = HttpPeer::new(address, tls, sni);
-        let performance = self.performance.current();
-        apply_peer_policy(&mut peer, &performance, origin_timeouts, websocket_upgrade);
+        apply_peer_policy(
+            &mut peer,
+            performance,
+            site,
+            origin_timeouts,
+            websocket_upgrade,
+        );
         Box::new(peer)
     }
 
@@ -477,10 +643,14 @@ impl ProxyService {
         }
         let has_fallback = ctx.matched.as_ref().is_some_and(|matched| {
             let route = matched.route();
+            if ctx.origin_attempts_exhausted() {
+                return false;
+            }
             if route.is_tunnel() {
                 ctx.upstream_index < ctx.tunnel_relays.len()
             } else {
-                !route.is_pages() && ctx.upstream_index < route.upstreams.len()
+                ctx.has_origin_address()
+                    || (!route.is_pages() && ctx.upstream_index < route.upstreams.len())
             }
         });
         if ctx.using_tunnel_attachment {
@@ -550,12 +720,40 @@ impl ProxyService {
             "x-forwarded-proto",
             if ctx.https { "https" } else { "http" },
         )?;
+        let request = session.req_header();
+        let from_h3 = request.version == http::Version::HTTP_3;
         for header in &route.custom_headers {
             let name =
                 http::header::HeaderName::from_bytes(header.key.as_bytes()).map_err(|error| {
                     Error::because(InternalError, "invalid configured header name", error)
                 })?;
+            // Keep the validated length/framing, and avoid advertising trailers
+            // that the HTTP/3 boundary already discarded.
+            if from_h3
+                && (name == http::header::CONTENT_LENGTH
+                    || name == http::header::TRANSFER_ENCODING
+                    || name == http::header::TRAILER
+                    || name == http::header::TE)
+            {
+                continue;
+            }
             upstream_request.insert_header(name, header.value.as_str())?;
+        }
+        // Pingora chooses H1/H2 before this callback and sets the upstream
+        // header version accordingly. Do not override ALPN (H2H1) based on
+        // an absent Content-Length: even bodyless OPTIONS/DELETE use pooling.
+        let streaming_h3_body = from_h3
+            && !request.headers.contains_key(http::header::CONTENT_LENGTH)
+            && [http::Method::POST, http::Method::PUT, http::Method::PATCH]
+                .contains(&request.method);
+        if streaming_h3_body
+            && upstream_request.version == http::Version::HTTP_11
+            && !session.as_downstream_mut().is_body_done()
+        {
+            // An open upload can outlive an early origin response. Only the
+            // actually negotiated HTTP/1.1 origin connection is single-use;
+            // negotiated HTTP/2 keeps its multiplexing and reuse behavior.
+            upstream_request.insert_header(http::header::CONNECTION, "close")?;
         }
         if route.site_auth_ttl_hours != 0
             && !route
@@ -712,6 +910,22 @@ mod tests {
     use crate::runtime::performance::{NodePolicy, Settings};
     use pingora::upstreams::peer::Peer;
     use pingora_http::RequestHeader;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn reuses_resolution_within_the_same_host_cache_window() {
+        let resolver = OriginResolver::default();
+        let (first, second) =
+            tokio::join!(resolver.resolve("localhost"), resolver.resolve("localhost"));
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        let literal = resolver.resolve("127.0.0.1").await.unwrap();
+        assert_eq!(literal.as_ref(), &["127.0.0.1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(resolver.0.lock().unwrap().len(), 1);
+    }
+
+    fn test_addr() -> SocketAddr {
+        "127.0.0.1:443".parse().unwrap()
+    }
 
     fn peer_with_policy(
         applied: &AppliedPolicy,
@@ -719,7 +933,7 @@ mod tests {
         websocket_upgrade: bool,
     ) -> HttpPeer {
         let mut peer = HttpPeer::new(("127.0.0.1", 443), true, "origin.test".into());
-        apply_peer_policy(&mut peer, applied, timeouts, websocket_upgrade);
+        apply_peer_policy(&mut peer, applied, None, timeouts, websocket_upgrade);
         peer
     }
 
@@ -815,14 +1029,16 @@ mod tests {
         for (alpn_name, expected_alpn) in [("h2h1", ALPN::H2H1), ("h2", ALPN::H2)] {
             let applied = policy_with(alpn_name);
 
-            let normal = peer_with_policy(&applied, None, false);
+            let mut normal = HttpPeer::new(test_addr(), true, "origin.test".into());
+            apply_peer_policy(&mut normal, &applied, None, None, false);
             assert_eq!(normal.options.alpn.to_string(), expected_alpn.to_string());
             assert_eq!(normal.options.read_timeout, Some(Duration::from_secs(30)));
             assert!(!normal.options.verify_cert);
             assert!(!normal.options.verify_hostname);
             assert_eq!(normal.group_key, 7);
 
-            let ws = peer_with_policy(&applied, None, true);
+            let mut ws = HttpPeer::new(test_addr(), true, "origin.test".into());
+            apply_peer_policy(&mut ws, &applied, None, None, true);
             assert_eq!(ws.options.alpn.to_string(), ALPN::H1.to_string());
             assert_eq!(ws.options.read_timeout, None);
             assert_eq!(ws.options.write_timeout, Some(Duration::from_secs(30)));
@@ -839,15 +1055,10 @@ mod tests {
             policy: NodePolicy::default(),
             upstream_generation: 0,
         };
-        let normal = peer_with_policy(&applied, None, false);
-        let ws = peer_with_policy(
-            &applied,
-            Some(OriginTimeouts {
-                read_seconds: Some(1),
-                ..Default::default()
-            }),
-            true,
-        );
+        let mut normal = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut normal, &applied, None, None, false);
+        let mut ws = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut ws, &applied, None, None, true);
 
         assert_eq!(ws.options.alpn.to_string(), ALPN::H1.to_string());
         assert_eq!(ws.options.read_timeout, None);
@@ -855,6 +1066,84 @@ mod tests {
         assert!(ws.options.verify_hostname);
         assert_eq!(ws.group_key, WEBSOCKET_PEER_GROUP_BIT);
         assert_ne!(normal.reuse_hash(), ws.reuse_hash());
+    }
+
+    #[test]
+    fn site_performance_inherits_per_field_isolates_pool_and_keeps_websocket_behavior() {
+        let mut applied = policy_with("h1");
+        let site_a: SitePerformance = serde_json::from_value(serde_json::json!({
+            "read_timeout": 0,
+            "idle_timeout": 0,
+            "verify_hostname": true,
+            "upstream_alpn": "h2h1",
+            "write_timeout": 45
+        }))
+        .unwrap();
+        let site_b: SitePerformance = serde_json::from_value(serde_json::json!({
+            "connection_timeout": 12
+        }))
+        .unwrap();
+
+        let mut base = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut base, &applied, None, None, false);
+
+        let mut peer_a = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut peer_a, &applied, Some(&site_a), None, false);
+        assert_eq!(
+            peer_a.options.connection_timeout,
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(
+            peer_a.options.total_connection_timeout,
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(peer_a.options.read_timeout, None);
+        assert_eq!(peer_a.options.idle_timeout, None);
+        assert_eq!(peer_a.options.write_timeout, Some(Duration::from_secs(45)));
+        assert_eq!(peer_a.options.alpn.to_string(), ALPN::H2H1.to_string());
+        // Enabling verify_hostname always forces certificate verification.
+        assert!(peer_a.options.verify_hostname);
+        assert!(peer_a.options.verify_cert);
+        assert_eq!(peer_a.group_key & WEBSOCKET_PEER_GROUP_BIT, 0);
+        assert_ne!(base.reuse_hash(), peer_a.reuse_hash());
+
+        // Overriding connection_timeout alone leaves total_connection_timeout inherited from the node.
+        let mut peer_b = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut peer_b, &applied, Some(&site_b), None, false);
+        assert_eq!(
+            peer_b.options.connection_timeout,
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(
+            peer_b.options.total_connection_timeout,
+            Some(Duration::from_secs(8))
+        );
+        assert_ne!(peer_a.reuse_hash(), peer_b.reuse_hash());
+
+        // Hot-reloading the node policy updates generation and inherited fields for site_a.
+        applied.upstream_generation += 1;
+        let mut peer_a_reloaded = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut peer_a_reloaded, &applied, Some(&site_a), None, false);
+        assert_ne!(peer_a.group_key, peer_a_reloaded.group_key);
+        assert_ne!(peer_a.reuse_hash(), peer_a_reloaded.reuse_hash());
+
+        // WebSocket upgrades keep ALPN::H1, unlimited read timeout, and bit-63 pool isolation even with site overrides.
+        let site_h2: SitePerformance = serde_json::from_value(serde_json::json!({
+            "upstream_alpn": "h2",
+            "read_timeout": 5,
+            "write_timeout": 12,
+            "verify_hostname": true
+        }))
+        .unwrap();
+        let mut ws_site = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(&mut ws_site, &applied, Some(&site_h2), None, true);
+        assert_eq!(ws_site.options.alpn.to_string(), ALPN::H1.to_string());
+        assert_eq!(ws_site.options.read_timeout, None);
+        assert_eq!(ws_site.options.write_timeout, Some(Duration::from_secs(12)));
+        assert!(ws_site.options.verify_cert);
+        assert!(ws_site.options.verify_hostname);
+        assert_ne!(ws_site.group_key & WEBSOCKET_PEER_GROUP_BIT, 0);
+        assert_ne!(peer_a_reloaded.reuse_hash(), ws_site.reuse_hash());
     }
 
     #[test]
@@ -883,6 +1172,28 @@ mod tests {
         assert_eq!(peer.options.write_timeout, Some(Duration::from_secs(30)));
         assert_eq!(peer.options.idle_timeout, Some(Duration::from_secs(19)));
         assert_eq!(peer.options.alpn.to_string(), ALPN::H2.to_string());
+
+        let site: SitePerformance = serde_json::from_value(serde_json::json!({
+            "read_timeout": 42
+        }))
+        .unwrap();
+        let mut peer = HttpPeer::new(test_addr(), true, "origin.test".into());
+        apply_peer_policy(
+            &mut peer,
+            &applied,
+            Some(&site),
+            Some(OriginTimeouts {
+                connect_seconds: Some(3),
+                read_seconds: Some(17),
+                ..Default::default()
+            }),
+            false,
+        );
+        assert_eq!(
+            peer.options.connection_timeout,
+            Some(Duration::from_secs(3))
+        );
+        assert_eq!(peer.options.read_timeout, Some(Duration::from_secs(42)));
     }
 
     #[test]

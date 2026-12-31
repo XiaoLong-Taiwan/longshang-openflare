@@ -256,13 +256,10 @@ export function RequestWorkbench({ initial }: { initial: string }) {
   const filters = requestQuery(clauses, period, 0);
   const result = useInfiniteQuery({
     queryKey: ['openflare', 'access-logs', 'requests', filters, generation],
-    initialPageParam: 0,
+    initialPageParam: 'start',
     queryFn: ({ pageParam }) =>
-      AccessLogService.searchRequests({ ...filters, p: pageParam }),
-    getNextPageParam: (last) =>
-      last.has_more && last.items.length && last.page < 10000
-        ? last.page + 1
-        : undefined,
+      AccessLogService.searchRequests({ ...filters, cursor: pageParam }),
+    getNextPageParam: (last) => last.next_cursor,
     enabled: valid,
     retry: false,
     refetchOnWindowFocus: false,
@@ -270,7 +267,7 @@ export function RequestWorkbench({ initial }: { initial: string }) {
   });
   const pages = result.data?.pages;
   const data = pages?.[0];
-  // Late delivery can shift offset pages inside the fixed time window.
+  // Deduplicate after a refresh of an already loaded search.
   const seen = new Set<string>();
   const rows =
     pages?.flatMap((p) =>

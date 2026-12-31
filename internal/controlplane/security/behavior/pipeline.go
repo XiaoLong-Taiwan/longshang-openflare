@@ -125,6 +125,22 @@ func (d crowdSec) Accept(s logstore.RequestSignal) bool {
 	return false
 }
 
+func (d crowdSec) openEngine(emit func(Evidence)) (*engine, error) {
+	if d.probing {
+		return loadProbingEngine(emit)
+	}
+	return loadEngine(emit)
+}
+
+func firstSignal(ctx context.Context, in <-chan logstore.RequestSignal) (logstore.RequestSignal, bool, error) {
+	select {
+	case <-ctx.Done():
+		return logstore.RequestSignal{}, false, ctx.Err()
+	case s, open := <-in:
+		return s, open, nil
+	}
+}
+
 func (d crowdSec) Run(ctx context.Context, in <-chan logstore.RequestSignal, emit func(Evidence)) error {
 	// A history page without any CrowdSec candidates needs no bucket runtime.
 	// Replay input is grouped; live streams can interleave scopes.
@@ -133,19 +149,12 @@ func (d crowdSec) Run(ctx context.Context, in <-chan logstore.RequestSignal, emi
 	if replay {
 		var open bool
 		var err error
-		first, open, err = firstReplaySignal(ctx, in)
+		first, open, err = firstSignal(ctx, in)
 		if err != nil || !open {
 			return err
 		}
 	}
-
-	var e *engine
-	var err error
-	if d.probing {
-		e, err = loadProbingEngine(emit)
-	} else {
-		e, err = loadEngine(emit)
-	}
+	e, err := d.openEngine(emit)
 	if err != nil {
 		return err
 	}
@@ -199,13 +208,4 @@ func Replay(ctx context.Context, rows []logstore.RequestSignal, emit func(Eviden
 		}
 		return nil
 	}, emit, strategies(nil, nil)...)
-}
-
-func firstReplaySignal(ctx context.Context, in <-chan logstore.RequestSignal) (logstore.RequestSignal, bool, error) {
-	select {
-	case <-ctx.Done():
-		return logstore.RequestSignal{}, false, ctx.Err()
-	case s, open := <-in:
-		return s, open, nil
-	}
 }

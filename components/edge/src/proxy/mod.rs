@@ -10,12 +10,16 @@ mod upstream;
 
 pub use listener::run_server;
 pub(crate) use prebuffer::PrebufferedHttpProxy;
+pub(crate) use responses::write_local_body;
 
 use crate::{
     config::{MatchedRoute, SnapshotStore},
     policy::{self, RateLimiter},
     protocol::config::TunnelEdgeRelayEndpoint,
-    runtime::{performance::LivePolicy, tunnel_routing::LiveTunnelRouting},
+    runtime::{
+        performance::{AppliedPolicy, LivePolicy, SitePerformance},
+        tunnel_routing::LiveTunnelRouting,
+    },
     telemetry::{AccessLogBuffer, NodeAccessLog, SiteMatch},
 };
 use async_trait::async_trait;
@@ -46,7 +50,14 @@ pub struct RequestLogContext {
     forwarded_client_ip: bool,
     user_agent: String,
     matched: Option<MatchedRoute>,
+    // Pin one policy across cache admission, origin retries and response compression.
+    node_policy: Option<Arc<AppliedPolicy>>,
+    request_policy: Option<Box<SitePerformance>>,
+    transfer_installed: bool,
+    transfer: Option<Arc<prebuffer::Transfer>>,
     upstream_index: usize,
+    origin_addresses: Arc<[std::net::IpAddr]>,
+    origin_address_index: usize,
     upstream_start: usize,
     tunnel_relays: Vec<TunnelEdgeRelayEndpoint>,
     using_tunnel_attachment: bool,
@@ -72,6 +83,7 @@ pub struct RequestLogContext {
     pow_cookie: Option<String>,
     waf: Option<policy::WafAudit>,
     detail_state: Option<crate::telemetry::detail::DetailState>,
+    origin_tcp_rtt_us: Option<u32>,
     waf_responded: bool,
 }
 
@@ -89,7 +101,13 @@ impl Default for RequestLogContext {
             forwarded_client_ip: false,
             user_agent: String::new(),
             matched: None,
+            node_policy: None,
+            request_policy: None,
+            transfer_installed: false,
+            transfer: None,
             upstream_index: 0,
+            origin_addresses: Arc::from([]),
+            origin_address_index: 0,
             upstream_start: 0,
             tunnel_relays: Vec::new(),
             using_tunnel_attachment: false,
@@ -115,6 +133,7 @@ impl Default for RequestLogContext {
             pow_cookie: None,
             waf: None,
             detail_state: None,
+            origin_tcp_rtt_us: None,
             waf_responded: false,
         }
     }
@@ -198,6 +217,7 @@ pub struct DataPlaneState {
 
 pub struct ProxyService {
     cache: cache::EdgeCache,
+    origin_resolver: upstream::OriginResolver,
     state: SnapshotStore,
     rate_limiter: RateLimiter,
     login_limiter: RateLimiter,
@@ -234,7 +254,19 @@ impl ProxyHttp for ProxyService {
         session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        self.select_upstream(session, ctx).await
+        let mut peer = self.select_upstream(session, ctx).await?;
+        if !session.is_upgrade_req() && !session.as_downstream().is_subrequest() {
+            if let Some((header, body)) = ctx
+                .request_policy
+                .as_ref()
+                .and_then(|site| site.transfer_timeouts(&mut peer, session.req_header()))
+            {
+                if ctx.transfer.is_none() {
+                    ctx.transfer = Some(prebuffer::Transfer::new(header, body));
+                }
+            }
+        }
+        Ok(peer)
     }
 
     fn fail_to_connect(
@@ -278,6 +310,7 @@ impl ProxyHttp for ProxyService {
             }
             error.set_retry(false);
         } else if ctx.using_tunnel_attachment
+            || ctx.origin_attempts_exhausted()
             || !session.req_header().method.is_idempotent()
             || session.as_ref().retry_buffer_truncated()
         {
@@ -295,9 +328,12 @@ impl ProxyHttp for ProxyService {
         _: &HttpPeer,
         #[cfg(unix)] _: std::os::unix::io::RawFd,
         #[cfg(windows)] _: std::os::windows::io::RawSocket,
-        _: Option<&pingora::protocols::Digest>,
+        digest: Option<&pingora::protocols::Digest>,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        // Capture kernel TCP RTT for the active upstream socket (fresh or reused) so
+        // origin network latency stays decoupled from application/LLM/stream duration.
+        ctx.origin_tcp_rtt_us = extract_tcp_rtt_us(digest);
         if let Some(attempt) = ctx
             .remote_compute
             .as_mut()
@@ -440,13 +476,20 @@ impl ProxyHttp for ProxyService {
         {
             return Ok(());
         }
-        let performance = self.performance.current();
-        self.cache.enable(
-            session,
-            policy,
-            route_cache,
-            performance.policy.settings.as_ref().map(|s| &s.cache),
-        );
+        let performance = ctx
+            .node_policy
+            .get_or_insert_with(|| self.performance.current());
+        let node = performance.policy.settings.as_ref().map(|s| &s.cache);
+        let site = ctx
+            .request_policy
+            .as_deref()
+            .or(route.performance.as_deref());
+        if site.is_some_and(|s| s.cache_bypass == Some(true)) {
+            return Ok(());
+        }
+        let tuning = site.map(|site| site.cache(node));
+        self.cache
+            .enable(session, policy, route_cache, tuning.as_ref().or(node));
         Ok(())
     }
 
@@ -478,14 +521,18 @@ impl ProxyHttp for ProxyService {
             &ctx.host,
             release_namespace.as_deref().unwrap_or(route_revision),
         );
-        let distributed_allowed = cache::allows_distributed_request(session.req_header())
-            && self
-                .performance
-                .current()
-                .policy
-                .settings
-                .as_ref()
-                .is_none_or(|s| s.cache.cache_enabled && s.cache.cache_distributed_enabled);
+        let local_only = ctx
+            .request_policy
+            .as_deref()
+            .or(route.performance.as_deref())
+            .is_some_and(|s| s.cache_distributed_enabled == Some(false));
+        if local_only {
+            // Peer GETs only address untagged objects, including Vary fallbacks.
+            key.user_tag = "local".into();
+        }
+        // Storage checks the live node switch before contacting a peer.
+        let distributed_allowed =
+            !local_only && cache::allows_distributed_request(session.req_header());
         self.cache.bind_request(
             &mut key,
             route.id,
@@ -563,6 +610,17 @@ impl ProxyHttp for ProxyService {
         else {
             return Err(Error::explain(InternalError, "cache policy disappeared"));
         };
+        // Revalidation passes merged cached headers, which can differ from the
+        // upstream 304. Decide storage against the actual representation.
+        if ctx.request_policy.as_ref().is_some_and(|p| {
+            p.response_settings(session.req_header(), response)
+                .cache_no_store
+                == Some(true)
+        }) {
+            return Ok(pingora::cache::RespCacheable::Uncacheable(
+                pingora::cache::NoCacheReason::OriginNotCache,
+            ));
+        }
         Ok(cache::response(
             session,
             response,
@@ -581,6 +639,21 @@ impl ProxyHttp for ProxyService {
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         self.prepare_upstream_request(session, request, ctx).await?;
+        // Preserve Pingora's standard authority validation and protocol
+        // selection until the request is prepared. Reuse the adapter on retry.
+        if !ctx.transfer_installed {
+            if let Some(transfer) = &ctx.transfer {
+                prebuffer::PrebufferedCustomSession::with_transfer(session, transfer.clone());
+                ctx.transfer_installed = true;
+            }
+        }
+        if ctx
+            .request_policy
+            .as_ref()
+            .is_some_and(|s| s.upstream_identity == Some(true))
+        {
+            request.insert_header(http::header::ACCEPT_ENCODING, "identity")?;
+        }
         ctx.request_bytes = 0;
         ctx.cache_validation = None;
         ctx.cache_validation_changed_vary = false;
@@ -655,6 +728,7 @@ impl ProxyHttp for ProxyService {
             request_length: (downstream.body_bytes_read() + ctx.request_header_bytes) as i64,
             request_time_ms: ctx.started_at.elapsed().as_millis() as i64,
             tcp_rtt_us,
+            origin_tcp_rtt_us: ctx.origin_tcp_rtt_us,
             tcp_min_rtt_us,
             tcp_rtt_var_us,
             tcp_retrans,
@@ -672,6 +746,20 @@ impl ProxyHttp for ProxyService {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn extract_tcp_rtt_us(digest: Option<&pingora::protocols::Digest>) -> Option<u32> {
+    digest?
+        .socket_digest
+        .as_ref()?
+        .tcp_info()
+        .and_then(|info| (info.tcpi_rtt > 0).then_some(info.tcpi_rtt))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn extract_tcp_rtt_us(_digest: Option<&pingora::protocols::Digest>) -> Option<u32> {
+    None
 }
 
 fn collect_downstream_metrics(

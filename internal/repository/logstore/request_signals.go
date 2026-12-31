@@ -92,7 +92,7 @@ func ProjectRequest(r *m.NodeAccessLog) (RequestSignal, bool) {
 		StartedAtUnixUs: r.StartedAtUnixUs,
 		StatusCode:      r.StatusCode,
 		AttackRule:      attack,
-		PolicyBlocked:   r.WAFAction == blocked && !attack,
+		PolicyBlocked:   r.WAFAction == wafActionBlocked && !attack,
 		Path:            candidatePath(r),
 	}, true
 }
@@ -139,10 +139,8 @@ func validIdentity(r *m.NodeAccessLog) bool {
 		r.StartedAtUnixUs >= 0 && r.StartedAtUnixUs <= r.LoggedAt.UnixMicro()
 }
 
-const blocked = "blocked"
-
 func primaryAttackRule(r *m.NodeAccessLog) bool {
-	if r.WAFAction != blocked || r.DetectionsTruncated != 0 || len(r.SecurityEvents) == 0 || int(r.DetectionCount) != len(r.SecurityEvents) {
+	if r.WAFAction != wafActionBlocked || r.DetectionsTruncated != 0 || len(r.SecurityEvents) == 0 || int(r.DetectionCount) != len(r.SecurityEvents) {
 		return false
 	}
 	e := r.SecurityEvents[0]

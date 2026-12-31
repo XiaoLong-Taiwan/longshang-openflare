@@ -189,7 +189,7 @@ func GetAccessLogIPAnalysis(ctx context.Context, input AccessLogIPAnalysisQuery)
 	topHosts := limitDistributionItems(allHosts, accessLogOverviewTopLimit)
 	statusCodes := valueCountDistribution(ctx, query, "status_code", accessLogOverviewTopLimit)
 	topUserAgents := valueCountDistribution(ctx, query, "user_agent", accessLogOverviewTopLimit)
-	deviceTypes, topBrowsers, _, _ := buildAccessLogUADistributions(ctx, query)
+	deviceTypes, topBrowsers, _, _ := buildAccessLogUADistributions(valueCountDistribution(ctx, query, "user_agent", accessLogOverviewUASampleLimit))
 
 	return &AccessLogIPAnalysisView{
 		RemoteAddr:  normalized.RemoteAddr,

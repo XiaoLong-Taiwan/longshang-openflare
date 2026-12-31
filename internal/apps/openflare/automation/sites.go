@@ -6,7 +6,6 @@ package automation
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,7 +18,6 @@ import (
 	cpsite "github.com/Rain-kl/OpenFlare/internal/controlplane/site"
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"github.com/Rain-kl/OpenFlare/internal/openflare/routeidentity"
-	"github.com/Rain-kl/OpenFlare/internal/shared/httpx"
 )
 
 const upstreamTypeDirect = "direct"
@@ -920,42 +918,38 @@ func detailSite(view *proxy_route.View) SiteDetail {
 
 func applyAppTargetIDs(req *proxy_route.Input, computeID, computeRegionID, pagesID, tunnelID, originID string) *operationError {
 	if computeID != "" {
-		v, err := parseBodyID(computeID, "compute_project_id")
-		if err != nil || v == 0 {
-			return invalidArguments(errors.New("compute_project_id must be a positive decimal record ID"))
+		id, err := parseBodyID(computeID, "compute_project_id")
+		if err != nil {
+			return invalidArguments(err)
 		}
-		id := v
 		req.ComputeProjectID = &id
 	}
 	if computeRegionID != "" {
-		v, err := httpx.ParseUint(computeRegionID)
-		if err != nil || uint64(v) > math.MaxInt64 {
-			return invalidArguments(errors.New("compute_region_id must be a non-negative decimal ID"))
+		id, err := parseUintID(computeRegionID, "compute_region_id must be a non-negative decimal ID", true)
+		if err != nil {
+			return invalidArguments(err)
 		}
-		req.ComputeRegionID = v
+		req.ComputeRegionID = id
 	}
 	if pagesID != "" {
-		v, err := parseBodyID(pagesID, "pages_project_id")
-		if err != nil || v == 0 {
-			return invalidArguments(errors.New("pages_project_id must be a positive decimal record ID"))
+		id, err := parseBodyID(pagesID, "pages_project_id")
+		if err != nil {
+			return invalidArguments(err)
 		}
-		id := v
 		req.PagesProjectID = &id
 	}
 	if tunnelID != "" {
-		v, err := parseBodyID(tunnelID, "tunnel_id")
-		if err != nil || v == 0 {
-			return invalidArguments(errors.New("tunnel_id must be a positive decimal record ID"))
+		id, err := parseBodyID(tunnelID, "tunnel_id")
+		if err != nil {
+			return invalidArguments(err)
 		}
-		id := v
 		req.TunnelID = &id
 	}
 	if originID != "" {
-		v, err := parseBodyID(originID, "origin_id")
-		if err != nil || v == 0 {
-			return invalidArguments(errors.New("origin_id must be a positive decimal record ID"))
+		id, err := parseBodyID(originID, "origin_id")
+		if err != nil {
+			return invalidArguments(err)
 		}
-		id := v
 		req.OriginID = &id
 	}
 	return nil

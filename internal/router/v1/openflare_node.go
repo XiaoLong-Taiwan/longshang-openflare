@@ -20,10 +20,18 @@ func registerOpenFlareNodeRoutes(apiGroup *gin.RouterGroup) {
 	policies.POST("/:id/assign", performance.AssignHandler)
 	policies.POST("/:id/delete", performance.DeleteHandler)
 
+	sites := apiGroup.Group("/site-performance-policies", openFlareAdminMiddlewares()...)
+	httpx.RegisterCollection(sites, "GET", performance.SiteListHandler)
+	httpx.RegisterCollection(sites, "POST", performance.SiteCreateHandler)
+	sites.POST("/:id/update", performance.SiteUpdateHandler)
+	sites.POST("/assign", performance.SiteAssignHandler)
+	sites.POST("/:id/delete", performance.SiteDeleteHandler)
+
 	nodeRoute := apiGroup.Group("/nodes")
 	nodeRoute.Use(openFlareAdminMiddlewares()...)
 	{
 		nodeRoute.GET("/page", node.ListNodePageHandler)
+		nodeRoute.GET("/observability/events", node.StreamFleetObservabilityHandler)
 		nodeRoute.GET("/:id", node.GetNodeHandler)
 		nodeRoute.GET("/bootstrap-token", node.GetBootstrapTokenHandler)
 		nodeRoute.POST("/bootstrap-token/rotate", node.RotateBootstrapTokenHandler)
@@ -40,6 +48,7 @@ func registerOpenFlareNodeRoutes(apiGroup *gin.RouterGroup) {
 		nodeRoute.POST("/:id/quarantine", node.QuarantineNodeHandler)
 		nodeRoute.POST("/:id/unquarantine", node.UnquarantineNodeHandler)
 		nodeRoute.GET("/:id/observability", node.GetObservabilityHandler)
+		nodeRoute.GET("/:id/observability/events", node.StreamNodeObservabilityHandler)
 		nodeRoute.GET("/:id/runtime-logs", node.RuntimeLogsHandler)
 		nodeRoute.POST("/:id/observability/cleanup", node.CleanupHealthEventsHandler)
 		nodeRoute.GET("/:id/ping-records", ping.GetNodePingRecordsHandler)

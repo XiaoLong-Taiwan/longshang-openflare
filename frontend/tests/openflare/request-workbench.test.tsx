@@ -21,6 +21,8 @@ import { RequestWorkbench } from '@/app/(main)/access-logs/components/request-wo
 import { getRuntimeTranslator } from '@/i18n/runtime';
 import {
   AccessLogService,
+  NodeService,
+  type NodeItem,
   type RequestSummary,
   type RequestPage,
 } from '@/lib/services/openflare';
@@ -71,6 +73,7 @@ const page: RequestPage = {
   page: 0,
   page_size: 50,
   has_more: true,
+  next_cursor: '1000000.1',
   trend: [{ at: sample.logged_at, requests: 100, security_hits: 80 }],
 };
 function mount(initial = '') {
@@ -284,18 +287,20 @@ it('resets pagination on a filtered search and never silently clears malformed i
     .spyOn(AccessLogService, 'searchRequests')
     .mockImplementation(async (q) => ({
       ...page,
-      has_more: !q?.p,
-      page: q?.p ?? 0,
+      has_more: q?.cursor === 'start',
+      next_cursor: q?.cursor === 'start' ? page.next_cursor : undefined,
     }));
   mount();
   await user.click(await screen.findByText(t.loadMore));
   await waitFor(() =>
-    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ p: 1 })),
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: page.next_cursor }),
+    ),
   );
   await user.click(screen.getByRole('tab', { name: t.hits }));
   await waitFor(() =>
     expect(search).toHaveBeenLastCalledWith(
-      expect.objectContaining({ waf_action: 'all', p: 0 }),
+      expect.objectContaining({ waf_action: 'all', cursor: 'start' }),
     ),
   );
   const input = screen.getByLabelText(t.query);
@@ -303,7 +308,11 @@ it('resets pagination on a filtered search and never silently clears malformed i
   await user.type(input, 'rule_id:1 AND status_code:200{Enter}');
   await waitFor(() =>
     expect(search).toHaveBeenLastCalledWith(
-      expect.objectContaining({ rule_id: 1, status_code: 200, p: 0 }),
+      expect.objectContaining({
+        rule_id: 1,
+        status_code: 200,
+        cursor: 'start',
+      }),
     ),
   );
   const count = search.mock.calls.length;
@@ -362,6 +371,7 @@ it('loads 50 at a time at the table end, retains rows on error, and de-duplicate
       ...page,
       page: 1,
       has_more: false,
+      next_cursor: undefined,
       items: [
         sample,
         { ...sample, id: '3', request_id: 'a'.repeat(32), path: '/more' },
@@ -391,8 +401,75 @@ it('loads 50 at a time at the table end, retains rows on error, and de-duplicate
   expect(screen.getAllByRole('button', { name: 'GET /demo' })).toHaveLength(1);
   const first = search.mock.calls[0][0];
   expect(
-    search.mock.calls.map(([q]) => [q?.p, q?.page_size, q?.since, q?.until]),
-  ).toEqual([0, 1, 1].map((n) => [n, 50, first?.since, first?.until]));
+    search.mock.calls.map(([q]) => [
+      q?.cursor,
+      q?.page_size,
+      q?.since,
+      q?.until,
+    ]),
+  ).toEqual(
+    ['start', page.next_cursor, page.next_cursor].map((cursor) => [
+      cursor,
+      50,
+      first?.since,
+      first?.until,
+    ]),
+  );
+});
+
+it('selects existing edge nodes and detection rules from searchable choices', async () => {
+  const user = userEvent.setup();
+  const search = vi
+    .spyOn(AccessLogService, 'searchRequests')
+    .mockResolvedValue(page);
+  vi.spyOn(NodeService, 'listNodes').mockResolvedValue([
+    {
+      node_id: 'edge-a',
+      node_type: 'edge_node',
+      name: '边缘 A',
+      ip: '192.0.2.10',
+    },
+    {
+      node_id: 'compute-1',
+      node_type: 'compute_node',
+      name: '计算 1',
+      ip: '192.0.2.11',
+    },
+  ] as NodeItem[]);
+  mount();
+  await screen.findByTestId(`request-row-toggle-${id}`);
+
+  await user.click(screen.getByTestId('request-facet-node_id'));
+  expect(
+    await screen.findByTestId('request-facet-option-node_id-edge-a'),
+  ).toBeVisible();
+  expect(
+    screen.queryByTestId('request-facet-option-node_id-compute-1'),
+  ).toBeNull();
+  expect(screen.getByTestId('request-facet-search-node_id')).toBeVisible();
+  await user.click(screen.getByTestId('request-facet-option-node_id-edge-a'));
+  await waitFor(() =>
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ node_id: 'edge-a' }),
+    ),
+  );
+
+  await user.click(screen.getByTestId('request-facet-rule_id'));
+  const ruleSearch = await screen.findByTestId('request-facet-search-rule_id');
+  await user.type(ruleSearch, '11151');
+  const ruleOption = await screen.findByTestId(
+    'request-facet-option-rule_id-11151',
+  );
+  expect(ruleOption).toHaveTextContent(messages.attackLogs.rules['11151']);
+  expect(
+    screen.queryByTestId('request-facet-option-rule_id-920100'),
+  ).toBeNull();
+  await user.click(ruleOption);
+  await waitFor(() =>
+    expect(search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ node_id: 'edge-a', rule_id: 11151 }),
+    ),
+  );
 });
 
 it('toggles base64 binary body preview without altering raw payload', async () => {

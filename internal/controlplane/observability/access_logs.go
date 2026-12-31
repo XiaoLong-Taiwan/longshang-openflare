@@ -102,6 +102,15 @@ func SiteTrafficAccessLogs(ctx context.Context, query model.OpenFlareAccessLogQu
 	return s.AccessLogs.SiteTraffic(ctx, query, bindings)
 }
 
+// AccessLogOverviewValueCounts reads the dashboard rankings with one filtered scan.
+func AccessLogOverviewValueCounts(ctx context.Context, query model.OpenFlareAccessLogQuery, topLimit, uaLimit int) (map[string][]analyticsmodel.OpenFlareAccessLogValueCount, error) {
+	s, err := logstore.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.AccessLogs.OverviewValueCounts(ctx, query, topLimit, uaLimit)
+}
+
 // ValueCountsAccessLogs groups logs by status_code, host, path, remote_addr, or user_agent.
 func ValueCountsAccessLogs(ctx context.Context, query model.OpenFlareAccessLogQuery, column string, limit int) ([]analyticsmodel.OpenFlareAccessLogValueCount, error) {
 	s, err := logstore.Active(ctx)
@@ -118,6 +127,24 @@ func NodeAggregatesAccessLogs(ctx context.Context, query model.OpenFlareAccessLo
 		return nil, err
 	}
 	return s.AccessLogs.NodeAggregates(ctx, query)
+}
+
+// NodePerformanceBuckets returns per-node bucketed traffic health and latency sums for the window.
+func NodePerformanceBuckets(ctx context.Context, query model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogPerformanceBucket, error) {
+	s, err := logstore.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.AccessLogs.NodePerformanceBuckets(ctx, query, bucketSeconds)
+}
+
+// LatencyQuantiles returns P95 request latency across the window, per bucket, and per node.
+func LatencyQuantiles(ctx context.Context, query model.OpenFlareAccessLogQuery, bucketSeconds int64) (analyticsmodel.NodeAccessLogLatencyQuantiles, error) {
+	s, err := logstore.Active(ctx)
+	if err != nil {
+		return analyticsmodel.NodeAccessLogLatencyQuantiles{}, err
+	}
+	return s.AccessLogs.LatencyQuantiles(ctx, query, bucketSeconds)
 }
 
 // ListAccessLogRegionCounts returns per-region counts and latency averages for access logs.

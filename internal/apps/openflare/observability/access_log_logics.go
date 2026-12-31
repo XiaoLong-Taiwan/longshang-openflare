@@ -38,6 +38,7 @@ var defaultAccessLogQueryWindow = defaultAccessLogQueryDays * 24 * time.Hour
 
 // AccessLogQuery filters access log list queries.
 type AccessLogQuery struct {
+	Cursor      string   `json:"cursor,omitempty"`
 	NodeID      string   `json:"node_id"`
 	RemoteAddr  string   `json:"remote_addr"`
 	Host        string   `json:"host"`
@@ -75,6 +76,7 @@ type AccessLogView struct {
 
 // AccessLogList is a paginated access log response.
 type AccessLogList struct {
+	NextCursor  string          `json:"next_cursor,omitempty"`
 	Items       []AccessLogView `json:"items"`
 	Page        int             `json:"page"`
 	PageSize    int             `json:"page_size"`
@@ -386,7 +388,11 @@ func GetAccessLogOverview(ctx context.Context, input AccessLogOverviewQuery) (*A
 	requestPoints, visitPoints, bandwidthPoints := buildAccessLogOverviewTrends(
 		ctx, now, normalized.Hours, normalized.BucketMinutes, query,
 	)
-	breakdown := buildAccessDistributionBreakdown(ctx, query)
+	rankings, err := cpobs.AccessLogOverviewValueCounts(ctx, query, accessLogOverviewTopLimit, accessLogOverviewUASampleLimit)
+	if err != nil {
+		logger.ErrorF(ctx, "[AccessLog] read overview rankings: %v", err)
+	}
+	deviceTypes, browsers, operatingSystems, userAgents := buildAccessLogUADistributions(toValueCountDistribution(rankings["user_agent"]))
 
 	return &AccessLogOverview{
 		GeneratedAt:   now,
@@ -402,14 +408,14 @@ func GetAccessLogOverview(ctx context.Context, input AccessLogOverviewQuery) (*A
 			Visits:    visitPoints,
 			Bandwidth: bandwidthPoints,
 		},
-		TopPaths:            breakdown.TopPaths,
-		TopHosts:            valueCountDistribution(ctx, query, "host", accessLogOverviewTopLimit),
-		TopIPs:              valueCountDistribution(ctx, query, "remote_addr", accessLogOverviewTopLimit),
-		DeviceTypes:         breakdown.DeviceTypes,
-		TopBrowsers:         breakdown.TopBrowsers,
-		TopOperatingSystems: breakdown.TopOperatingSystems,
-		TopUserAgents:       breakdown.TopUserAgents,
-		StatusCodes:         valueCountDistribution(ctx, query, "status_code", accessLogOverviewTopLimit),
+		TopPaths:            toValueCountDistribution(rankings["path"]),
+		TopHosts:            toValueCountDistribution(rankings["host"]),
+		TopIPs:              toValueCountDistribution(rankings["remote_addr"]),
+		DeviceTypes:         deviceTypes,
+		TopBrowsers:         browsers,
+		TopOperatingSystems: operatingSystems,
+		TopUserAgents:       userAgents,
+		StatusCodes:         toValueCountDistribution(rankings["status_code"]),
 		ArchivedDays:        archivedDays,
 	}, nil
 }
@@ -491,6 +497,10 @@ func readValueCountDistribution(ctx context.Context, query model.OpenFlareAccess
 	if err != nil {
 		return nil, err
 	}
+	return toValueCountDistribution(rows), nil
+}
+
+func toValueCountDistribution(rows []analyticsmodel.OpenFlareAccessLogValueCount) []DistributionItem {
 	items := make([]DistributionItem, 0, len(rows))
 	for _, row := range rows {
 		if strings.TrimSpace(row.Value) == "" || row.Count <= 0 {
@@ -498,11 +508,11 @@ func readValueCountDistribution(ctx context.Context, query model.OpenFlareAccess
 		}
 		items = append(items, DistributionItem{Key: row.Value, Value: row.Count})
 	}
-	return items, nil
+	return items
 }
 
 func buildAccessDistributionBreakdown(ctx context.Context, query model.OpenFlareAccessLogQuery) AccessDistributionBreakdown {
-	deviceTypes, topBrowsers, topOSes, topUserAgents := buildAccessLogUADistributions(ctx, query)
+	deviceTypes, topBrowsers, topOSes, topUserAgents := buildAccessLogUADistributions(valueCountDistribution(ctx, query, "user_agent", accessLogOverviewUASampleLimit))
 	return AccessDistributionBreakdown{
 		TopPaths:            valueCountDistribution(ctx, query, "path", accessLogOverviewTopLimit),
 		DeviceTypes:         deviceTypes,
@@ -520,16 +530,12 @@ func BuildAccessDistributionBreakdown(ctx context.Context, since, until time.Tim
 	})
 }
 
-func buildAccessLogUADistributions(
-	ctx context.Context,
-	query model.OpenFlareAccessLogQuery,
-) (
+func buildAccessLogUADistributions(uaRows []DistributionItem) (
 	deviceTypes []DistributionItem,
 	topBrowsers []DistributionItem,
 	topOSes []DistributionItem,
 	topUserAgents []DistributionItem,
 ) {
-	uaRows := valueCountDistribution(ctx, query, "user_agent", accessLogOverviewUASampleLimit)
 	if len(uaRows) == 0 {
 		return []DistributionItem{}, []DistributionItem{}, []DistributionItem{}, []DistributionItem{}
 	}
@@ -627,13 +633,23 @@ func ListAccessLogs(ctx context.Context, input AccessLogQuery) (*AccessLogList, 
 	if err != nil {
 		return nil, err
 	}
+	if modelQuery.Cursor != nil {
+		modelQuery.PageSize++
+	}
 	logs, err := cpobs.ListAccessLogs(ctx, modelQuery)
 	if err != nil {
 		return nil, err
 	}
-	totalRecords, totalIPs, _, err := cpobs.CountAccessLogs(ctx, modelQuery)
-	if err != nil {
-		return nil, err
+	var totalRecords, totalIPs int64
+	var hasMore bool
+	if modelQuery.Cursor == nil {
+		totalRecords, totalIPs, _, err = cpobs.CountAccessLogs(ctx, modelQuery)
+		if err != nil {
+			return nil, err
+		}
+		hasMore = totalRecords > 0 && int64(normalized.Page) < (totalRecords-1)/int64(normalized.PageSize)
+	} else if len(logs) > normalized.PageSize {
+		logs, hasMore = logs[:normalized.PageSize], true
 	}
 	nodeNames, err := listNodeNameMap(ctx, logs)
 	if err != nil {
@@ -650,7 +666,8 @@ func ListAccessLogs(ctx context.Context, input AccessLogQuery) (*AccessLogList, 
 		Items:       views,
 		Page:        normalized.Page,
 		PageSize:    normalized.PageSize,
-		HasMore:     int64((normalized.Page+1)*normalized.PageSize) < totalRecords,
+		HasMore:     hasMore,
+		NextCursor:  nextAccessLogCursor(modelQuery.Cursor, logs, hasMore),
 		TotalRecord: totalRecords,
 		TotalIP:     totalIPs,
 	}, nil
@@ -774,7 +791,12 @@ func buildModelAccessLogQuery(input AccessLogQuery) (model.OpenFlareAccessLogQue
 		}
 		since, until = parsedSince, parsedUntil
 	}
+	cursor, err := parseAccessLogCursor(input.Cursor, input.SortBy)
+	if err != nil {
+		return model.OpenFlareAccessLogQuery{}, err
+	}
 	return model.OpenFlareAccessLogQuery{
+		Cursor:     cursor,
 		NodeID:     strings.TrimSpace(input.NodeID),
 		RemoteAddr: strings.TrimSpace(input.RemoteAddr),
 		Host:       strings.TrimSpace(input.Host),
@@ -788,6 +810,33 @@ func buildModelAccessLogQuery(input AccessLogQuery) (model.OpenFlareAccessLogQue
 		SortBy:     input.SortBy,
 		SortOrder:  input.SortOrder,
 	}, nil
+}
+
+func parseAccessLogCursor(raw, sortBy string) (*model.AccessLogCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if sortBy != defaultAccessLogSortBy {
+		return nil, newValidationError("cursor requires logged_at sort")
+	}
+	if raw == "start" {
+		return &model.AccessLogCursor{}, nil
+	}
+	ts, id, ok := strings.Cut(raw, ".")
+	micros, timeErr := strconv.ParseInt(ts, 10, 64)
+	recordID, idErr := strconv.ParseUint(id, 10, 63)
+	if !ok || timeErr != nil || idErr != nil || micros <= 0 || recordID == 0 {
+		return nil, newValidationError("invalid access log cursor")
+	}
+	return &model.AccessLogCursor{LoggedAt: time.UnixMicro(micros).UTC(), ID: recordID}, nil
+}
+
+func nextAccessLogCursor(cursor *model.AccessLogCursor, rows []*model.OpenFlareAccessLog, hasMore bool) string {
+	if cursor == nil || !hasMore || len(rows) == 0 {
+		return ""
+	}
+	last := rows[len(rows)-1]
+	return strconv.FormatInt(last.LoggedAt.UnixMicro(), 10) + "." + strconv.FormatUint(last.ID, 10)
 }
 
 // resolveAccessLogWindow 校验并解析 RFC3339 时间窗；since/until 必须成对提供，
@@ -843,6 +892,7 @@ func listNodeNameMap(ctx context.Context, logs []*model.OpenFlareAccessLog) (map
 
 func normalizeAccessLogQuery(input AccessLogQuery) AccessLogQuery {
 	return AccessLogQuery{
+		Cursor:      input.Cursor,
 		NodeID:      strings.TrimSpace(input.NodeID),
 		RemoteAddr:  strings.TrimSpace(input.RemoteAddr),
 		Host:        strings.TrimSpace(input.Host),

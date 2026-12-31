@@ -78,9 +78,12 @@ type AccessLogStore interface {
 	// ClickHouse does not use the relational archive.
 	ArchiveDays(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error)
 	SiteTraffic(ctx context.Context, filter model.OpenFlareAccessLogQuery, bindings []analyticsmodel.OpenFlareAccessLogSiteBinding) ([]analyticsmodel.OpenFlareAccessLogSiteTraffic, error)
+	OverviewValueCounts(ctx context.Context, query model.OpenFlareAccessLogQuery, topLimit, uaLimit int) (map[string][]analyticsmodel.OpenFlareAccessLogValueCount, error)
 	ValueCounts(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, limit int) ([]analyticsmodel.OpenFlareAccessLogValueCount, error)
 	NodeAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.OpenFlareAccessLogNodeAggregate, error)
 	// DeleteAll clears access logs. A migration target reset replaces only raw rows.
+	NodePerformanceBuckets(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) ([]analyticsmodel.NodeAccessLogPerformanceBucket, error)
+	LatencyQuantiles(ctx context.Context, filter model.OpenFlareAccessLogQuery, bucketSeconds int64) (analyticsmodel.NodeAccessLogLatencyQuantiles, error)
 	DeleteAll(ctx context.Context) (int64, error)
 	// DeleteBefore applies the cutoff to raw rows and the last event in each archive group.
 	DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error)
@@ -125,6 +128,7 @@ type ObservabilityStore interface {
 	ListMetricSnapshots(ctx context.Context, nodeID string, since time.Time, limit int) ([]*model.OpenFlareMetricSnapshot, error)
 	ListLatestMetricSnapshots(ctx context.Context, nodeID string, since time.Time) ([]*model.OpenFlareMetricSnapshot, error)
 	ListLatestMetricSnapshotsByNodeIDs(ctx context.Context, nodeIDs []string, since time.Time) ([]*model.OpenFlareMetricSnapshot, error)
+	NodeMetricBuckets(ctx context.Context, nodeIDs []string, since, until time.Time, bucketSeconds int64) ([]analyticsmodel.NodeMetricPerformanceBucket, error)
 	DeleteAllMetricSnapshots(ctx context.Context) (int64, error)
 	DeleteMetricSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	BatchInsertNodeMetricSnapshots(ctx context.Context, rows []analyticsmodel.NodeMetricSnapshot) error

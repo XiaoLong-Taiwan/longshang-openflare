@@ -317,7 +317,7 @@ func (idx *bgpToolsIndex) validateASNRows() error {
 			return errInvalidBGPIndex
 		}
 		for j := range tagCount {
-			off := (tagStart + j) * uint16ByteSize
+			off := int(tagStart+j) * uint16ByteSize //nolint:gosec // Bounded by the validated tag section length.
 			tid := int(binary.LittleEndian.Uint16(tagIDs[off : off+uint16ByteSize]))
 			if tid >= len(idx.tagDict) {
 				return errInvalidBGPIndex

@@ -26,6 +26,19 @@ const (
 	CategoryReconProbing = "recon_probing"
 	CategoryClientAbuse  = "client_abuse"
 	CategoryRateAbuse    = "rate_abuse"
+
+	repeatedPathThreshold   = 2
+	meaningfulSignalScore   = 15
+	multiCategoryTwoCount   = 2
+	multiCategoryThreeCount = 3
+	maxThreatScore          = 100
+	reconMinScore           = 20
+	reconScoreOffset        = 6
+	clientAbuseMinScore     = 20
+	clientAbuseMaxScore     = 65
+	clientAbuseScoreOffset  = 4
+	rateAbuseMinScore       = 18
+	rateAbuseScoreOffset    = 2
 )
 
 // RiskSignal explains one semantic category's contribution to an IP's threat score.
@@ -76,7 +89,7 @@ type timeSpan struct {
 // Require repetitions on three targets so two unrelated failures cannot
 // turn a single retry loop into a scan. Replay already sorted each scope.
 func markSustainedProbes(rows []logstore.RequestSignal, triggers map[string]int64, windowUs int64) {
-	const minRequests, minRepeatedTargets, repeatedTargetRequests = 32, 3, 2
+	const minRequests, minRepeatedTargets = 32, 3
 	if len(rows) < minRequests {
 		return
 	}
@@ -84,7 +97,7 @@ func markSustainedProbes(rows []logstore.RequestSignal, triggers map[string]int6
 	left, repeated := 0, 0
 	for i, s := range rows {
 		counts[s.Path]++
-		if counts[s.Path] == repeatedTargetRequests {
+		if counts[s.Path] == repeatedPathThreshold {
 			repeated++
 		}
 		for s.StartedAtUnixUs-rows[left].StartedAtUnixUs >= windowUs {
@@ -179,7 +192,6 @@ func aggregateCategory(name string, episodes []scoredEpisode, events, targets in
 // Re-rank at the requested instant: categories have different half-lives,
 // and the multi-category bonus can disappear before a new sweep.
 func scoreAt(signals []storedSignal, asOfUs int64) int {
-	const meaningfulScore, manyCategories, twoCategories, maxScore = 15, 3, 2, 100
 	for i := range signals {
 		s := &signals[i]
 		s.score = s.Strength * categories[s.Category].decay(asOfUs-s.LastSeen.UnixMicro())
@@ -193,23 +205,44 @@ func scoreAt(signals []storedSignal, asOfUs int64) int {
 	meaningful := 0
 	for i, s := range signals {
 		total += weights[i] * s.score
-		if s.score >= meaningfulScore {
+		if s.score >= meaningfulSignalScore {
 			meaningful++
 		}
 	}
-	if meaningful >= manyCategories {
+	if meaningful >= multiCategoryThreeCount {
 		total += 12
-	} else if meaningful == twoCategories {
+	} else if meaningful == multiCategoryTwoCount {
 		total += 6
 	}
-	return min(maxScore, max(0, int(math.Round(total))))
+	return min(maxThreatScore, max(0, int(math.Round(total))))
+}
+
+func groupSignalsByScope(signals []logstore.RequestSignal) (map[signalScope][]logstore.RequestSignal, int) {
+	byScope := make(map[signalScope][]logstore.RequestSignal)
+	benign2xx := 0
+	for _, s := range signals {
+		if !s.AttackRule && !s.PolicyBlocked && s.StatusCode >= 200 && s.StatusCode <= 299 {
+			benign2xx++
+		}
+		scenario := behavior.CandidateScenario(s)
+		if scenario == "" {
+			continue
+		}
+		k := signalScope{site: s.SiteRouteID, host: s.Host, scenario: scenario}
+		if scenario == behavior.ClientErrorBurst {
+			k.authPath = s.Path
+		}
+		if scenario == behavior.UnroutedProbing {
+			s.Path = strings.ToLower(s.Path)
+		}
+		byScope[k] = append(byScope[k], s)
+	}
+	return byScope, benign2xx
 }
 
 func evaluateIP(signals []logstore.RequestSignal, triggers map[string]int64, cutoffUs int64) ipEvaluation {
-	const reconMinimumScore, clientMaximumScore, clientMinimumScore, rateMinimumScore = 20, 65, 20, 18
-	const reconOffset, clientOffset, rateOffset = 6, 4, 2
 	gapUs := model.IncidentGap.Microseconds()
-	byScope, benign2xx := groupRequestSignals(signals)
+	byScope, benign2xx := groupSignalsByScope(signals)
 
 	var attackEpisodes, reconEpisodes, clientEpisodes, rateEpisodes []scoredEpisode
 	var attackEvents, reconEvents, clientEvents, rateEvents int
@@ -237,15 +270,15 @@ func evaluateIP(signals []logstore.RequestSignal, triggers map[string]int64, cut
 					paths[s.Path] = struct{}{}
 					reconTargets[s.Path] = struct{}{}
 				}
-				ep.score = max(reconMinimumScore, 12*logCount+4*math.Log(float64(len(paths)))-reconOffset)
+				ep.score = max(reconMinScore, 12*logCount+4*math.Log(float64(len(paths)))-reconScoreOffset)
 				reconEvents += n
 				reconEpisodes = append(reconEpisodes, ep)
 			case behavior.ClientErrorBurst:
-				ep.score = min(clientMaximumScore, max(clientMinimumScore, 11*logCount-clientOffset))
+				ep.score = min(clientAbuseMaxScore, max(clientAbuseMinScore, 11*logCount-clientAbuseScoreOffset))
 				clientEvents += n
 				clientEpisodes = append(clientEpisodes, ep)
 			case behavior.RateLimitBurst:
-				ep.score = max(rateMinimumScore, 9*logCount+rateOffset)
+				ep.score = max(rateAbuseMinScore, 9*logCount+rateAbuseScoreOffset)
 				rateEvents += n
 				rateEpisodes = append(rateEpisodes, ep)
 			}
@@ -291,27 +324,4 @@ func evaluateIP(signals []logstore.RequestSignal, triggers map[string]int64, cut
 		mixedTraffic: mixed,
 		signalsJSON:  string(rawJSON),
 	}
-}
-
-func groupRequestSignals(signals []logstore.RequestSignal) (map[signalScope][]logstore.RequestSignal, int) {
-	byScope := make(map[signalScope][]logstore.RequestSignal)
-	benign2xx := 0
-	for _, s := range signals {
-		if !s.AttackRule && !s.PolicyBlocked && s.StatusCode >= 200 && s.StatusCode <= 299 {
-			benign2xx++
-		}
-		scenario := behavior.CandidateScenario(s)
-		if scenario == "" {
-			continue
-		}
-		k := signalScope{site: s.SiteRouteID, host: s.Host, scenario: scenario}
-		if scenario == behavior.ClientErrorBurst {
-			k.authPath = s.Path
-		}
-		if scenario == behavior.UnroutedProbing {
-			s.Path = strings.ToLower(s.Path)
-		}
-		byScope[k] = append(byScope[k], s)
-	}
-	return byScope, benign2xx
 }

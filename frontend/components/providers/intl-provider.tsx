@@ -7,14 +7,16 @@ import type { ReactNode } from 'react';
 import { resolveClientLocale } from '@/i18n/client';
 import type { AppLocale } from '@/i18n/config';
 import { defaultTimeZone } from '@/i18n/format';
-import enMessages from '@/messages/en.json';
-import ruMessages from '@/messages/ru.json';
-import zhCNMessages from '@/messages/zh-CN.json';
 
-const messagesByLocale: Record<AppLocale, AbstractIntlMessages> = {
-  'zh-CN': zhCNMessages,
-  en: enMessages,
-  ru: ruMessages,
+const localeLoaders = {
+  en: () => import('@/messages/en.json'),
+  'zh-CN': () => import('@/messages/zh-CN.json'),
+  ru: () => import('@/messages/ru.json'),
+} satisfies Record<AppLocale, () => Promise<{ default: AbstractIntlMessages }>>;
+
+type LoadedLocale = {
+  locale: AppLocale;
+  messages: AbstractIntlMessages;
 };
 
 type Props = {
@@ -31,23 +33,34 @@ export function AppIntlProvider({
   // Static exports start in the default English locale. Keep hydration aligned
   // with that HTML, then apply an explicit preference before the hydrated UI
   // paints instead of switching languages in a passive effect after paint.
-  const [clientLocale, setClientLocale] = useState<AppLocale | null>(null);
+  const [clientLocale, setClientLocale] = useState<LoadedLocale | null>(null);
   const [timeZone, setTimeZone] = useState(defaultTimeZone);
 
   useLayoutEffect(() => {
     const resolved = resolveClientLocale();
-    // Formatting utilities run during the context update's render. Publish
-    // its locale first, while the prepaint gate still hides stale markup.
-    document.documentElement.lang = resolved;
     const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     document.documentElement.dataset.timeZone = browserTimeZone;
     setTimeZone(browserTimeZone);
-    if (resolved !== ssrLocale) {
-      setClientLocale(resolved);
-    }
+    if (resolved === ssrLocale) return;
+
+    let active = true;
+    void localeLoaders[resolved]().then(
+      ({ default: messages }) => {
+        if (!active) return;
+        // Formatting helpers read the document locale during the render.
+        document.documentElement.lang = resolved;
+        setClientLocale({ locale: resolved, messages });
+      },
+      () => {
+        // The bootstrap script presents a localized retry if loading fails.
+      },
+    );
+    return () => {
+      active = false;
+    };
   }, [ssrLocale]);
 
-  const locale = clientLocale ?? ssrLocale;
+  const locale = clientLocale?.locale ?? ssrLocale;
 
   useLayoutEffect(() => {
     if (locale === resolveClientLocale()) {
@@ -61,7 +74,7 @@ export function AppIntlProvider({
   return (
     <NextIntlClientProvider
       locale={locale}
-      messages={clientLocale ? messagesByLocale[clientLocale] : ssrMessages}
+      messages={clientLocale?.messages ?? ssrMessages}
       timeZone={timeZone}
     >
       {children}

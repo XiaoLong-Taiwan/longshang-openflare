@@ -2,7 +2,8 @@ use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, LengthLimitError, Limited};
-use hyper::body::{Body, Incoming};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::client::conn::http1::SendRequest;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -17,10 +18,13 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde::Deserialize;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, OwnedSemaphorePermit, RwLock, Semaphore};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 pub type RespBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
@@ -28,6 +32,9 @@ pub type RespBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 const MAX_INGRESS_CONNECTIONS: usize = 256;
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_IDLE_ORIGINS_PER_ROUTE: usize = 8;
+const ORIGIN_MAX_REUSE_AGE: Duration = Duration::from_secs(30);
+const ORIGIN_READY_TIMEOUT: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Default, Deserialize)]
 struct RouteOptions {
@@ -51,6 +58,97 @@ pub struct CompiledRoute {
     pub target_tls: bool,
     pub target_host: String,
     pub target_port: u16,
+    origins: Arc<OriginPool>,
+}
+
+// An idle sender is available only after the preceding response body ended.
+#[derive(Debug)]
+struct OriginConnection {
+    sender: SendRequest<RespBody>,
+    reuse_until: Instant,
+}
+
+#[derive(Debug, Default)]
+struct OriginPool(Mutex<Vec<OriginConnection>>);
+
+impl OriginPool {
+    async fn checkout(&self) -> Option<OriginConnection> {
+        loop {
+            let mut origin = self.0.lock().expect("tunnel origin pool").pop()?;
+            if origin.reuse_until > Instant::now()
+                && matches!(
+                    tokio::time::timeout(ORIGIN_READY_TIMEOUT, origin.sender.ready()).await,
+                    Ok(Ok(()))
+                )
+            {
+                return Some(origin);
+            }
+        }
+    }
+
+    fn recycle(&self, origin: OriginConnection) {
+        let mut idle = self.0.lock().expect("tunnel origin pool");
+        if idle.len() < MAX_IDLE_ORIGINS_PER_ROUTE
+            && origin.reuse_until > Instant::now()
+            && !origin.sender.is_closed()
+        {
+            idle.push(origin);
+        }
+    }
+
+    fn prune(&self) {
+        let now = Instant::now();
+        self.0
+            .lock()
+            .expect("tunnel origin pool")
+            .retain(|origin| origin.reuse_until > now && !origin.sender.is_closed());
+    }
+}
+
+struct OriginResponse {
+    body: Incoming,
+    origin: Option<OriginConnection>,
+    pool: Arc<OriginPool>,
+}
+
+impl OriginResponse {
+    fn recycle(&mut self) {
+        if let Some(origin) = self.origin.take() {
+            self.pool.recycle(origin);
+        }
+    }
+}
+
+impl Body for OriginResponse {
+    type Data = Bytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let frame = std::task::ready!(Pin::new(&mut self.body).poll_frame(cx));
+        match frame {
+            Some(Err(error)) => {
+                self.origin.take();
+                Poll::Ready(Some(Err(error.into())))
+            }
+            other => {
+                if other.is_none() || self.body.is_end_stream() {
+                    self.recycle();
+                }
+                Poll::Ready(other.map(|frame| frame.map_err(Into::into)))
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
 }
 
 pub struct IngressState {
@@ -96,6 +194,16 @@ impl IngressState {
         }
 
         let policy = CidrPolicy::parse(&cfg.allowed_target_cidrs, &cfg.blocked_target_cidrs)?;
+        let mut active = self.config.write().await;
+        if active.policy == policy
+            && active
+                .routes
+                .iter()
+                .map(|route| &route.rule)
+                .eq(&cfg.routes)
+        {
+            return Ok(());
+        }
         let mut compiled = Vec::with_capacity(cfg.routes.len());
         for rule in &cfg.routes {
             match compile_route(rule) {
@@ -105,7 +213,8 @@ impl IngressState {
                 }
             }
         }
-        *self.config.write().await = Arc::new(IngressConfig {
+        // Route and policy changes replace the pools along with the compiled rules.
+        *active = Arc::new(IngressConfig {
             routes: compiled,
             policy,
         });
@@ -230,6 +339,22 @@ pub async fn handle_request(
         );
     }
 
+    // Strip internal routing metadata before reaching the user's private service.
+    req.headers_mut().remove(HEADER_OPENFLARE_TUNNEL_ID);
+    req.headers_mut().remove(HEADER_OPENFLARE_ROUTE_ID);
+
+    if !route.rule.origin_host.trim().is_empty() {
+        if let Ok(val) = HeaderValue::from_str(route.rule.origin_host.trim()) {
+            req.headers_mut().insert(http::header::HOST, val);
+        }
+    }
+
+    if !is_upgrade_request(req.headers()) {
+        if let Some(origin) = route.origins.checkout().await {
+            return forward_origin_request(origin, req, route).await;
+        }
+    }
+
     let (stream, _) = match connect_validated_tcp(
         &route.target_host,
         route.target_port,
@@ -248,16 +373,6 @@ pub async fn handle_request(
             return text_response(StatusCode::BAD_GATEWAY, "origin unreachable");
         }
     };
-
-    // Strip internal routing metadata before reaching the user's private service.
-    req.headers_mut().remove(HEADER_OPENFLARE_TUNNEL_ID);
-    req.headers_mut().remove(HEADER_OPENFLARE_ROUTE_ID);
-
-    if !route.rule.origin_host.trim().is_empty() {
-        if let Ok(val) = HeaderValue::from_str(route.rule.origin_host.trim()) {
-            req.headers_mut().insert(http::header::HOST, val);
-        }
-    }
 
     if route.target_tls {
         let connector = if route.insecure_skip_verify {
@@ -291,27 +406,28 @@ pub async fn handle_request(
                 );
             }
         };
-        forward_http_stream(TokioIo::new(tls_stream), req, route.request_timeout).await
+        forward_http_stream(TokioIo::new(tls_stream), req, route).await
     } else {
-        forward_http_stream(TokioIo::new(stream), req, route.request_timeout).await
+        forward_http_stream(TokioIo::new(stream), req, route).await
     }
+}
+
+fn is_upgrade_request(headers: &HeaderMap) -> bool {
+    headers
+        .get(http::header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
+        && headers.contains_key(http::header::UPGRADE)
 }
 
 async fn forward_http_stream<S>(
     io: S,
     mut req: Request<Incoming>,
-    request_timeout: Duration,
+    route: &CompiledRoute,
 ) -> Response<RespBody>
 where
     S: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let is_upgrade = req
-        .headers()
-        .get(http::header::CONNECTION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
-        && req.headers().contains_key(http::header::UPGRADE);
-
     let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
         Ok(pair) => pair,
         Err(err) => {
@@ -320,7 +436,7 @@ where
         }
     };
 
-    if is_upgrade {
+    if is_upgrade_request(req.headers()) {
         if !req.body().is_end_stream() {
             return text_response(
                 StatusCode::BAD_REQUEST,
@@ -343,7 +459,9 @@ where
             return text_response(StatusCode::INTERNAL_SERVER_ERROR, "build request failed");
         };
         let mut upstream_resp =
-            match tokio::time::timeout(request_timeout, sender.send_request(upstream_req)).await {
+            match tokio::time::timeout(route.request_timeout, sender.send_request(upstream_req))
+                .await
+            {
                 Ok(Ok(response)) => response,
                 Ok(Err(err)) => {
                     tracing::debug!(%err, "origin upgrade request failed");
@@ -376,10 +494,33 @@ where
         return Response::from_parts(parts, body.map_err(Into::into).boxed());
     }
 
+    let origin = OriginConnection {
+        sender,
+        reuse_until: Instant::now() + ORIGIN_MAX_REUSE_AGE,
+    };
+    let reuse_until = origin.reuse_until;
+    let pool = Arc::downgrade(&route.origins);
     tokio::spawn(async move {
-        let _ = conn.await;
+        tokio::pin!(conn);
+        tokio::select! {
+            _ = &mut conn => {}
+            _ = tokio::time::sleep_until(reuse_until) => {
+                if let Some(pool) = pool.upgrade() {
+                    pool.prune();
+                }
+                // Let an in-flight response finish after the reuse window ends.
+                let _ = conn.await;
+            }
+        }
     });
+    forward_origin_request(origin, req, route).await
+}
 
+async fn forward_origin_request(
+    mut origin: OriginConnection,
+    req: Request<Incoming>,
+    route: &CompiledRoute,
+) -> Response<RespBody> {
     let (parts, body) = req.into_parts();
     let body = Limited::new(body, MAX_REQUEST_BODY_BYTES).boxed();
     let mut upstream_req = Request::builder()
@@ -405,10 +546,23 @@ where
         );
     };
 
-    match tokio::time::timeout(request_timeout, sender.send_request(upstream_req)).await {
+    match tokio::time::timeout(
+        route.request_timeout,
+        origin.sender.send_request(upstream_req),
+    )
+    .await
+    {
         Ok(Ok(resp)) => {
             let (resp_parts, resp_body) = resp.into_parts();
-            Response::from_parts(resp_parts, resp_body.map_err(Into::into).boxed())
+            let mut body = OriginResponse {
+                body: resp_body,
+                origin: Some(origin),
+                pool: route.origins.clone(),
+            };
+            if body.is_end_stream() {
+                body.recycle();
+            }
+            Response::from_parts(resp_parts, body.boxed())
         }
         Ok(Err(err)) => {
             if std::error::Error::source(&err).is_some_and(|cause| cause.is::<LengthLimitError>()) {
@@ -486,6 +640,7 @@ fn compile_route(rule: &TunnelHTTPRouteRule) -> Result<CompiledRoute> {
         target_tls,
         target_host,
         target_port,
+        origins: Arc::default(),
     })
 }
 
@@ -591,6 +746,79 @@ impl ServerCertVerifier for NoCertificateVerification {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reuses_origin_connection_until_target_policy_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let origin_task = tokio::spawn({
+            let accepted = accepted.clone();
+            async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    accepted.fetch_add(1, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        let _result = http1::Builder::new()
+                            .serve_connection(
+                                TokioIo::new(stream),
+                                service_fn(|_: Request<Incoming>| async {
+                                    Ok::<_, hyper::Error>(Response::new(full_body(
+                                        b"origin".to_vec(),
+                                    )))
+                                }),
+                            )
+                            .await;
+                    });
+                }
+            }
+        });
+        let (shutdown, receiver) = broadcast::channel(1);
+        let (state, ingress) = spawn_ingress_server(receiver).await.unwrap();
+        let mut config = TunnelConnectorConfigResponse {
+            enabled: true,
+            routes: vec![TunnelHTTPRouteRule {
+                route_id: 1,
+                target_addr: address.to_string(),
+                target_protocol: "http".into(),
+                site_name: "origin".into(),
+                domains: Vec::new(),
+                origin_host: String::new(),
+                options_json: String::new(),
+            }],
+            ..Default::default()
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            state.update_config(&config).await.unwrap();
+            let response = client
+                .get(format!("http://{ingress}/test"))
+                .header(HEADER_OPENFLARE_ROUTE_ID, "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.bytes().await.unwrap().as_ref(), b"origin");
+        }
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+
+        config.blocked_target_cidrs = vec!["127.0.0.0/8".into()];
+        state.update_config(&config).await.unwrap();
+        let response = client
+            .get(format!("http://{ingress}/test"))
+            .header(HEADER_OPENFLARE_ROUTE_ID, "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+        shutdown.send(true).unwrap();
+        origin_task.abort();
+    }
 
     #[tokio::test]
     async fn blocks_forbidden_cidr_targets_with_403() {

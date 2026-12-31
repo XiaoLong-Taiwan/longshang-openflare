@@ -21,6 +21,17 @@ func (s *clickhouseLogStore) List(ctx context.Context, query model.OpenFlareAcce
 	}
 	filter := toNodeAccessLogFilter(query)
 	clause, args := buildCHNodeAccessLogFilterClause(filter)
+	if cursor := query.Cursor; cursor != nil {
+		filter.Page = 0
+		if cursor.ID != 0 {
+			op := "<"
+			if normalizeSortDirection(filter.SortOrder) == sortOrderAsc {
+				op = ">"
+			}
+			clause = combineCHNodeAccessLogSQLClauses(clause, "(logged_at, id) "+op+" (fromUnixTimestamp64Micro(?), ?)")
+			args = append(args, cursor.LoggedAt.UnixMicro(), cursor.ID)
+		}
+	}
 	sql := fmt.Sprintf(`
 SELECT %s
 FROM %s
@@ -85,6 +96,7 @@ func scanNodeAccessLogRows(rows driver.Rows) ([]analyticsmodel.NodeAccessLog, er
 			&item.DetectionsTruncated,
 			&item.DetailState,
 			&item.HTTPMethod,
+			&item.OriginTCPRTTUs,
 		); err != nil {
 			return nil, fmt.Errorf("scan node access log row: %w", err)
 		}
