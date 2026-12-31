@@ -933,6 +933,7 @@ export interface OriginMutationPayload {
 // ==================== Access Logs ====================
 
 export interface AccessLogFilters {
+  cursor?: string;
   node_id?: string;
   remote_addr?: string;
   host?: string;
@@ -1010,6 +1011,7 @@ export interface AccessLogItem {
 }
 
 export interface AccessLogList {
+  next_cursor?: string;
   items: AccessLogItem[];
   page: number;
   page_size: number;

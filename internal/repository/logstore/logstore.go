@@ -78,6 +78,7 @@ type AccessLogStore interface {
 	// ClickHouse does not use the relational archive.
 	ArchiveDays(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.NodeAccessLogArchiveDay, error)
 	SiteTraffic(ctx context.Context, filter model.OpenFlareAccessLogQuery, bindings []analyticsmodel.OpenFlareAccessLogSiteBinding) ([]analyticsmodel.OpenFlareAccessLogSiteTraffic, error)
+	OverviewValueCounts(ctx context.Context, query model.OpenFlareAccessLogQuery, topLimit, uaLimit int) (map[string][]analyticsmodel.OpenFlareAccessLogValueCount, error)
 	ValueCounts(ctx context.Context, filter model.OpenFlareAccessLogQuery, column string, limit int) ([]analyticsmodel.OpenFlareAccessLogValueCount, error)
 	NodeAggregates(ctx context.Context, filter model.OpenFlareAccessLogQuery) ([]analyticsmodel.OpenFlareAccessLogNodeAggregate, error)
 	// DeleteAll clears access logs. A migration target reset replaces only raw rows.

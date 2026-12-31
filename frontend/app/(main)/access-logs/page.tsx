@@ -53,6 +53,7 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
   const [filters, setFilters] = useState<SearchDraft>(emptyDraft);
   const [pageSize, setPageSize] = useState(20);
   const [page, setPage] = useState(0);
+  const [cursors, setCursors] = useState(['start']);
   const [detailSort, setDetailSort] = useState('logged_at:desc');
   const [ipSort, setIpSort] = useState('total_requests:desc');
   const [ipPageSize, setIpPageSize] = useState(20);
@@ -62,6 +63,8 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
   const [ipCustomSince, setIpCustomSince] = useState('');
   const [ipCustomUntil, setIpCustomUntil] = useState('');
   const detailSortState = parseSortValue(detailSort);
+  const cursor =
+    detailSortState.sortBy === 'logged_at' ? cursors[page] : undefined;
   const ipSortState = parseSortValue(ipSort);
   const ipTimeParams = buildIpSummaryTimeParams({
     timeMode: ipTimeMode,
@@ -80,6 +83,7 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
       page,
       pageSize,
       detailSort,
+      cursor,
     ],
     queryFn: () =>
       AccessLogService.list({
@@ -93,6 +97,7 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
         since: filters.since || undefined,
         until: filters.until || undefined,
         p: page,
+        cursor,
         page_size: pageSize,
         sort_by: detailSortState.sortBy,
         sort_order: detailSortState.sortOrder,
@@ -132,16 +137,19 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
       until: draft.until.trim(),
     });
     setPage(0);
+    setCursors(['start']);
   }, [draft]);
 
   const handleReset = () => {
     setDraft(emptyDraft);
     setFilters(emptyDraft);
     setPage(0);
+    setCursors(['start']);
   };
 
   useEffect(() => {
     setPage(0);
+    setCursors(['start']);
   }, [tab, pageSize]);
 
   useEffect(() => {
@@ -234,10 +242,21 @@ function LegacyAccessLogs({ tab }: { tab: 'ips' | 'list' }) {
             error={listQuery.error instanceof Error ? listQuery.error : null}
             page={page}
             detailSort={detailSort}
-            onDetailSortChange={setDetailSort}
+            onDetailSortChange={(sort) => {
+              setDetailSort(sort);
+              setPage(0);
+              setCursors(['start']);
+            }}
             onRetry={() => void listQuery.refetch()}
             onPrevPage={() => setPage((p) => Math.max(0, p - 1))}
-            onNextPage={() => setPage((p) => p + 1)}
+            onNextPage={() => {
+              if (cursor) {
+                const next = listQuery.data?.next_cursor;
+                if (!next) return;
+                setCursors((current) => [...current.slice(0, page + 1), next]);
+              }
+              setPage((p) => p + 1);
+            }}
             isFetching={listQuery.isFetching}
           />
         </div>

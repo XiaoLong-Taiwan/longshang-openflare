@@ -70,6 +70,7 @@ type requestTrendPoint struct {
 }
 
 type requestPage struct {
+	NextCursor    string              `json:"next_cursor,omitempty"`
 	Trend         []requestTrendPoint `json:"trend,omitempty"`
 	BucketSeconds int64               `json:"bucket_seconds,omitempty"`
 	Items         []requestView       `json:"items"`
@@ -256,6 +257,9 @@ func readRequestSearch(c *gin.Context) (model.OpenFlareAccessLogQuery, string, e
 		return q, "", err
 	}
 	q.RequestID = requestID
+	if requestID != "" || eventID != "" {
+		q.Cursor = nil
+	}
 	q.ExactRemoteAddr = true
 	if input.Since == "" && input.Until == "" {
 		if (requestID != "" || eventID != "") && q.MatchedRuleID == 0 && q.DetailLiveAtUnixUs == 0 {
@@ -320,6 +324,7 @@ func requestTrend(q model.OpenFlareAccessLogQuery, page cpobs.RequestPage) []req
 // @Param until query string false "结束时间 RFC3339（不含）"
 // @Param p query int false "从 0 开始，最多 10000"
 // @Param page_size query int false "每页最多 200"
+// @Param cursor query string false "时间排序游标，首屏传 start，后续传 next_cursor。统计和趋势只在首屏返回"
 // @Success 200 {object} response.Any{data=requestPage}
 // @Failure 400 {object} response.Any
 // @Failure 401 {object} response.Any
@@ -354,7 +359,7 @@ func SearchRequestsHandler(c *gin.Context) {
 		flowMetas, groupNames = loadDetectionMeta(ctx, page.Rows)
 	}
 	result := requestPage{Trend: requestTrend(q, page), BucketSeconds: page.StepSeconds, Items: make([]requestView, 0, len(page.Rows)), Page: q.Page, PageSize: q.PageSize,
-		HasMore: int64((q.Page+1)*q.PageSize) < page.Total, TotalRecord: page.Total, TotalIP: page.IPs}
+		HasMore: page.HasMore, TotalRecord: page.Total, TotalIP: page.IPs, NextCursor: nextAccessLogCursor(q.Cursor, page.Rows, page.HasMore)}
 	for _, r := range page.Rows {
 		result.Items = append(result.Items, projectRequest(r, names, flowMetas, groupNames, exact))
 	}

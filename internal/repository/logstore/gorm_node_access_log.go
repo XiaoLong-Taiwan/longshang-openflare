@@ -85,6 +85,16 @@ func (s *gormLogStore) List(ctx context.Context, query model.OpenFlareAccessLogQ
 	var rows []analyticsmodel.NodeAccessLog
 	q := applyNodeAccessLogFilter(s.db.WithContext(ctx).Model(&analyticsmodel.NodeAccessLog{}), f)
 	q = q.Order(order)
+	if cursor := query.Cursor; cursor != nil {
+		f.Page = 0
+		if cursor.ID != 0 {
+			op := "<"
+			if normalizeSortDirection(f.SortOrder) == sortOrderAsc {
+				op = ">"
+			}
+			q = q.Where("(logged_at, id) "+op+" (?, ?)", logTimestamp(cursor.LoggedAt), cursor.ID)
+		}
+	}
 	// 对齐 CH ListNodeAccessLogs 的 0-based 分页：仅 PageSize>0 时 LIMIT/OFFSET（Page<0 归零），
 	// PageSize<=0 时与 CH 一致不加分页（返回全部匹配行）。
 	q = applyNodeAccessLogPagination(q, f)

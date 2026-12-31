@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/Rain-kl/OpenFlare/internal/model"
 	analyticsmodel "github.com/Rain-kl/OpenFlare/internal/model/analytics"
 )
@@ -76,83 +75,6 @@ ORDER BY bucket_epoch ASC, node_id ASC`, bucketExpr, analyticsmodel.NodeAccessLo
 	return out, rows.Err()
 }
 
-func queryCHMetricP95(
-	ctx context.Context,
-	conn driver.Conn,
-	table, clause string,
-	args []any,
-	bucketExpr, column string,
-	scale float64,
-) (*float64, map[int64]float64, map[string]float64, error) {
-	byBucket := make(map[int64]float64)
-	byNode := make(map[string]float64)
-	where := combineCHNodeAccessLogSQLClauses(clause, fmt.Sprintf("node_id != '' AND %s > 0", column))
-
-	var overallCnt uint64
-	var overallP95 float64
-	overallSQL := fmt.Sprintf(`
-SELECT count(), if(count() > 0, quantileTDigest(0.95)(toFloat64(%s)), 0.0)
-FROM %s
-WHERE %s`, column, table, where)
-	if err := conn.QueryRow(ctx, overallSQL, args...).Scan(&overallCnt, &overallP95); err != nil {
-		return nil, byBucket, byNode, fmt.Errorf("latency quantiles overall (%s): %w", column, err)
-	}
-	if overallCnt == 0 {
-		return nil, byBucket, byNode, nil
-	}
-	var overall *float64
-	if !math.IsNaN(overallP95) && !math.IsInf(overallP95, 0) {
-		v := overallP95 / scale
-		overall = &v
-	}
-
-	bucketSQL := fmt.Sprintf(`
-SELECT %s AS bucket_epoch, quantileTDigest(0.95)(toFloat64(%s)) AS p95
-FROM %s
-WHERE %s
-GROUP BY bucket_epoch`, bucketExpr, column, table, where)
-	bRows, err := conn.Query(ctx, bucketSQL, args...)
-	if err != nil {
-		return nil, byBucket, byNode, fmt.Errorf("latency quantiles by bucket (%s): %w", column, err)
-	}
-	defer func() { _ = bRows.Close() }()
-	for bRows.Next() {
-		var epoch int64
-		var p95 float64
-		if err := bRows.Scan(&epoch, &p95); err != nil {
-			return nil, byBucket, byNode, fmt.Errorf("scan latency quantile bucket (%s): %w", column, err)
-		}
-		if !math.IsNaN(p95) && !math.IsInf(p95, 0) {
-			byBucket[epoch] = p95 / scale
-		}
-	}
-	if err := bRows.Err(); err != nil {
-		return nil, byBucket, byNode, err
-	}
-
-	nodeSQL := fmt.Sprintf(`
-SELECT node_id, quantileTDigest(0.95)(toFloat64(%s)) AS p95
-FROM %s
-WHERE %s
-GROUP BY node_id`, column, table, where)
-	nRows, err := conn.Query(ctx, nodeSQL, args...)
-	if err != nil {
-		return nil, byBucket, byNode, fmt.Errorf("latency quantiles by node (%s): %w", column, err)
-	}
-	defer func() { _ = nRows.Close() }()
-	for nRows.Next() {
-		var nodeID string
-		var p95 float64
-		if err := nRows.Scan(&nodeID, &p95); err != nil {
-			return nil, byBucket, byNode, fmt.Errorf("scan latency quantile node (%s): %w", column, err)
-		}
-		if !math.IsNaN(p95) && !math.IsInf(p95, 0) {
-			byNode[nodeID] = p95 / scale
-		}
-	}
-	return overall, byBucket, byNode, nRows.Err()
-}
-
 func (s *clickhouseLogStore) LatencyQuantiles(ctx context.Context, query model.OpenFlareAccessLogQuery, bucketSeconds int64) (analyticsmodel.NodeAccessLogLatencyQuantiles, error) {
 	result := newLatencyQuantiles()
 	if bucketSeconds <= 0 {
@@ -163,19 +85,60 @@ func (s *clickhouseLogStore) LatencyQuantiles(ctx context.Context, query model.O
 		return result, err
 	}
 	clause, args := buildCHNodeAccessLogFilterClause(toNodeAccessLogFilter(query))
-	table := analyticsmodel.NodeAccessLog{}.TableName()
-	bucketExpr := chNodeAccessLogBucketEpochExpr(bucketSeconds)
+	sql := fmt.Sprintf(`
+SELECT node_id, %s AS bucket_epoch, grouping(node_id), grouping(bucket_epoch),
+       countIf(request_time_ms > 0), quantileTDigestIf(0.95)(toFloat64(request_time_ms), request_time_ms > 0),
+       countIf(tcp_rtt_us > 0), quantileTDigestIf(0.95)(toFloat64(tcp_rtt_us), tcp_rtt_us > 0),
+       countIf(origin_tcp_rtt_us > 0), quantileTDigestIf(0.95)(toFloat64(origin_tcp_rtt_us), origin_tcp_rtt_us > 0)
+FROM %s
+WHERE %s AND node_id != '' AND (request_time_ms > 0 OR tcp_rtt_us > 0 OR origin_tcp_rtt_us > 0)
+GROUP BY GROUPING SETS ((), (bucket_epoch), (node_id))
+SETTINGS group_by_use_nulls = 0`, chNodeAccessLogBucketEpochExpr(bucketSeconds), analyticsmodel.NodeAccessLog{}.TableName(), clause)
+	rows, err := conn.Query(ctx, sql, args...)
+	if err != nil {
+		return result, fmt.Errorf("query node latency quantiles: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
 
-	if result.Overall, result.ByBucket, result.ByNode, err = queryCHMetricP95(ctx, conn, table, clause, args, bucketExpr, "request_time_ms", 1.0); err != nil {
-		return result, err
+	metrics := [...]struct {
+		count    uint64
+		value    float64
+		scale    float64
+		overall  **float64
+		byBucket map[int64]float64
+		byNode   map[string]float64
+	}{
+		{scale: 1, overall: &result.Overall, byBucket: result.ByBucket, byNode: result.ByNode},
+		{scale: microsecondsPerMilli, overall: &result.EdgeRTTOverall, byBucket: result.EdgeRTTByBucket, byNode: result.EdgeRTTByNode},
+		{scale: microsecondsPerMilli, overall: &result.OriginRTTOverall, byBucket: result.OriginRTTByBucket, byNode: result.OriginRTTByNode},
 	}
-	if result.EdgeRTTOverall, result.EdgeRTTByBucket, result.EdgeRTTByNode, err = queryCHMetricP95(ctx, conn, table, clause, args, bucketExpr, "tcp_rtt_us", microsecondsPerMilli); err != nil {
-		return result, err
+	for rows.Next() {
+		var nodeID string
+		var bucketEpoch int64
+		var noNode, noBucket uint64
+		if err := rows.Scan(&nodeID, &bucketEpoch, &noNode, &noBucket,
+			&metrics[0].count, &metrics[0].value,
+			&metrics[1].count, &metrics[1].value,
+			&metrics[2].count, &metrics[2].value,
+		); err != nil {
+			return result, fmt.Errorf("scan node latency quantiles: %w", err)
+		}
+		for _, metric := range metrics {
+			if metric.count == 0 || math.IsNaN(metric.value) || math.IsInf(metric.value, 0) {
+				continue
+			}
+			value := metric.value / metric.scale
+			switch {
+			case noNode == 0:
+				metric.byNode[nodeID] = value
+			case noBucket == 0:
+				metric.byBucket[bucketEpoch] = value
+			default:
+				*metric.overall = &value
+			}
+		}
 	}
-	if result.OriginRTTOverall, result.OriginRTTByBucket, result.OriginRTTByNode, err = queryCHMetricP95(ctx, conn, table, clause, args, bucketExpr, "origin_tcp_rtt_us", microsecondsPerMilli); err != nil {
-		return result, err
-	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *clickhouseLogStore) NodeMetricBuckets(ctx context.Context, nodeIDs []string, since, until time.Time, bucketSeconds int64) ([]analyticsmodel.NodeMetricPerformanceBucket, error) {

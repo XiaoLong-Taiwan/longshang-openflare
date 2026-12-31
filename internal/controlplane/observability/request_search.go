@@ -17,6 +17,7 @@ import (
 
 // RequestPage counts requests, not security events.
 type RequestPage struct {
+	HasMore     bool
 	Trend       []m.NodeAccessLogIPTrend
 	StepSeconds int64
 	Rows        []*model.OpenFlareAccessLog
@@ -50,18 +51,30 @@ func SearchRequests(ctx context.Context, q model.OpenFlareAccessLogQuery, eventI
 		const uniqueLimit = 2
 		q.PageSize = uniqueLimit
 	}
-	rows, err := st.AccessLogs.List(ctx, q)
+	readQuery := q
+	if q.Cursor != nil && q.RequestID == "" {
+		readQuery.PageSize++
+	}
+	rows, err := st.AccessLogs.List(ctx, readQuery)
 	if err != nil {
 		return result, err
 	}
 	if q.RequestID != "" {
 		return exactRequestPage(rows, eventID)
 	}
-	result.Total, result.IPs, _, err = st.AccessLogs.Count(ctx, q)
-	if err != nil {
-		return RequestPage{}, err
+	if q.Cursor != nil && len(rows) > q.PageSize {
+		rows, result.HasMore = rows[:q.PageSize], true
 	}
-	if withTrend {
+	if q.Cursor == nil || q.Cursor.ID == 0 {
+		result.Total, result.IPs, _, err = st.AccessLogs.Count(ctx, q)
+		if err != nil {
+			return RequestPage{}, err
+		}
+		if q.Cursor == nil {
+			result.HasMore = int64(q.Page+1)*int64(q.PageSize) < result.Total
+		}
+	}
+	if withTrend && (q.Cursor == nil || q.Cursor.ID == 0) {
 		result.StepSeconds = requestTrendStep(q)
 		result.Trend, err = st.AccessLogs.IPTrend(ctx, q, result.StepSeconds)
 		if err != nil {

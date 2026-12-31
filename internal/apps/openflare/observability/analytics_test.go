@@ -45,12 +45,14 @@ func TestAccessLogOverviewShowsArchiveSeparately(t *testing.T) {
 		LastLoggedAt: day.Add(time.Hour), RequestCount: 5, BytesSent: 42,
 	}).Error)
 	require.NoError(t, gdb.Create(&analyticsmodel.NodeAccessLog{
-		ID: 1, NodeID: "n1", Host: "a.example", RemoteAddr: "192.0.2.1", LoggedAt: now.Add(-time.Hour),
+		ID: 1, NodeID: "n1", Host: "a.example", Path: "/home", RemoteAddr: "192.0.2.1", LoggedAt: now.Add(-time.Hour),
 	}).Error)
 
 	view, err := GetAccessLogOverview(ctx, AccessLogOverviewQuery{Hours: 24 * 15, Host: "a.example"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, view.Summary.TotalRequests)
+	require.Equal(t, []DistributionItem{{Key: "/home", Value: 1}}, view.TopPaths)
+	require.Equal(t, []DistributionItem{{Key: "192.0.2.1", Value: 1}}, view.TopIPs)
 	require.Equal(t, []analyticsmodel.NodeAccessLogArchiveDay{{DayStart: day, RequestCount: 5, UniqueIPCount: 1, BytesSent: 42}}, view.ArchivedDays)
 
 	view, err = GetAccessLogOverview(ctx, AccessLogOverviewQuery{Hours: 24 * 15, Host: "b.example"})

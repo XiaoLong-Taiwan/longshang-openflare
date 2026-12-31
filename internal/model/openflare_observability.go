@@ -119,8 +119,15 @@ func (OpenFlareHealthEvent) TableName() string {
 	return "of_node_health_events"
 }
 
+// AccessLogCursor advances through a chronological page. ID zero starts the first page.
+type AccessLogCursor struct {
+	LoggedAt time.Time
+	ID       uint64
+}
+
 // OpenFlareAccessLogQuery filters access log list queries.
 type OpenFlareAccessLogQuery struct {
+	Cursor *AccessLogCursor `json:"-"`
 	// RemoteAddrRange intersects all other filters; nil preserves prior matching semantics.
 	RemoteAddrRange    *netip.Prefix `json:"-"`
 	ExactHost          string

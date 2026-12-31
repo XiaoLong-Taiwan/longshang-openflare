@@ -102,6 +102,15 @@ func SiteTrafficAccessLogs(ctx context.Context, query model.OpenFlareAccessLogQu
 	return s.AccessLogs.SiteTraffic(ctx, query, bindings)
 }
 
+// AccessLogOverviewValueCounts reads the dashboard rankings with one filtered scan.
+func AccessLogOverviewValueCounts(ctx context.Context, query model.OpenFlareAccessLogQuery, topLimit, uaLimit int) (map[string][]analyticsmodel.OpenFlareAccessLogValueCount, error) {
+	s, err := logstore.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.AccessLogs.OverviewValueCounts(ctx, query, topLimit, uaLimit)
+}
+
 // ValueCountsAccessLogs groups logs by status_code, host, path, remote_addr, or user_agent.
 func ValueCountsAccessLogs(ctx context.Context, query model.OpenFlareAccessLogQuery, column string, limit int) ([]analyticsmodel.OpenFlareAccessLogValueCount, error) {
 	s, err := logstore.Active(ctx)

@@ -112,7 +112,11 @@ func TestCHFleetObservabilityQueries(t *testing.T) {
 	_, err = s.NodeMetricBuckets(ctx, []string{"edge-a"}, since, until, 3600)
 	require.NoError(t, err)
 
-	require.Len(t, mock.queries, 2)
+	_, err = s.LatencyQuantiles(ctx, q, 3600)
+	require.NoError(t, err)
+	require.Len(t, mock.queries, 3)
+	assert.Contains(t, mock.queries[2], "GROUP BY GROUPING SETS ((), (bucket_epoch), (node_id))")
+	assert.Contains(t, mock.queries[2], "quantileTDigestIf(0.95)(toFloat64(origin_tcp_rtt_us), origin_tcp_rtt_us > 0)")
 	assert.Contains(t, mock.queries[0], "GROUP BY node_id, bucket_epoch")
 	assert.Contains(t, mock.queries[0], "request_time_ms > 0")
 	assert.Contains(t, mock.queries[0], "origin_tcp_rtt_us > 0")
