@@ -1,4 +1,4 @@
-use super::{ProxyService, RequestLogContext, compute_paths};
+use super::{compute_paths, ProxyService, RequestLogContext};
 use crate::control::compute_routing::{
     PATH_KIND_EDGE_INGRESS, PATH_KIND_EDGE_MESH, PATH_KIND_LOCAL_UNIX,
 };
@@ -6,14 +6,17 @@ use crate::protocol::config::OriginTimeouts;
 use crate::runtime::performance::{AppliedPolicy, SitePerformance};
 use anyhow::Result as AnyhowResult;
 use http::Uri;
-use pingora::{Error, Result, protocols::tls::ALPN, proxy::Session, upstreams::peer::HttpPeer};
+use lru::LruCache;
+use pingora::{protocols::tls::ALPN, proxy::Session, upstreams::peer::HttpPeer, Error, Result};
 use pingora_error::ErrorType::{HTTPStatus, InternalError};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    io,
     net::{IpAddr, SocketAddr},
+    num::NonZeroUsize,
     path::PathBuf,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::{Position, Url};
 
@@ -23,6 +26,98 @@ const PEER_GROUP_VALUE_MASK: u64 = !(WEBSOCKET_PEER_GROUP_BIT | SITE_TIMEOUT_PEE
 const COMPUTE_DEPLOYMENT_HEADER: &str = "x-openflare-compute-deployment";
 const COMPUTE_GRANT_HEADER: &str = "x-openflare-compute-grant";
 const COMPUTE_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
+
+const MAX_ORIGIN_HOSTS: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
+const MAX_ORIGIN_ADDRESSES: usize = 4;
+const ORIGIN_DNS_TTL: Duration = Duration::from_secs(15);
+const ORIGIN_DNS_ERROR_TTL: Duration = Duration::from_secs(1);
+const ORIGIN_DNS_TIMEOUT: Duration = Duration::from_secs(2);
+
+type Resolution = std::result::Result<Arc<[IpAddr]>, Arc<io::Error>>;
+type ResolutionSlot = Arc<tokio::sync::Mutex<Option<(Instant, Resolution)>>>;
+
+pub(super) struct OriginResolver(Mutex<LruCache<String, ResolutionSlot>>);
+
+impl Default for OriginResolver {
+    fn default() -> Self {
+        Self(Mutex::new(LruCache::new(MAX_ORIGIN_HOSTS)))
+    }
+}
+
+impl OriginResolver {
+    async fn resolve(&self, host: &str) -> Resolution {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(Arc::from([ip]));
+        }
+        let slot = {
+            let mut entries = self.0.lock().expect("origin DNS cache");
+            if let Some(slot) = entries.get(host) {
+                slot.clone()
+            } else {
+                let slot = Arc::new(tokio::sync::Mutex::new(None));
+                entries.put(host.to_owned(), slot.clone());
+                slot
+            }
+        };
+        // Only one in-flight lookup per hostname. The LRU lock is released before DNS.
+        let mut cached = slot.lock().await;
+        if let Some((expires, result)) = &*cached {
+            if Instant::now() < *expires {
+                return result.clone();
+            }
+        }
+
+        let result: Resolution = match tokio::time::timeout(
+            ORIGIN_DNS_TIMEOUT,
+            tokio::net::lookup_host((host, 0)),
+        )
+        .await
+        {
+            Ok(Ok(addresses)) => {
+                let mut addresses = addresses.map(|addr| addr.ip());
+                if let Some(first) = addresses.next() {
+                    let mut selected = vec![first];
+                    let mut alternate = None;
+                    for address in addresses {
+                        if address.is_ipv4() != first.is_ipv4() && alternate.is_none() {
+                            alternate = Some(address);
+                        } else if selected.len() < MAX_ORIGIN_ADDRESSES
+                            && !selected.contains(&address)
+                            && alternate != Some(address)
+                        {
+                            selected.push(address);
+                        }
+                        if selected.len() == MAX_ORIGIN_ADDRESSES && alternate.is_some() {
+                            break;
+                        }
+                    }
+                    if let Some(address) = alternate {
+                        selected.insert(1, address);
+                        selected.truncate(MAX_ORIGIN_ADDRESSES);
+                    }
+                    Ok(Arc::from(selected))
+                } else {
+                    Err(Arc::new(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "origin has no addresses",
+                    )))
+                }
+            }
+            Ok(Err(error)) => Err(Arc::new(error)),
+            Err(_) => Err(Arc::new(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "origin DNS lookup timed out",
+            ))),
+        };
+        let ttl = if result.is_ok() {
+            ORIGIN_DNS_TTL
+        } else {
+            ORIGIN_DNS_ERROR_TTL
+        };
+        *cached = Some((Instant::now() + ttl, result.clone()));
+        result
+    }
+}
 
 fn is_websocket_upgrade_header(req: &pingora_http::RequestHeader) -> bool {
     req.version == http::Version::HTTP_11
@@ -86,7 +181,14 @@ fn apply_peer_policy(
 }
 
 impl RequestLogContext {
+    fn has_origin_address(&self) -> bool {
+        self.origin_address_index < self.origin_addresses.len()
+    }
+
     pub(super) fn origin_attempts_exhausted(&self) -> bool {
+        if self.has_origin_address() {
+            return false;
+        }
         self.request_policy
             .as_deref()
             .or_else(|| {
@@ -138,9 +240,15 @@ impl ProxyService {
             .and_then(|s| s.max_retries)
             .map_or(count, |limit| count.min(limit));
         let mut last_error = None;
-        while ctx.upstream_index < attempts {
-            let index = ctx.upstream_start.wrapping_add(ctx.upstream_index) % count;
-            ctx.upstream_index += 1;
+        while ctx.upstream_index < attempts || ctx.origin_address_index < ctx.origin_addresses.len()
+        {
+            let resolving = ctx.origin_address_index >= ctx.origin_addresses.len();
+            let attempt = if resolving {
+                ctx.upstream_index
+            } else {
+                ctx.upstream_index - 1
+            };
+            let index = ctx.upstream_start.wrapping_add(attempt) % count;
             let upstream = if let Some(target) = pages_target {
                 target
             } else {
@@ -150,42 +258,50 @@ impl ProxyService {
             };
             let (host, port) = upstream_address(upstream)
                 .map_err(|error| Error::because(InternalError, "invalid upstream", error))?;
-            match tokio::net::lookup_host((host, port)).await {
-                Ok(mut addresses) => {
-                    if let Some(address) = addresses.next() {
-                        let tls = upstream.scheme() == "https";
-                        let sni = if route.is_pages() {
-                            host
-                        } else if !route.origin_host.is_empty() {
-                            route
-                                .origin_host
-                                .split(':')
-                                .next()
-                                .unwrap_or(&route.origin_host)
-                        } else if tls && host.parse::<IpAddr>().is_ok() {
-                            ctx.host.as_str()
-                        } else {
-                            host
-                        };
-                        return Ok(Self::configure_peer(
-                            address,
-                            tls,
-                            sni.to_owned(),
-                            performance,
-                            site,
-                            route.origin_timeouts,
-                            websocket_upgrade,
-                        ));
+            if resolving {
+                ctx.upstream_index += 1;
+                match self.origin_resolver.resolve(host).await {
+                    Ok(addresses) => {
+                        ctx.origin_addresses = addresses;
+                        ctx.origin_address_index = 0;
+                    }
+                    Err(error) => {
+                        last_error = Some(error);
+                        continue;
                     }
                 }
-                Err(error) => last_error = Some(error),
+            }
+            let address = SocketAddr::new(ctx.origin_addresses[ctx.origin_address_index], port);
+            ctx.origin_address_index += 1;
+            let tls = upstream.scheme() == "https";
+            let sni = if route.is_pages() {
+                host
+            } else if !route.origin_host.is_empty() {
+                route
+                    .origin_host
+                    .split(':')
+                    .next()
+                    .unwrap_or(&route.origin_host)
+            } else if tls && host.parse::<IpAddr>().is_ok() {
+                ctx.host.as_str()
+            } else {
+                host
             };
+            return Ok(Self::configure_peer(
+                address,
+                tls,
+                sni.to_owned(),
+                performance,
+                site,
+                route.origin_timeouts,
+                websocket_upgrade,
+            ));
         }
         if let Some(error) = last_error {
             return Err(Error::because(
                 HTTPStatus(502),
                 "failed to resolve upstream",
-                error,
+                io::Error::new(error.kind(), error.to_string()),
             ));
         }
         Err(Error::explain(
@@ -533,7 +649,8 @@ impl ProxyService {
             if route.is_tunnel() {
                 ctx.upstream_index < ctx.tunnel_relays.len()
             } else {
-                !route.is_pages() && ctx.upstream_index < route.upstreams.len()
+                ctx.has_origin_address()
+                    || (!route.is_pages() && ctx.upstream_index < route.upstreams.len())
             }
         });
         if ctx.using_tunnel_attachment {
@@ -794,6 +911,17 @@ mod tests {
     use pingora::upstreams::peer::Peer;
     use pingora_http::RequestHeader;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn reuses_resolution_within_the_same_host_cache_window() {
+        let resolver = OriginResolver::default();
+        let (first, second) =
+            tokio::join!(resolver.resolve("localhost"), resolver.resolve("localhost"));
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        let literal = resolver.resolve("127.0.0.1").await.unwrap();
+        assert_eq!(literal.as_ref(), &["127.0.0.1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(resolver.0.lock().unwrap().len(), 1);
+    }
 
     fn test_addr() -> SocketAddr {
         "127.0.0.1:443".parse().unwrap()

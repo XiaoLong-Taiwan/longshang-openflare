@@ -56,6 +56,8 @@ pub struct RequestLogContext {
     transfer_installed: bool,
     transfer: Option<Arc<prebuffer::Transfer>>,
     upstream_index: usize,
+    origin_addresses: Arc<[std::net::IpAddr]>,
+    origin_address_index: usize,
     upstream_start: usize,
     tunnel_relays: Vec<TunnelEdgeRelayEndpoint>,
     using_tunnel_attachment: bool,
@@ -104,6 +106,8 @@ impl Default for RequestLogContext {
             transfer_installed: false,
             transfer: None,
             upstream_index: 0,
+            origin_addresses: Arc::from([]),
+            origin_address_index: 0,
             upstream_start: 0,
             tunnel_relays: Vec::new(),
             using_tunnel_attachment: false,
@@ -213,6 +217,7 @@ pub struct DataPlaneState {
 
 pub struct ProxyService {
     cache: cache::EdgeCache,
+    origin_resolver: upstream::OriginResolver,
     state: SnapshotStore,
     rate_limiter: RateLimiter,
     login_limiter: RateLimiter,
