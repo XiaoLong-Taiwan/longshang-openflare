@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { useLocale, useTimeZone, useTranslations } from 'next-intl';
 import { formatDateTime, formatNumber } from '@/i18n/format';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +78,7 @@ describe('AppIntlProvider (static export locale resolution)', () => {
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
-  it('applies Russian cookies before showing the hydrated English page', () => {
+  it('applies Russian cookies before showing the hydrated English page', async () => {
     document.cookie = 'NEXT_LOCALE=ru; Path=/';
     new Function(createLocaleBootstrapScript('en'))();
     expect(document.documentElement.hasAttribute('data-locale-pending')).toBe(
@@ -89,14 +89,17 @@ describe('AppIntlProvider (static export locale resolution)', () => {
         <Probe />
       </AppIntlProvider>,
     );
-    expect(screen.getByText(ruMessages.common.save)).toBeInTheDocument();
+    await waitFor(() => expect(document.documentElement.lang).toBe('ru'));
+    expect(screen.getByRole('button')).toHaveTextContent(
+      ruMessages.common.save,
+    );
     expect(document.documentElement.lang).toBe('ru');
     expect(document.documentElement.hasAttribute('data-locale-pending')).toBe(
       false,
     );
   });
 
-  it('recognizes Russian browser variants when there is no preference', () => {
+  it('recognizes Russian browser variants when there is no preference', async () => {
     Object.defineProperty(navigator, 'languages', {
       value: ['ru-RU', 'en-US'],
       configurable: true,
@@ -106,11 +109,14 @@ describe('AppIntlProvider (static export locale resolution)', () => {
         <Probe />
       </AppIntlProvider>,
     );
-    expect(screen.getByText(ruMessages.common.save)).toBeInTheDocument();
+    await waitFor(() => expect(document.documentElement.lang).toBe('ru'));
+    expect(screen.getByRole('button')).toHaveTextContent(
+      ruMessages.common.save,
+    );
     expect(document.documentElement.lang).toBe('ru');
   });
 
-  it('formats existing data in the browser time zone on the first localized render', () => {
+  it('formats existing data in the browser time zone on the first localized render', async () => {
     const options = Intl.DateTimeFormat().resolvedOptions();
     vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
       ...options,
@@ -123,8 +129,10 @@ describe('AppIntlProvider (static export locale resolution)', () => {
         <FormattingProbe />
       </AppIntlProvider>,
     );
-    expect(screen.getByTestId('formats').textContent).toBe(
-      'ru|America/New_York|1\u00a0234,5|14.01.2026, 19:00',
+    await waitFor(() =>
+      expect(screen.getByTestId('formats').textContent).toBe(
+        'ru|America/New_York|1\u00a0234,5|14.01.2026, 19:00',
+      ),
     );
   });
 
