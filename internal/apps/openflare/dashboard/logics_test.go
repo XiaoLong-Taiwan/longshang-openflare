@@ -29,12 +29,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func clearOverviewCache() {
-	overviewCache.mu.Lock()
-	defer overviewCache.mu.Unlock()
-	overviewCache.entries = nil
-}
-
 func setupDashboardTestDB(t *testing.T) func() {
 	t.Helper()
 	testdb.OpenMigratedSQLite(t)

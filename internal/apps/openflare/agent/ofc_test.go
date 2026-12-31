@@ -22,12 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func resetMeshSnapshotCache() {
-	meshSnapshotCache.mu.Lock()
-	defer meshSnapshotCache.mu.Unlock()
-	clear(meshSnapshotCache.entries)
-}
-
 func signedPeerAd(t *testing.T, id string, port uint16, links ...protocol.OFCLinkObservation) *protocol.OFCPeerAdvertisement {
 	t.Helper()
 	now := time.Now().UTC()
