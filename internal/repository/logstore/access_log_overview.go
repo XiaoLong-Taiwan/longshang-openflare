@@ -18,7 +18,13 @@ type overviewRank struct {
 	Count     int64
 }
 
-var overviewDimensions = [...]string{"path", "host", "remote_addr", "status_code", "user_agent"}
+var overviewDimensions = [...]string{
+	nodeAccessLogColumnPath,
+	nodeAccessLogColumnHost,
+	nodeAccessLogColumnRemoteAddr,
+	nodeAccessLogColumnStatusCode,
+	nodeAccessLogColumnUserAgent,
+}
 
 // Materialize SQLite's filtered projection once. Engines with grouping sets
 // aggregate the same projection without copying the raw rows to a temp table.
@@ -69,7 +75,7 @@ func (s *gormLogStore) OverviewValueCounts(ctx context.Context, query model.Open
 				dimension, dimension, dimension, dimension,
 			))
 			limit := topLimit
-			if dimension == "user_agent" {
+			if dimension == nodeAccessLogColumnUserAgent {
 				limit = uaLimit
 			}
 			args = append(args, limit)

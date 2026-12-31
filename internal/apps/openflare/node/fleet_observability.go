@@ -884,15 +884,9 @@ func extractNodeAccessStats(
 	if nAcc.req > 0 {
 		out.successRate = fleetFloatPtr((float64(nAcc.req-nAcc.s5xx) / float64(nAcc.req)) * percentFactor)
 	}
-	if nAcc.latCount > 0 {
-		out.avgLat = fleetFloatPtr(nAcc.latSum / float64(nAcc.latCount))
-	}
-	if nAcc.rttCount > 0 {
-		out.avgRTT = fleetFloatPtr((nAcc.rttSum / float64(nAcc.rttCount)) / usPerMs)
-	}
-	if nAcc.originRTTCount > 0 {
-		out.avgOriginRTT = fleetFloatPtr((nAcc.originRTTSum / float64(nAcc.originRTTCount)) / usPerMs)
-	}
+	out.avgLat = fleetAverage(nAcc.latSum, nAcc.latCount, 1)
+	out.avgRTT = fleetAverage(nAcc.rttSum, nAcc.rttCount, usPerMs)
+	out.avgOriginRTT = fleetAverage(nAcc.originRTTSum, nAcc.originRTTCount, usPerMs)
 	return out
 }
 
@@ -913,15 +907,9 @@ func populateFleetTrends(view *FleetObservabilityView, in *fleetInputs) {
 				pt.Error5xxPercent = fleetFloatPtr((float64(acc.s5xx) / float64(acc.req)) * percentFactor)
 				pt.Error4xxPercent = fleetFloatPtr((float64(acc.s4xx) / float64(acc.req)) * percentFactor)
 			}
-			if acc.latCount > 0 {
-				pt.AvgRequestTimeMs = fleetFloatPtr(acc.latSum / float64(acc.latCount))
-			}
-			if acc.rttCount > 0 {
-				pt.AvgTCPRTTMs = fleetFloatPtr((acc.rttSum / float64(acc.rttCount)) / usPerMs)
-			}
-			if acc.originRTTCount > 0 {
-				pt.AvgOriginTCPRTTMs = fleetFloatPtr((acc.originRTTSum / float64(acc.originRTTCount)) / usPerMs)
-			}
+			pt.AvgRequestTimeMs = fleetAverage(acc.latSum, acc.latCount, 1)
+			pt.AvgTCPRTTMs = fleetAverage(acc.rttSum, acc.rttCount, usPerMs)
+			pt.AvgOriginTCPRTTMs = fleetAverage(acc.originRTTSum, acc.originRTTCount, usPerMs)
 		}
 		if p95, ok := in.quantiles.ByBucket[epoch]; ok {
 			pt.P95RequestTimeMs = fleetFloatPtr(p95)
@@ -956,15 +944,9 @@ func finalizeFleetSummary(summary *FleetObservabilitySummary, in *fleetInputs, a
 	if summary.TotalRequests > 0 {
 		summary.SuccessRatePercent = fleetFloatPtr((float64(summary.TotalRequests-summary.Status5xxCount) / float64(summary.TotalRequests)) * percentFactor)
 	}
-	if acc.latCount > 0 {
-		summary.AvgRequestTimeMs = fleetFloatPtr(acc.latSum / float64(acc.latCount))
-	}
-	if acc.rttCount > 0 {
-		summary.AvgTCPRTTMs = fleetFloatPtr((acc.rttSum / float64(acc.rttCount)) / usPerMs)
-	}
-	if acc.originRTTCount > 0 {
-		summary.AvgOriginTCPRTTMs = fleetFloatPtr((acc.originRTTSum / float64(acc.originRTTCount)) / usPerMs)
-	}
+	summary.AvgRequestTimeMs = fleetAverage(acc.latSum, acc.latCount, 1)
+	summary.AvgTCPRTTMs = fleetAverage(acc.rttSum, acc.rttCount, usPerMs)
+	summary.AvgOriginTCPRTTMs = fleetAverage(acc.originRTTSum, acc.originRTTCount, usPerMs)
 	if in.geoFilter == "" {
 		if in.quantiles.Overall != nil {
 			summary.P95RequestTimeMs = fleetFloatPtr(*in.quantiles.Overall)
@@ -985,6 +967,13 @@ func finalizeFleetSummary(summary *FleetObservabilitySummary, in *fleetInputs, a
 	if acc.diskCount > 0 {
 		summary.AvgStoragePercent = fleetFloatPtr(acc.diskSum / float64(acc.diskCount))
 	}
+}
+
+func fleetAverage(sum float64, count int64, unitsPerValue float64) *float64 {
+	if count <= 0 {
+		return nil
+	}
+	return fleetFloatPtr((sum / float64(count)) / unitsPerValue)
 }
 
 func fleetFloatPtr(v float64) *float64 {
@@ -1080,9 +1069,7 @@ func classifyFleetNodeHealth(
 			issues = append(issues, "error_rate_warning")
 		}
 	}
-	edgeRTTHigh := edgeRTTCount >= fleetMinRequestsForRate && edgeRTT != nil && *edgeRTT > fleetLatencyWarnMs
-	originRTTHigh := originRTTCount >= fleetMinRequestsForRate && originRTT != nil && *originRTT > fleetLatencyWarnMs
-	if edgeRTTHigh || originRTTHigh {
+	if fleetRTTHigh(edgeRTT, edgeRTTCount) || fleetRTTHigh(originRTT, originRTTCount) {
 		isWarn = true
 		issues = append(issues, "latency_high")
 	}
@@ -1093,6 +1080,10 @@ func classifyFleetNodeHealth(
 		return fleetHealthWarning, issues
 	}
 	return fleetHealthHealthy, issues
+}
+
+func fleetRTTHigh(rtt *float64, count int64) bool {
+	return count >= fleetMinRequestsForRate && rtt != nil && *rtt > fleetLatencyWarnMs
 }
 
 func evalThresholdTag(val *float64, critTag, warnTag string) (bool, bool, string) {
