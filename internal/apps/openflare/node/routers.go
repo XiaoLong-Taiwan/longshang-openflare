@@ -131,6 +131,47 @@ func UpdateNodeHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, response.OK(view))
 }
 
+type claimNodeInput struct {
+	ExpectedUsername string `json:"expected_username" binding:"required"`
+}
+
+// ClaimNodeHandler assigns one unowned node to the signed-in administrator.
+// @Summary 认领未归属节点
+// @Accept json
+// @Param body body claimNodeInput true "确认时显示的管理员用户名"
+// @Description 将未归属节点分配给当前登录的管理员，保留原有节点 ID、接入令牌和配置。
+// @Tags openflare-node
+// @Produce json
+// @Security SessionCookie
+// @Param id path int true "节点 ID"
+// @Success 200 {object} response.Any "认领成功"
+// @Failure 400 {object} response.Any "节点 ID 或确认参数无效"
+// @Failure 401 {object} response.Any "未登录"
+// @Failure 403 {object} response.Any "需要使用控制台会话"
+// @Failure 404 {object} response.Any "无权限或节点不存在"
+// @Failure 409 {object} response.Any "登录账号已变更、节点已有归属或监听端口冲突"
+// @Failure 500 {object} response.Any "内部错误"
+// @Router /api/v1/d/nodes/{id}/claim [post]
+func ClaimNodeHandler(c *gin.Context) {
+	id, ok := httpx.IDParam(c)
+	if !ok {
+		return
+	}
+	var input claimNodeInput
+	if !httpx.BindJSON(c, &input) {
+		return
+	}
+	userID, ok := oauth.CurrentUserID(c)
+	if !ok {
+		response.AbortNotFound(c, errNodeNotFound)
+		return
+	}
+	if handleLogicError(c, claimNode(c.Request.Context(), userID, id, input.ExpectedUsername)) {
+		return
+	}
+	c.JSON(http.StatusOK, response.OKNil())
+}
+
 type tunnelIngressInput struct {
 	Port *uint16 `json:"port" binding:"required"`
 }

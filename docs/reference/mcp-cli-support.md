@@ -165,6 +165,7 @@ OpenFlare 控制面包含 16 个功能域。精简设计遵循**高频聚焦聚�
 | `openflare_exec_get`<br/>`GET /exec/tasks/{task_id}` | 已合并 → `openflare_exec_list` | `exec:read` · read<br/>原 CLI: `openflare exec get` | 合并至 `openflare_exec_list`（传 `task_id` 轮询单任务输出） |
 | `openflare_exec_list`<br/>`GET /exec/tasks` | **MCP + CLI** | `exec:read` · read<br/>`exec list` | 列出远程执行任务，或传 `task_id` 轮询单任务明细输出（已吸收 `exec_get`） |
 | `openflare_exec_run`<br/>`POST /exec` | **MCP + CLI** | `exec:write` · write<br/>`exec run` | 必填 `clients`, `command`；Create a remote execution task and dispatch the shell command over WebSocket to the selected online edge nodes. Poll completion with openflare_exec_get using the returned task_id. Pass node_id values from openflare_node_list in clients. |
+| `POST /api/v1/d/nodes/{id}/claim` | 保留在 Web 控制台 | 仅管理员登录会话 | 节点归属决定互联和分发范围，须由目标管理员确认。只允许认领未归属节点。 |
 | `openflare_node_agent_release`<br/>`GET /nodes/{node_record_id}/agent-release` | 已移除（归还控制台） | `nodes:read` · read<br/>原 CLI: `openflare node agent-release` | 仅用于查询安装包元数据，直接控制通过 `node control (agent_update)` 完成 |
 | `openflare_node_agent_update`<br/>`POST /nodes/{node_record_id}/agent-update` | 已合并 → `openflare_node_control` | `nodes:write` · write<br/>原 CLI: `openflare node agent-update` | 合并至 `openflare_node_control`（`action=agent_update`） |
 | `openflare_node_cert_deliveries`<br/>`GET /nodes/{node_record_id}/certificate-deliveries` | 已移除（归还控制台） | `nodes:read` · read<br/>原 CLI: `openflare node cert-deliveries` | 底层证书投递审计细节回归控制台排障视图 |

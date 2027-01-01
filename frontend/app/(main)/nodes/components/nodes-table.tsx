@@ -1,6 +1,6 @@
 'use client';
 
-import { Eye, Pencil, Trash2 } from 'lucide-react';
+import { Eye, Pencil, Trash2, UserRoundPlus } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 import { Sensitive } from '@/components/common';
@@ -43,6 +43,7 @@ type NodeActionsProps = {
   deletingId: number | null;
   actionsDisabled?: boolean;
   onEdit: (node: NodeItem) => void;
+  onClaim: (id: number) => void;
   onDelete: (node: NodeItem) => void;
 };
 
@@ -51,6 +52,7 @@ function NodeActions({
   deletingId,
   actionsDisabled,
   onEdit,
+  onClaim,
   onDelete,
 }: NodeActionsProps & { node: NodeItem }) {
   const t = useTranslations('nodes');
@@ -68,6 +70,15 @@ function NodeActions({
         disabled={actionsDisabled}
         onClick={() => onEdit(node)}
       />
+      {node.owner_user_id === '0' && (
+        <ListActionButton
+          icon={UserRoundPlus}
+          label={t('claim')}
+          data-testid={`node-claim-${node.id}`}
+          disabled={actionsDisabled}
+          onClick={() => onClaim(node.id)}
+        />
+      )}
       <ListActionButton
         icon={Trash2}
         label={t('delete')}
@@ -287,10 +298,16 @@ export function NodesTable({
 }: { nodes: NodeItem[]; view: NodeListView } & NodeActionsProps) {
   const t = useTranslations('nodes');
   if (view === 'grid') return <NodeCards nodes={nodes} {...actions} />;
+  const hasUnowned = nodes.some((node) => node.owner_user_id === '0');
 
   return (
     <div aria-busy={actions.actionsDisabled}>
-      <Table className='min-w-[60.25rem] table-fixed border-separate border-spacing-y-2'>
+      <Table
+        className={cn(
+          'table-fixed border-separate border-spacing-y-2',
+          hasUnowned ? 'min-w-[68rem]' : 'min-w-[60.25rem]',
+        )}
+      >
         <colgroup>
           <col />
           <col className='w-28' />
@@ -300,7 +317,7 @@ export function NodesTable({
           <col className='w-20' />
           <col className='w-24' />
           <col className='w-37' />
-          <col className='w-24' />
+          <col className={hasUnowned ? 'w-30' : 'w-24'} />
         </colgroup>
         <TableHeader>
           <TableRow className='hover:bg-transparent [&>th]:h-8 [&>th]:text-xs [&>th]:whitespace-normal [&>th]:text-muted-foreground [&>th:first-child]:pl-3'>

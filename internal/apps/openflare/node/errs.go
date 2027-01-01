@@ -24,6 +24,8 @@ const (
 	errNodeGeoLatitudeInvalid        = "Latitude must be between -90 and 90"
 	errNodeGeoLongitudeInvalid       = "Longitude must be between -180 and 180"
 	errNodeIDConflict                = "node identifier conflict; please try again"
+	errNodeAlreadyOwned              = "nodeAlreadyOwned"
+	errNodeClaimAccountChanged       = "nodeClaimAccountChanged"
 	errNodeNotFound                  = "node was not found"
 	errNodeForceSyncFailed           = "node is offline or the synchronization command could not be sent over WebSocket"
 	errNoActiveConfigVersion         = "no active configuration version"

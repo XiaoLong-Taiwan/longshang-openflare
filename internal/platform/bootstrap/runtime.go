@@ -61,6 +61,9 @@ func initSharedSubsystems(ctx context.Context) {
 }
 
 func initAPISubsystems(ctx context.Context) {
+	if err := node.RepairNodeOwners(ctx); err != nil {
+		logger.ErrorF(ctx, "[Bootstrap] failed to assign unowned nodes: %v", err)
+	}
 	websocket.SetPingResultHandler(ping.RecordResult)
 	websocket.SetPingScheduleReloadHandler(ping.ReloadSchedule)
 	websocket.SetNetProbeResultHandler(nettools.HandleNetProbeResult)

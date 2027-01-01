@@ -25,7 +25,6 @@ const (
 	tunnelEdgeFreshness  = time.Minute
 	tunnelEdgeNodeType   = "edge_node"
 	tunnelEdgeEngine     = "pingora"
-	tunnelTransportUDP   = "udp"
 )
 
 func edgeTunnelKeys(node *cpnode.OpenFlareNode) (string, string, error) {
@@ -61,17 +60,13 @@ func DescribeEdgeTunnelIngress(ctx context.Context, node *cpnode.OpenFlareNode) 
 	if err != nil {
 		return nil, err
 	}
-	type listener struct {
-		protocol string
-		port     int
-	}
-	used := map[listener]bool{{cptunnel.TunnelTransportTCP, int(node.TunnelIngressPort)}: true}
-	if node.OFCPeerListenPort != 0 {
-		used[listener{tunnelTransportUDP, int(node.OFCPeerListenPort)}] = true
+	used := make(map[cptunnel.EdgeListener]bool)
+	for _, port := range cptunnel.EdgeListeners(node) {
+		used[port] = true
 	}
 	for i := range l4 {
 		svc := &l4[i]
-		key := listener{svc.ServiceType, svc.ListenPort}
+		key := cptunnel.EdgeListener{Protocol: svc.ServiceType, Port: svc.ListenPort}
 		if used[key] {
 			logger.ErrorF(ctx, "[Tunnel] edge L4 service port conflict skipped: node=%s tunnel_id=%d service_id=%d service_type=%s listen_port=%d",
 				node.NodeID, svc.TunnelID, svc.ID, svc.ServiceType, svc.ListenPort)

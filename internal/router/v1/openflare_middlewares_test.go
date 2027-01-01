@@ -119,6 +119,23 @@ func TestRequestDetailRejectsAdminToken(t *testing.T) {
 	}
 }
 
+func TestNodeClaimRequiresConsoleSession(t *testing.T) {
+	engine, conn, cleanup := setupAdminMiddlewareTest(t)
+	defer cleanup()
+	registerOpenFlareConsoleRoutes(engine.Group("/api/v1"))
+	token := seedAccessToken(t, conn, seedUser(t, conn, "node-admin", true), true)
+	for _, tc := range []struct {
+		token  string
+		status int
+	}{{"", http.StatusUnauthorized}, {token, http.StatusForbidden}} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/d/nodes/1/claim", nil)
+		req.Header.Set("X-Access-Token", tc.token)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, tc.status, rec.Code)
+	}
+}
+
 func TestAdminRequiredUnauthenticated(t *testing.T) {
 	engine, _, cleanup := setupAdminMiddlewareTest(t)
 	defer cleanup()

@@ -59,6 +59,12 @@ export class NodeService extends OpenFlareBaseService {
     return this.post<void>(`/${id}/delete`);
   }
 
+  static claimNode(id: number, expectedUsername: string): Promise<void> {
+    return this.post<void>(`/${id}/claim`, {
+      expected_username: expectedUsername,
+    });
+  }
+
   static setTunnelIngressPort(id: number, port: number): Promise<void> {
     return this.put<void>(`/${id}/tunnel-ingress`, { port });
   }

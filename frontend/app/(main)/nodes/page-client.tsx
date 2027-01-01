@@ -15,6 +15,7 @@ import {
   PageContainer,
   PageHeader,
 } from '@/components/common';
+import { useAuth } from '@/components/providers/auth-provider';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,7 +26,7 @@ import type {
   NodeStatus,
   NodeType,
 } from '@/lib/services/openflare';
-import { NodeService } from '@/lib/services/openflare';
+import { NodeService, nodeTagQueryKey } from '@/lib/services/openflare';
 
 import { NodeEditorDialog } from './components/node-editor-dialog';
 import { NodeTagsDialog } from './components/node-tags-dialog';
@@ -51,8 +52,10 @@ export function NodesPageClient({
   const Icon = isCompute ? Cpu : Server;
   const createLabel = isCompute ? compute('createInstance') : t('create');
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const [editingNode, setEditingNode] = useState<NodeItem | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [claimId, setClaimId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<NodeItem | null>(null);
   const [page, setPage] = useState(1);
   const [view, setView] = useState<NodeListView>('list');
@@ -68,6 +71,7 @@ export function NodesPageClient({
 
   const resetNodeActions = useCallback(() => {
     closeEditor();
+    setClaimId(null);
     setDeleteTarget(null);
   }, [closeEditor]);
 
@@ -147,6 +151,43 @@ export function NodesPageClient({
     },
     onError: (error) => {
       toast.error(getErrorMessage(error, t('requestFailed')));
+    },
+  });
+
+  const claimTarget =
+    claimId === null
+      ? null
+      : nodes.find((item) => item.id === claimId && item.owner_user_id === '0');
+  const claimMutation = useMutation({
+    mutationFn: ({
+      id,
+      expectedUsername,
+    }: {
+      id: number;
+      expectedUsername: string;
+    }) => NodeService.claimNode(id, expectedUsername),
+    retry: false,
+    onSettled: async (_data, error, { id }) => {
+      if (error?.message === 'nodeClaimAccountChanged') {
+        setClaimId(null);
+        toast.error(t('nodeClaimAccountChanged'));
+        return;
+      }
+      if (error && error.message !== 'nodeAlreadyOwned') {
+        toast.error(
+          error.message === 'tunnelServicePortInUse'
+            ? t('claimPortConflict')
+            : getErrorMessage(error, t('requestFailed')),
+        );
+        return;
+      }
+      if (error) toast.error(t('nodeAlreadyOwned'));
+      else toast.success(t('claimed'));
+      setClaimId(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: nodesQueryKey }),
+        queryClient.invalidateQueries({ queryKey: [...nodeTagQueryKey, id] }),
+      ]);
     },
   });
 
@@ -265,10 +306,13 @@ export function NodesPageClient({
                 deleteMutation.isPending ? (deleteTarget?.id ?? null) : null
               }
               onEdit={openEditor}
+              onClaim={setClaimId}
               onDelete={(node) => {
                 if (!nodesQuery.isPlaceholderData) setDeleteTarget(node);
               }}
-              actionsDisabled={nodesQuery.isPlaceholderData}
+              actionsDisabled={
+                nodesQuery.isPlaceholderData || claimMutation.isPending
+              }
             />
           )}
           {nodesQuery.data && (
@@ -304,6 +348,39 @@ export function NodesPageClient({
             });
           } catch {
             // saveMutation.onError surfaces the error toast and keeps the dialog open.
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(claimTarget)}
+        onOpenChange={(open) =>
+          !open && !claimMutation.isPending && setClaimId(null)
+        }
+        title={t('claimTitle')}
+        description={
+          <span className='wrap-anywhere'>
+            {t('claimDesc', {
+              name: claimTarget?.name ?? '',
+              username: user?.username ?? '',
+            })}
+          </span>
+        }
+        confirmLabel={t('claim')}
+        tone='default'
+        loading={claimMutation.isPending}
+        disabled={nodesQuery.isPlaceholderData || !user?.username}
+        onConfirm={() => {
+          if (
+            claimTarget &&
+            user?.username &&
+            !nodesQuery.isPlaceholderData &&
+            !claimMutation.isPending
+          ) {
+            claimMutation.mutate({
+              id: claimTarget.id,
+              expectedUsername: user.username,
+            });
           }
         }}
       />

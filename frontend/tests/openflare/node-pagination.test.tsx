@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { NextIntlClientProvider } from 'next-intl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -22,6 +23,9 @@ import en from '@/messages/en.json';
 
 let params = new URLSearchParams();
 const replaceRoute = vi.fn();
+vi.mock('@/components/providers/auth-provider', () => ({
+  useAuth: () => ({ user: { username: 'region-admin' } }),
+}));
 vi.mock('next/navigation', () => ({
   useSearchParams: () => params,
   usePathname: () => '/nodes/compute/detail',
@@ -36,6 +40,7 @@ vi.mock('@/lib/services/openflare', async (importOriginal) => ({
     getObservability: vi.fn(),
     createNode: vi.fn(),
     updateNode: vi.fn(),
+    claimNode: vi.fn(),
     getPingRecords: vi.fn(),
     deleteNode: vi.fn(),
   },
@@ -276,6 +281,68 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+it('requires confirmation and refreshes ownership without recreating the node', async () => {
+  const user = userEvent.setup();
+  const pending = deferred<void>();
+  vi.mocked(NodeService.claimNode).mockReturnValueOnce(pending.promise);
+  let owner = '0';
+  vi.mocked(NodeService.listNodePage).mockImplementation(async () => ({
+    page: 1,
+    page_size: 50,
+    total: 2,
+    results: [
+      { ...node(1), owner_user_id: owner },
+      { ...node(2), owner_user_id: '42' },
+    ],
+  }));
+  renderPage();
+  const claim = await screen.findByTestId('node-claim-1');
+  expect(screen.queryByTestId('node-claim-2')).not.toBeInTheDocument();
+  await user.click(claim);
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Edge 1');
+  expect(dialog).toHaveTextContent('region-admin');
+  await user.keyboard('{Escape}');
+  expect(NodeService.claimNode).not.toHaveBeenCalled();
+  await user.click(claim);
+  await user.tab();
+  await user.keyboard('{Enter}');
+  await waitFor(() =>
+    expect(NodeService.claimNode).toHaveBeenCalledWith(1, 'region-admin'),
+  );
+  await user.keyboard('{Enter}');
+  expect(NodeService.claimNode).toHaveBeenCalledTimes(1);
+  owner = '7';
+  await act(async () => pending.resolve());
+  await waitFor(() => expect(claim).not.toBeInTheDocument());
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(NodeService.createNode).not.toHaveBeenCalled();
+  expect(NodeService.deleteNode).not.toHaveBeenCalled();
+});
+
+it('dismisses a stale claim when another administrator owns the node after refresh', async () => {
+  let owner = '0';
+  vi.mocked(NodeService.listNodePage).mockImplementation(async () => ({
+    page: 1,
+    page_size: 50,
+    total: 1,
+    results: [
+      { ...node(1), node_type: 'compute_node' as const, owner_user_id: owner },
+    ],
+  }));
+  const { client } = renderPage(false, 'compute_node');
+  fireEvent.click(await screen.findByTestId('node-claim-1'));
+  await screen.findByRole('alertdialog');
+  owner = '42';
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['openflare', 'nodes'] });
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(),
+  );
+  expect(NodeService.claimNode).not.toHaveBeenCalled();
+});
+
 it('validates the UTF-8 search limit before requesting and recovers after shortening', async () => {
   renderPage();
   await screen.findByText('Edge 1');
@@ -491,7 +558,10 @@ it('shows monitoring in both layouts and restores focus when closing search', as
     page: 1,
     page_size: 50,
     total: 2,
-    results: [monitoredNode, { ...node(2), status: 'offline' }],
+    results: [
+      monitoredNode,
+      { ...node(2), status: 'offline', owner_user_id: '0' },
+    ],
   });
   vi.mocked(NodeService.getPingRecords).mockResolvedValue({
     node_id: 'edge-1',
@@ -559,6 +629,10 @@ it('shows monitoring in both layouts and restores focus when closing search', as
   fireEvent.keyDown(dialog, { key: 'Escape' });
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
 
+  expect(screen.getByTestId('node-claim-2')).toBeEnabled();
+  // Background polling can refresh the list while the monitoring dialog is open.
+  const requestsBeforeSwitch = vi.mocked(NodeService.listNodePage).mock.calls
+    .length;
   fireEvent.click(screen.getByRole('radio', { name: 'Card view' }));
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
   expect(screen.queryByText('Debian 12')).not.toBeInTheDocument();
@@ -575,7 +649,8 @@ it('shows monitoring in both layouts and restores focus when closing search', as
     'aria-valuenow',
     '15',
   );
-  expect(NodeService.listNodePage).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('node-claim-2')).toBeEnabled();
+  expect(NodeService.listNodePage).toHaveBeenCalledTimes(requestsBeforeSwitch);
 
   fireEvent.click(screen.getByRole('button', { name: 'Search nodes' }));
   const search = screen.getByRole('textbox', { name: 'Search nodes' });

@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"slices"
 
 	db "github.com/Rain-kl/OpenFlare/internal/infra/persistence"
 	"gorm.io/gorm/clause"
@@ -44,4 +45,37 @@ func InsertDiscoveredEdge(ctx context.Context, ownerID uint64, nodeID, accessTok
 func SetDefaultTunnelIngress(ctx context.Context, id uint) error {
 	return db.DB(ctx).Model(&openFlareNodeRow{}).Where("id = ?", id).
 		UpdateColumn("tunnel_ingress_port", DefaultTunnelIngressPort).Error
+}
+
+// ListUnownedNodes reads only the identity and listener fields needed for ownership checks.
+func ListUnownedNodes(ctx context.Context) ([]OpenFlareNode, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return nil, db.ErrDatabaseNotInitialized
+	}
+	var nodes []OpenFlareNode
+	err := conn.Model(&openFlareNodeRow{}).
+		Select("id, node_id, node_type, tunnel_ingress_port, ofc_peer_listen_port").
+		Where("owner_user_id = 0").Order("id").Find(&nodes).Error
+	return nodes, err
+}
+
+// AssignUnownedNodes updates only nodes that are still unassigned at write time.
+func AssignUnownedNodes(ctx context.Context, ownerID uint64, ids []uint) (int64, error) {
+	conn := db.DB(ctx)
+	if conn == nil {
+		return 0, db.ErrDatabaseNotInitialized
+	}
+	const batchSize = 500
+	var count int64
+	for batch := range slices.Chunk(ids, batchSize) {
+		result := conn.Model(&openFlareNodeRow{}).
+			Where("id IN ? AND owner_user_id = 0", batch).
+			UpdateColumn("owner_user_id", ownerID)
+		if result.Error != nil {
+			return 0, result.Error
+		}
+		count += result.RowsAffected
+	}
+	return count, nil
 }

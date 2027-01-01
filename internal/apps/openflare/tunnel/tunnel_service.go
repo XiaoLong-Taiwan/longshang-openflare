@@ -87,7 +87,7 @@ func buildTunnelServiceModel(ctx context.Context, target *cptunnel.Service, tun 
 		return nil, newValidationError(errTunnelServiceNameRequired)
 	}
 	svcType := strings.ToLower(strings.TrimSpace(input.ServiceType))
-	if svcType != cptunnel.TunnelTransportTCP && svcType != tunnelTransportUDP {
+	if svcType != cptunnel.TunnelTransportTCP && svcType != cptunnel.TunnelServiceUDP {
 		return nil, newValidationError(errTunnelServiceTypeInvalid)
 	}
 	if input.ListenPort < 1 || input.ListenPort > 65535 {
@@ -258,10 +258,7 @@ func floatingOtherServiceConflicts(tun *cptunnel.Tunnel, other cptunnel.OwnerTun
 }
 
 func edgeListenerPortConflicts(node *cpnode.OpenFlareNode, serviceType string, port int) bool {
-	if serviceType == cptunnel.TunnelTransportTCP && int(node.TunnelIngressPort) == port {
-		return true
-	}
-	return serviceType == tunnelTransportUDP && node.OFCPeerListenPort != 0 && int(node.OFCPeerListenPort) == port
+	return slices.Contains(cptunnel.EdgeListeners(node), cptunnel.EdgeListener{Protocol: serviceType, Port: port})
 }
 
 func normalizeCIDRList(input []string) ([]string, error) {
