@@ -4,6 +4,7 @@
 package v1
 
 import (
+	"github.com/Rain-kl/OpenFlare/internal/apps/oauth"
 	ofexec "github.com/Rain-kl/OpenFlare/internal/apps/openflare/exec"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/node"
 	"github.com/Rain-kl/OpenFlare/internal/apps/openflare/performance"
@@ -39,6 +40,7 @@ func registerOpenFlareNodeRoutes(apiGroup *gin.RouterGroup) {
 		httpx.RegisterCollection(nodeRoute, "POST", node.CreateNodeHandler)
 		nodeRoute.GET("/:id/agent-release", node.GetAgentReleaseHandler)
 		nodeRoute.POST("/:id/update", node.UpdateNodeHandler)
+		nodeRoute.POST("/:id/claim", oauth.DisallowTokenAuth(), node.ClaimNodeHandler)
 		nodeRoute.PUT("/:id/tunnel-ingress", node.SetTunnelIngressPortHandler)
 		nodeRoute.POST("/:id/delete", node.DeleteNodeHandler)
 		nodeRoute.POST("/:id/agent-update", node.RequestAgentUpdateHandler)

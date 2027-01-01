@@ -74,6 +74,31 @@ func EdgeHasRegionConflictWithServices(ctx context.Context, ownerID uint64, node
 	return false, nil
 }
 
+// TunnelServiceUDP is the protocol of a UDP service exposed by a Tunnel.
+const TunnelServiceUDP = "udp"
+
+// EdgeListener identifies a TCP or UDP port reserved by an Edge.
+type EdgeListener struct {
+	Protocol string
+	Port     int
+}
+
+// EdgeListeners returns the ports that cannot be used for Tunnel services on this Edge.
+func EdgeListeners(node *cpnode.OpenFlareNode) []EdgeListener {
+	if node.NodeType == cpnode.ComputeNodeType {
+		return nil
+	}
+	const maxListeners = 2
+	ports := make([]EdgeListener, 0, maxListeners)
+	if node.TunnelIngressPort != 0 {
+		ports = append(ports, EdgeListener{TunnelTransportTCP, int(node.TunnelIngressPort)})
+	}
+	if node.OFCPeerListenPort != 0 {
+		ports = append(ports, EdgeListener{TunnelServiceUDP, int(node.OFCPeerListenPort)})
+	}
+	return ports
+}
+
 // IngressAvailable checks whether a new Edge can reserve its default ingress listener port.
 func IngressAvailable(ctx context.Context, ownerID uint64, nodeID string, id uint, port uint16) (bool, error) {
 	if ownerID == 0 {

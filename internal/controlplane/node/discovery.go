@@ -49,3 +49,16 @@ func RegisterDiscoveredEdge(ctx context.Context, input DiscoveredEdge, ingressAv
 	})
 	return created && err == nil, err
 }
+
+// ListUnownedNodes returns the identity and ingress settings of nodes awaiting an owner.
+func ListUnownedNodes(ctx context.Context) ([]OpenFlareNode, error) {
+	return store.ListUnownedNodes(ctx)
+}
+
+// AssignUnownedNodes never transfers nodes that another administrator has claimed.
+func AssignUnownedNodes(ctx context.Context, ownerID uint64, ids []uint) (int64, error) {
+	if ownerID == 0 {
+		return 0, errors.New("node ownership requires an administrator")
+	}
+	return store.AssignUnownedNodes(ctx, ownerID, ids)
+}
