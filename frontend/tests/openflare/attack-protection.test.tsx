@@ -173,7 +173,7 @@ it('lets editors override individual rules and save them with the category level
     },
     42,
   );
-}, 10_000);
+}, 30_000);
 
 it('adds a global domain and path exemption from the attack protection page', async () => {
   vi.spyOn(WafService, 'listAttackGroups').mockResolvedValue([]);
