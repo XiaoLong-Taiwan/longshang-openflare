@@ -63,12 +63,15 @@ func TestQueueWithDedupDoesNotMarkWhenEnqueueFails(t *testing.T) {
 
 	cfg := batchwriter.DefaultConfig()
 	cfg.QueueSize = 1
-	cfg.MaxBatchSize = 10
+	cfg.MaxBatchSize = 1
 	cfg.FlushInterval = time.Hour
 
 	// Block the worker so the queue stays full after one enqueue.
 	block := make(chan struct{})
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
 	writer, err := batchwriter.New[int](cfg, func(context.Context, []int) error {
+		enteredOnce.Do(func() { close(entered) })
 		<-block
 		return nil
 	})
@@ -77,19 +80,22 @@ func TestQueueWithDedupDoesNotMarkWhenEnqueueFails(t *testing.T) {
 	}
 	writer.Start(context.Background())
 	t.Cleanup(func() {
-		close(block)
+		select {
+		case <-block:
+		default:
+			close(block)
+		}
 		stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = writer.Stop(stopCtx)
 	})
 
-	// Fill the channel buffer (and the worker's current receive slot may empty one).
-	// Keep enqueueing until full so subsequent queueWithDedup fails.
-	for i := 0; i < cfg.QueueSize+2; i++ {
-		_ = writer.TryEnqueue(i)
-		if writer.IsFull() {
-			break
-		}
+	if !writer.TryEnqueue(0) {
+		t.Fatal("initial TryEnqueue() = false, want true")
+	}
+	<-entered
+	if !writer.TryEnqueue(1) {
+		t.Fatal("buffer TryEnqueue() = false, want true")
 	}
 	if !writer.IsFull() {
 		t.Fatal("writer not full after filling; cannot test enqueue failure path")
