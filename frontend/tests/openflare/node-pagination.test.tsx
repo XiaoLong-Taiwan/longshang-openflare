@@ -786,7 +786,7 @@ it('edits a compute instance from card view', async () => {
   );
 });
 
-it('shows an unowned badge and boundary notice when any listed node has owner_user_id 0', async () => {
+it('shows unowned status on the node row without a list-wide alert', async () => {
   vi.mocked(NodeService.listNodePage).mockResolvedValueOnce({
     page: 1,
     page_size: 50,
@@ -795,6 +795,7 @@ it('shows an unowned badge and boundary notice when any listed node has owner_us
   });
 
   renderPage();
-  expect(await screen.findByText(en.nodes.unownedBadge)).toBeInTheDocument();
-  expect(screen.getByText(en.nodes.unownedNotice)).toBeInTheDocument();
+  const table = await screen.findByRole('table');
+  expect(within(table).getByText(en.nodes.unownedBadge)).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });

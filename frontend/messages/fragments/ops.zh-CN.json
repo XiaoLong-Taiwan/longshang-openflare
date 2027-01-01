@@ -266,7 +266,6 @@
     "detail": "详情",
     "na": "暂无",
     "unownedBadge": "未归属",
-    "unownedNotice": "未归属的节点不参与 Mesh、OFC 互联缓存或 Pages 同源分流。请使用目标管理员账号登录，在对应节点的操作栏选择「归入当前账号」并确认。",
     "wsConnected": "WS 已连接",
     "wsEstablished": "WebSocket 长连接已建立",
     "requestFailed": "请求失败，请稍后重试。",

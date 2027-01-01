@@ -266,7 +266,6 @@
     "detail": "Details",
     "na": "N/A",
     "unownedBadge": "Unowned",
-    "unownedNotice": "Unowned nodes cannot participate in Mesh, OFC peer caching, or Pages affinity routing. Sign in with the intended administrator account, select “Assign to current account” for the node, and confirm.",
     "wsConnected": "WS connected",
     "wsEstablished": "WebSocket connection established",
     "requestFailed": "Request failed. Please try again later.",
